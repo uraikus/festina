@@ -593,6 +593,16 @@ Asked: which slots can a task use? The owner then asked two things: whether copy
 
 **Why not copy tasks in the transpiler.** LLVM already inlines small functions and skips large ones run from many places, where copying would bloat the executable. Always copying would also rule out a task running itself and blur which line a run-time error belongs to. For tasks that wrap SQL the call is a few nanoseconds beside a query.
 
+403. WHERE TASKS ARE DEFINED AND RUN
+
+Asked: where can tasks be defined and run? Suggested and approved.
+
+**Decided.** Tasks are defined at the top level only and can be run above their definition. Names are unique, ignore case, and are separate from pattern names. A task can run itself, to a depth of 10,000, past which it fails while running with a message an attempt can catch. `without blocking run …` works. A failure inside a task is a failure of the `run` line. `respond` inside a task is a compile error.
+
+**Why a depth limit.** Without one, a task that never stops running itself ends in a stack overflow, which the operating system reports as a crash with no line number. A counted limit turns it into an ordinary failure. 10,000 is far above any sensible depth and well inside a default stack for small frames; it is a number to revisit when the backend can measure frame sizes.
+
+**Why no respond in a task.** The transpiler checks that every path through `on request` responds exactly once. Allowing `respond` in tasks would make that check follow every task and every path inside it, the same reason `respond` is barred from attempts (3.22).
+
 ## Questions settled while the specification was drafted
 
 Every question raised during drafting, by topic, with where its answer lives in specification.md.

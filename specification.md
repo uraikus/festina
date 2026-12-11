@@ -848,7 +848,15 @@ end
 
 Here `$rows` belongs to each run, and `$site_name` is the program's.
 
-Whether a task can run itself, and where it can be defined and run, are still open (todo.md).
+**Defining and running.**
+
+- **At the top level only.** A `define task` can't sit inside an `if`, a loop, a request handler, an attempt or another task.
+- **Any order.** A task can be run on a line above its definition.
+- **Names** are unique and ignore case. Tasks and patterns have separate names, so one of each can be called `user`.
+- **A task can run itself,** since each run has its own slots. A task that runs itself more than 10,000 deep fails while running with `task 'count down' ran itself too deeply.`, which an attempt can catch.
+- **`without blocking run …`** works, like any other statement.
+- **Failures pass through.** A failure inside a task is a failure of the `run` line, so `attempt run 'load user' with 5` catches it (3.22).
+- **No `respond` inside a task.** It is a compile error, as inside an attempt, so the one-response check never has to follow a task; the task gives a value back and the handler responds.
 
 ### 3.24 Patterns
 

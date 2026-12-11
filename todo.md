@@ -69,8 +69,6 @@ festina.archtelos.com is served from `docs/`, which holds only the domain settin
 
 ## Open questions
 
-- **Tasks (specification.md 3.23).**
-  - Whether a task can run itself, be run without blocking, or be defined after the line that runs it.
 - **Patterns (specification.md 3.24).**
   - The wording of `set $results in search for …`: whether `in` is meant, or `to` or `from` as other `set` lines use.
   - The full list of parts: kinds of character, literal text, counts and ranges, optional parts, and `start` beside `end`.
