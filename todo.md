@@ -69,6 +69,4 @@ festina.archtelos.com is served from `docs/`, which holds only the domain settin
 
 ## Open questions
 
-- **Patterns (specification.md 3.24).**
-  - What a search gives back: the first match or every match, as text or with positions, and how to take pieces out of a match.
 - **Version number.** The restarted language has no version yet. The previous language reached 0.44; the first release of this one needs a number that can't be mistaken for it.

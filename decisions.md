@@ -624,6 +624,16 @@ Asked: which parts can a pattern have? Suggested and approved, with the owner ad
 
 **This also settles how matching is built** (one of the open pattern questions): time in proportion to the text, for every pattern.
 
+406. A SEARCH GIVES BACK A GROUP OF THINGS
+
+Asked: what does a search give back? The owner: a group of things, with properties for what matched, where it started, and so on.
+
+**Decided.** One thing per match, in order, with `text` (what matched), `position` (where it starts, counting characters from 1) and `length` (how many characters). No matches gives an empty group. Matches don't overlap, and the longest match wins.
+
+**The names.** `position` was kept over `start`, which is already the word that opens a block, and `end` was left out for the same reason: a match's end is its position plus its length. `position of <match>` has no `in`, which tells it apart from `position of <thing> in <group>` (3.19).
+
+**Left for later.** Named pieces of a match, such as the area code of a phone number, need their own wording in `define pattern`.
+
 ## Questions settled while the specification was drafted
 
 Every question raised during drafting, by topic, with where its answer lives in specification.md.

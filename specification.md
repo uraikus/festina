@@ -896,7 +896,28 @@ define pattern phone 3 digits then optional '-' then 3 digits then optional '-' 
 - **Matching** takes time in proportion to the text's length, whatever the pattern and the text, so no input can make a search hang (6).
 - **Searching.** `search for <pattern> in <slot>` looks through the slot's text for the pattern, and `set <slot> from search for …` stores what it finds, as `set … from query` stores rows. A search also works in a condition: `if search for 'product code' in $page is empty then …`.
 
-What a search gives back is still open (todo.md). Choices between parts, such as `'cat' or 'dog'`, and one pattern used inside another may come later.
+**What a search gives back.** A group of things, one per match, in the order they appear in the text:
+
+```
+assign $results as a group of things
+set $results from search for 'product code' in $page
+
+print count of $results
+for each thing in $results do print text of this
+```
+
+| Property | Holds |
+| --- | --- |
+| `text` | What matched, as text |
+| `position` | Where the match starts in the searched text, as an integer, counting characters from 1 |
+| `length` | How many characters matched, as an integer |
+
+- **No matches** gives an empty group, so `is empty` and `count of` work as they do for query results (3.19).
+- **Matches don't overlap.** After a match, the search carries on from where it ended.
+- **The longest match wins.** `1 or more digits` on `12345` gives one match, `12345`.
+- `position of <match>`, with no `in`, is this property; `position of <thing> in <group>` is still a thing's place in a group (3.19).
+
+Taking named pieces out of a match, choices between parts, such as `'cat' or 'dog'`, and one pattern used inside another may come later.
 
 ## 4. Opcode categories and keyword registry
 
