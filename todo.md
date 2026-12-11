@@ -6,30 +6,29 @@ Open work only. The reasoning behind every closed item is in [decisions.md](deci
 
 Each step is written specification first, tests second and implementation last.
 
-1. FNB serialization, loading and validation.
-2. Opcode-indexed dispatch.
-3. LLVM IR for assign, set and print.
-4. ORC JIT execution.
-5. Comparisons and `and`.
-6. `if … then`, `else`, and `start` … `end` blocks with labels.
-7. `while` loops.
-8. Arithmetic: `add`, `subtract`, `multiply` and `divide`.
-9. Input with `set … from input`.
-10. `free` and secure `clear`.
-11. Files: handles, `write`, `append`, `set … from` and conversions.
-12. Reverse FNB-to-.festl transpilation.
-13. AOT native compilation.
-14. Benchmarks against equivalent C programs.
-15. Environment variables with `get … from env`.
-16. Non-blocking blocks, wait for, lock and unlock.
-17. Ports and `on request`.
-18. Databases: `connect` and `query` for SQLite and PostgreSQL, with things, groups and for each loops.
-19. Random values with `get random`, from the system's secure source.
-20. TLS with Mbed TLS: HTTP and HTTPS requests, HTTPS serving and encrypted PostgreSQL.
-21. Error handling with `attempt` and `on error`.
-22. Tasks with `define task` and `run`.
-23. Patterns with `define pattern` and `search for`.
-24. Splitting and joining text with `split … by` and `join … by`.
+1. Opcode-indexed dispatch.
+2. LLVM IR for assign, set and print.
+3. ORC JIT execution.
+4. Comparisons and `and`.
+5. `if … then`, `else`, and `start` … `end` blocks with labels.
+6. `while` loops.
+7. Arithmetic: `add`, `subtract`, `multiply` and `divide`.
+8. Input with `set … from input`.
+9. `free` and secure `clear`.
+10. Files: handles, `write`, `append`, `set … from` and conversions.
+11. Reverse FNB-to-.festl transpilation.
+12. AOT native compilation.
+13. Benchmarks against equivalent C programs.
+14. Environment variables with `get … from env`.
+15. Non-blocking blocks, wait for, lock and unlock.
+16. Ports and `on request`.
+17. Databases: `connect` and `query` for SQLite and PostgreSQL, with things, groups and for each loops.
+18. Random values with `get random`, from the system's secure source.
+19. TLS with Mbed TLS: HTTP and HTTPS requests, HTTPS serving and encrypted PostgreSQL.
+20. Error handling with `attempt` and `on error`.
+21. Tasks with `define task` and `run`.
+22. Patterns with `define pattern` and `search for`.
+23. Splitting and joining text with `split … by` and `join … by`.
 
 Milestone 1 covers text, numbers, assign, set and print. Milestone 2 adds comparisons, conditionals, loops, arithmetic and input. Milestone 3 runs both JIT and AOT, ahead of the benchmarks. Milestone 4 adds environment variables, non-blocking blocks and request handling. Milestone 5 adds SQLite and PostgreSQL databases, and random values. Milestone 6 adds Mbed TLS, for HTTP requests, HTTPS serving and encrypted PostgreSQL. Milestone 7 adds error handling with attempt and on error.
 
@@ -59,6 +58,9 @@ Open work in `src/transpiler/types.c`:
 - `festina program.fest --save-fnb` without `--no-run` waits for the backend, since it also runs the program.
 - Debug metadata (names, comments and source locations) is not written; the header marks it absent.
 - Identical text constants are stored once per use. Share them if file size ever matters.
+- The loader follows slots in instruction order. Branch-aware assignment checks, lock checks and the one-response check (5.5) arrive with the opcodes they concern.
+- Phase 2 copies text from the source as it stands, so a source file that isn't UTF-8 makes a .fnb file the loader rejects. Phase 1 should report the line instead.
+- `festina program.fnb` has nothing to do until the backend exists; the loader is reached through `--save-fnb --no-run` and the tests.
 
 ## Beta on the Archtelos server
 

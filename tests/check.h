@@ -39,5 +39,6 @@ void test_variables(void);
 void test_types(void);
 void test_phase1(void);
 void test_phase2(void);
+void test_fnb_load(void);
 
 #endif

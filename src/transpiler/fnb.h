@@ -92,4 +92,43 @@ void fnb_emit(FnbWriter *writer, uint16_t opcode, uint16_t flags, const uint64_t
  * the writer ran out of memory or the program is too large. */
 bool fnb_finish(FnbWriter *writer, uint8_t **bytes, size_t *length);
 
+/* ---- Loading (specification.md 5.5) ---- */
+
+#include "diag.h"
+
+/* A verified .fnb file. It points into the bytes it was loaded from. */
+typedef struct {
+    const uint8_t *bytes;
+    size_t length;
+    uint32_t highest_id;
+    size_t instruction_count;
+    size_t instructions; /* offsets into bytes */
+    size_t operands;
+    size_t operand_count;
+    size_t constants;
+    size_t constant_bytes;
+} FnbProgram;
+
+typedef struct {
+    uint16_t opcode;
+    uint16_t flags;
+    size_t operand_count;
+    const uint8_t *operands;
+} FnbInstruction;
+
+/* Checks every byte of a .fnb file. Returns false, after adding the first
+ * problem to `out`, when the file must not be compiled. */
+bool fnb_load(const char *file, const uint8_t *bytes, size_t length, FnbProgram *program,
+              Diagnostics *out);
+
+/* Instruction `index` of a loaded program, and one of its operands. */
+FnbInstruction fnb_instruction(const FnbProgram *program, size_t index);
+uint64_t fnb_operand(const FnbInstruction *instruction, size_t index);
+
+/* The text a packed text constant names; it has no terminator. */
+const char *fnb_constant_text(const FnbProgram *program, uint64_t packed, size_t *length);
+
+/* An opcode's name, such as "MEMORY_SET_INTEGER", or NULL for none. */
+const char *fnb_opcode_name(uint16_t opcode);
+
 #endif

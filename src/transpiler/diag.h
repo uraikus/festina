@@ -26,4 +26,11 @@ void diagnostics_add(Diagnostics *diagnostics, const char *file, size_t line,
 #endif
     ;
 
+/* Adds the formatted message as it stands; does nothing once full. */
+void diagnostics_add_plain(Diagnostics *diagnostics, const char *format, ...)
+#if defined(__GNUC__)
+    __attribute__((format(printf, 2, 3)))
+#endif
+    ;
+
 #endif

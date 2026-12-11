@@ -5,6 +5,7 @@
 
 #include <stdint.h>
 
+#include "fnb.h"
 #include "phase1.h"
 #include "phase2.h"
 
@@ -103,6 +104,11 @@ static int transpile(const char *path, int to_fnb)
         size_t text_length = festl != NULL ? festl_length : length;
         ok = transpile_phase2(path, text, text_length, line_map, line_count, &fnb, &fnb_length,
                               &diagnostics);
+    }
+    if (ok && to_fnb) {
+        /* What phase 2 writes must pass the loader's own checks. */
+        FnbProgram program;
+        ok = fnb_load(path, fnb, fnb_length, &program, &diagnostics);
     }
     if (ok) {
         char *output = with_ending(path, to_fnb ? ".fnb" : ".festl");

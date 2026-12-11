@@ -61,8 +61,8 @@ them, and compiles any of them into a native executable.
 The transpiler works for `assign`, `set`, `print`, arithmetic, `free`
 and `clear`, on text, numbers and booleans: it checks a program, works
 out every type, and writes the literal .festl form and the compiled
-.fnb file. Nothing runs yet; loading .fnb files and the LLVM backend
-come next. The language is defined in
+.fnb file, which the loader verifies byte by byte. Nothing runs yet;
+the LLVM backend comes next. The language is defined in
 [specification.md](specification.md), and the build order is in
 [todo.md](todo.md).
 

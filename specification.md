@@ -1150,17 +1150,17 @@ WHILE uses the same condition list, and its END jumps back to test the condition
 
 ### 5.5 Verification
 
-The loader checks every .fnb file in one pass before generating any code. A file that fails is never compiled, and the error names the instruction index and the reason. The loader checks:
+The loader checks every .fnb file in one pass before generating any code. A file that fails is never compiled. The loader stops at the first problem, since one damaged byte can make everything after it look wrong, and the error names the instruction, counting from 0, and the reason (5.7). The loader checks:
 
-- The magic number, the version, and that every section lies inside the file without overlapping another.
+- The magic number, the version, that the header's flags and reserved bytes are zero, and that every section starts on an 8-byte boundary and lies inside the file without overlapping another, with a size that is a whole number of instructions or operands.
 - That every opcode is in range and has a handler.
-- That each instruction's operands lie inside the operand section, in the count its opcode expects; an IF or WHILE needs a positive multiple of three.
-- That each memory ID is no higher than the header's highest ID.
+- That each instruction's operands lie inside the operand section, in the count its opcode expects; an IF or WHILE needs a positive multiple of three. Its reserved field is zero, and it sets only the flags its opcode uses.
+- That each memory ID is at least 1 and no higher than the header's highest ID.
 - That every slot is definitely assigned wherever it is used, by the same rules as phase 1.
 - That every shared slot is used only while locked, by the same rules as phase 1.
 - That every path through an ON\_REQUEST block responds exactly once.
 - That each typed opcode matches its slot's assigned type.
-- That every text constant lies inside the constant-data section and is valid UTF-8.
+- That every text constant lies inside the constant-data section and is valid UTF-8, every boolean constant is 0 or 1, every decimal constant is finite, and every text part has a known kind.
 - That IF, WHILE, FOR\_EACH, NONBLOCKING, ON\_REQUEST, ATTEMPT, ON\_ERROR, ELSE and END nest correctly, with at most one ELSE per IF, none in a WHILE, and no RESPOND inside an ATTEMPT.
 
 ### 5.6 Typed opcodes
@@ -1297,6 +1297,23 @@ report.fest, line 12: can't convert 'abc' to an integer.
 | A whole number past 64 bits, or a decimal past what a decimal holds | `"99999999999999999999" is too large for an integer.` or `… for a decimal.` |
 | A `{` or `}` in a block quote that is neither doubled nor part of `{get memory N as <type>}` | `a brace in a block quote must be doubled, or hold "get memory N as <type>".` |
 | A file too large for the format's 32-bit offsets, or text with more than 32767 parts | `this program is too large for one .fnb file.` |
+
+**.fnb errors.** A header problem reads `program.fnb: <reason>`, and a problem in an instruction reads `program.fnb, instruction 3: <reason>`:
+
+| Problem | Reason |
+|---|---|
+| Too short for a header, or the wrong magic number | `this isn't an FNB file.` |
+| A major version other than the loader's, or a newer minor version | `this is FNB version 1.0, and this festina reads version 0.1 and older.` |
+| Flags or reserved bytes that aren't zero, or a section that is misplaced, overlaps another or has a broken size | `the header is damaged.` |
+| An opcode with no handler | `unknown opcode 0x7777.` |
+| A reserved field that isn't zero, or a flag the opcode doesn't use | `the instruction is damaged.` |
+| Operands outside the operand section | `its operands lie outside the file.` |
+| The wrong number of operands | `MEMORY_SET_INTEGER has the wrong number of operands.` |
+| A slot number of 0, past 32 bits, or above the header's highest ID | `memory 9 is no slot of this file.` |
+| A slot used with no assign before it | `memory 2 isn't assigned.` |
+| A slot of the wrong type for the opcode | `memory 2 is text, but MEMORY_SET_INTEGER needs an integer.` |
+| A text constant outside the constant data, or not UTF-8 | `its text lies outside the file.` or `its text isn't valid UTF-8.` |
+| A boolean constant other than 0 or 1, a decimal constant that isn't finite, or an unknown kind of text part | `its constant is damaged.` |
 
 ## 6. FNB compiler and LLVM backend
 

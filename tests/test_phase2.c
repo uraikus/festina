@@ -89,6 +89,9 @@ static void compile(const char *festl)
     bool ok = transpile_phase2("app.festl", festl, strlen(festl), NULL, 0, &fnb, &fnb_length,
                                &diagnostics);
     CHECK(ok);
+    /* Whatever phase 2 writes, the loader must accept. */
+    FnbProgram program;
+    CHECK(fnb != NULL && fnb_load("app.fnb", fnb, fnb_length, &program, &diagnostics));
     CHECK(diagnostics.count == 0);
     for (size_t i = 0; i < diagnostics.count; i++) {
         fprintf(stderr, "    unexpected: %s\n", diagnostics.items[i]);

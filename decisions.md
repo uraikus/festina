@@ -644,6 +644,29 @@ Asked for: a text delimiter. Understood, and confirmed by the owner, as a way to
 
 **Why empty pieces are kept.** Dropping them would shift every later column of a line such as `a,,b`, and a program that wants them gone can skip empty items in its loop; the reverse can't be recovered.
 
+408. BUILD STEP 6: LOADING AND VERIFYING FNB FILES
+
+Asked for: continue with the loader, after checking whether LLVM can be installed.
+
+**LLVM.** The workspace has LLVM 18.1.3's shared library but not its C headers; the `llvm-18-dev` package that carries them is available and installs when the backend step begins.
+
+**Specification first.** Section 5.5 listed what the loader checks. Added:
+
+- **The loader stops at the first problem.** One damaged byte, such as an offset, makes everything after it look wrong, so a list of errors would mislead.
+- **Instructions are counted from 0** in messages, matching how WAIT names an instruction (5.6).
+- **More to check:** the header's flags and reserved bytes are zero; sections sit on 8-byte boundaries, in order, with whole numbers of instructions and operands; an instruction's reserved field is zero and it sets only its opcode's flags; a slot ID is at least 1; boolean constants are 0 or 1, decimal constants are finite, and text parts have a known kind.
+- **The messages**, in a table in 5.7: header problems read `program.fnb: <reason>` and instruction problems `program.fnb, instruction 3: <reason>`.
+
+**Code.** `fnb_load.c` holds one table with every opcode's name, operand form, types and allowed flags, and checks each instruction against it while following each slot's type. Slot types live in a hash table sized by the file's operand count, so a file that claims slot 4,000,000,000 can't make the loader allocate for it. A loaded program points into the file's bytes, with accessors for instructions, operands and constant text that the backend will read.
+
+**An opcode without a handler is unknown.** MEMORY\_ASSIGN\_FILE and the other opcodes the specification numbers but the build doesn't compile yet are rejected as unknown, which is the rule in 5.5: every opcode must have a handler.
+
+**Slots are followed in instruction order**, as phase 1 and phase 2 follow them in line order. Branch-aware checking arrives with the control opcodes.
+
+**The command checks itself.** `--save-fnb --no-run` loads what phase 2 wrote before saving it, and the phase 2 tests load every file they produce, so the writer and the loader can't disagree unnoticed.
+
+**Verified.** Tests first: 137 of 1,088 checks failed against a stub; one expectation in the new tests miscounted the instructions of its own program and was corrected. A further test takes a valid file, changes every byte two ways and cuts the file at every length, loading each result under AddressSanitizer: no change crashes the loader or reads outside the file, and every rejected file has exactly one message. 1,847 checks and 4 cases pass under gcc 13 with sanitizers and under clang 18; valgrind and gcc's `-fanalyzer` report nothing.
+
 ## Questions settled while the specification was drafted
 
 Every question raised during drafting, by topic, with where its answer lives in specification.md.

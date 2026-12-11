@@ -42,6 +42,9 @@ All notable changes to Festina are tracked here. Dates are in
   `define task` with `run` and `give back`, `define pattern` with
   `search for`, and `split … by` with `join … by` (decisions.md #400 to
   #407). None is built.
+- **The FNB loader** (decisions.md #408): every .fnb file is verified
+  before use, byte by byte, and a damaged file is rejected with the
+  instruction and the reason.
 - **A test suite and CI.** `scripts/test.sh` builds `festina`, runs the unit
   tests and the end-to-end cases in `tests/cases` with any C11 compiler, with AddressSanitizer and
   UndefinedBehaviorSanitizer on by default; CI runs it with gcc and

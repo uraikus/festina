@@ -54,3 +54,23 @@ void diagnostics_add(Diagnostics *diagnostics, const char *file, size_t line,
 
     diagnostics->items[diagnostics->count++] = text;
 }
+
+void diagnostics_add_plain(Diagnostics *diagnostics, const char *format, ...)
+{
+    if (diagnostics_full(diagnostics)) {
+        return;
+    }
+    va_list arguments;
+    va_start(arguments, format);
+    int length = vsnprintf(NULL, 0, format, arguments);
+    va_end(arguments);
+    char *text = length >= 0 ? malloc((size_t)length + 1) : NULL;
+    if (text == NULL) {
+        diagnostics->out_of_memory = true;
+        return;
+    }
+    va_start(arguments, format);
+    vsnprintf(text, (size_t)length + 1, format, arguments);
+    va_end(arguments);
+    diagnostics->items[diagnostics->count++] = text;
+}
