@@ -1,101 +1,47 @@
 # Roadmap
 
-Open work only, shortest useful form. The reasoning behind every closed
-item lives in [decisions.md](decisions.md) (the numbered decision log,
-cited as `claude.md #N` throughout the repository) and
-[tests/CONTRACT.md](tests/CONTRACT.md) (what is verified, and how).
+Open work only. The reasoning behind every closed item is in [decisions.md](decisions.md).
 
-## Platforms
+## Build order
 
-Linux is the primary, fully verified target. macOS and Windows builds
-exist, compile, and type-check against real platform headers in CI —
-see [macos.md](macos.md) and [windows.md](windows.md) for exactly
-what's supported on each. What remains open:
+Each step is written specification first, tests second and implementation last.
 
-- **Audio playback on a real Mac and a real Windows machine, and
-  windowed mouse/keyboard/window behavior on a real Mac.** Each stays
-  behind an explicit opt-in env var (`FESTINA_ENABLE_MACOS_AUDIO`/
-  `_GRAPHICS`, `FESTINA_ENABLE_WINDOWS_AUDIO`) until confirmed on real
-  hardware. Windows windowing needs no hardware: the CI job opens a
-  real Win32 window and drives its mouse, keyboard, resize and close
-  handlers itself (see [windows.md](windows.md)).
+1. Tokenizer, keyword registry, opcode categories and the first-word rule.
+2. Named-variable registration.
+3. `assign` and type inference.
+4. Phase 1 (.fest to .festl) and phase 2 (.festl to .fnb) transpilation.
+5. FNB serialization, loading and validation.
+6. Opcode-indexed dispatch.
+7. LLVM IR for assign, set and print.
+8. ORC JIT execution.
+9. Comparisons and `and`.
+10. `if … then`, `else`, and `start` … `end` blocks with labels.
+11. `while` loops.
+12. Arithmetic: `add`, `subtract`, `multiply` and `divide`.
+13. Input with `set … from input`.
+14. `free` and secure `clear`.
+15. Files: handles, `write`, `append`, `set … from` and conversions.
+16. Reverse FNB-to-.festl transpilation.
+17. AOT native compilation.
+18. Benchmarks against equivalent C programs.
+19. Environment variables with `get … from env`.
+20. Non-blocking blocks, wait for, lock and unlock.
+21. Ports and `on request`.
+22. Databases: `connect` and `query` for SQLite and PostgreSQL, with things, groups and for each loops.
+23. Random values with `get random`, from the system's secure source.
+24. TLS with Mbed TLS: HTTP and HTTPS requests, HTTPS serving and encrypted PostgreSQL.
+25. Error handling with `attempt` and `on error`.
 
-Compiling to `wasm32-wasi` is supported and CI-verified — see
-[wasm.md](wasm.md) — and a compiled `.wasm` runs in a browser tab on
-this project's own WASI host (`runtime/wasm/browser.html`, verified in
-headless Chromium on every push). Graphics/audio are out of scope there
-permanently (WASI has no backend for either), and so, it turns out, is
-sanitizer coverage: `clang --target=wasm32-wasi -fsanitize=address` is
-rejected by the compiler outright, and the wasm32 compiler-rt package
-ships only `builtins` — no sanitizer runtime exists for the target.
-Nothing this project can work around, and nothing it needs to: every
-allocation the native sanitizer runs exercise is the same C source a
-wasm build compiles, whose entire `__wasi__` delta is non-allocating
-stubs. Nothing open here.
+Milestone 1 covers text, numbers, assign, set and print. Milestone 2 adds comparisons, conditionals, loops, arithmetic and input. Milestone 3 runs both JIT and AOT, ahead of the benchmarks. Milestone 4 adds environment variables, non-blocking blocks and request handling. Milestone 5 adds SQLite and PostgreSQL databases, and random values. Milestone 6 adds Mbed TLS, for HTTP requests, HTTPS serving and encrypted PostgreSQL. Milestone 7 adds error handling with attempt and on error.
 
-## Language & standard library
+## Beta on the Archtelos server
 
-- **Media formats** stay PNG/JPEG + WAV/MP3, deliberately: each new
-  format is a new system dependency for every machine that compiles a
-  media-using program. Revisit only with a concrete need.
-- **A raw byte-buffer type** — the *read* half of this shipped as
-  `blob.byteAt(i)`/`blob.slice(a, b)` (claude.md #272), on the type that
-  already is a file's bytes, rather than as a new primitive. What is
-  still open is the **write** half: `[i] =` assignment into a mutable,
-  indexable buffer, for binary protocol and data construction. Still
-  unmotivated — nothing in the repository needs it, and the case that
-  motivated the read half (a lexer carrying non-ASCII bytes through) is
-  answered. `blob.slice` answering `text` rather than a blob is the
-  deliberate part: a blob is a *file*, carrying its own path, so a slice
-  of one has no path to carry.
+A beta is deployed to the Archtelos server as soon as one runs. Which milestones it needs is still open; request handling, in milestone 4, is the least a server needs.
 
-## Memory model
+## Documentation site
 
-Automatic reclamation is escape analysis plus reference counting.
-Most managed types (`struct`/`arr[T]`/`map[T]`/`ascii`/`img`/`aud`/
-`regex`/`blob`/`http`/`url`/`socket`/table rows) carry a refcount
-header;
-`text` is the exception — it has no header at all and is instead
-copied on alias and freed outright — a live `text` pointer can be a
-heap buffer, a bare `.rodata` literal, a borrowed environ pointer or an
-X11 stack buffer, and a header would have to be valid for all four. Reference cycles are collected by trial
-deletion, with `free`/`delete` as the manual override. What remains
-open:
+festina.archtelos.com is served from `docs/`, which holds only the domain setting. It needs pages for this language before the branch is merged into main.
 
-- **Cycle trials are synchronous and per-release** — every
-  still-referenced release of a cycle-capable type walks the value's
-  reachable subgraph. Fine for ordinary object graphs (20k dropped
-  21-node *disjoint* cycles in ~34 ms) — but the case that number
-  never tested, *shared* structure under repeated release-while-live
-  churn, measures a real, cleanly linear cost specifically tied to
-  sharing rather than to total node count:
-  a shared ring costs ~9-10x a disjoint one at the same total node/
-  iteration count, scaling linearly in both ring size and iteration
-  count. The classic deferred-root buffer is the known optimization,
-  now motivated by measurement rather than assumption. Still
-  deliberately not started: the real algorithm needs the *free* path of
-  every cyclic release wrapper to become buffering-aware too (a
-  still-buffered node hitting refcount zero can't be freed immediately
-  without leaving a dangling pointer in the pending-roots buffer) — new
-  correctness-critical surface in code every struct/arr/map-using
-  Festina program runs through, and batching still trades lower
-  amortized CPU for higher peak memory (collection is delayed). Earns
-  its own dedicated round: a fresh plan, and ASan/LeakSanitizer-under-
-  stress verification of the deferred-free "zombie" path specifically.
-- **Text globals are not freed at process exit** — deliberate: they are
-  reachable until exit, LeakSanitizer agrees, and freeing them would be
-  exit-time busywork.
+## Open questions
 
-## Deliberate behavior (documented, not planned work)
-
-- **Array indexing is not bounds-checked** — a performance choice, see
-  [api.md](api.md#indexing-is-not-bounds-checked).
-- **`keyDown` auto-repeats while held** (that is how text entry works);
-  a held key still fires exactly one `keyUp`. Track held keys yourself
-  for edge-triggered input.
-- **`regex(pattern, flags)` is memoized per call site** — the runtime
-  compares the actual pattern+flags against the site's last
-  compilation, so a repeated pattern costs what a literal does (~24x
-  cheaper than recompiling) and a changed one recompiles. One site
-  *alternating* patterns still recompiles per change — see
-  [api.md](api.md#literals-are-compiled-once-regex-is-memoized-per-call-site).
+- **Version number.** The restarted language has no version yet. The previous language reached 0.44; the first release of this one needs a number that can't be mistaken for it.
