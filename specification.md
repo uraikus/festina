@@ -796,7 +796,26 @@ run 'greet user'
 - **The argument.** `run <name> with <value>` hands the task one value, which the task reads as `this`. `run <name>` hands it nothing.
 - **Several values.** A task takes one argument, so several values travel as the properties of one thing (3.19).
 
-Whether a task gives a value back, what `this` is when nothing was handed over, which slots a task can use, and whether it can run itself are still open (todo.md).
+**Giving a value back.** `give back <value>` ends the task and hands a value to the line that ran it, reading its value the way `print` does. `set <slot> from run <name>` stores it, as `set … from query` stores rows:
+
+```
+define task double start
+    assign $result as a number
+    set $result to this
+    multiply $result by 2
+    give back $result
+end
+
+assign $answer as a number
+set $answer from run double with 21
+```
+
+- **Type.** A task's result has one type: every `give back` in it must give the same type, and that type is checked against the slot that receives it, converting as `from` does (3.4).
+- **Tasks that give nothing back** are run on a line of their own. `set … from run` on one is a compile error.
+- **A result nobody stores** is dropped: `run double with 21` on its own line is allowed.
+- `give back` only works inside a task.
+
+What `this` is when nothing was handed over, which slots a task can use, and whether it can run itself are still open (todo.md).
 
 ### 3.24 Patterns
 
@@ -820,7 +839,7 @@ Every opcode belongs to one of three categories, set by where it may appear in a
 | Category | Where it appears | Opcodes |
 | --- | --- | --- |
 | Lead | Only as a line's first word | `while`, `for each`, `else`, `end` (with an optional label), `end quote`, `comment` (.fest only), `without blocking`, `attempt`, `on`, `define` |
-| Dual | As a line's first word, or right after `then`, `do` or `else` | `assign`, `set`, `print`, `write`, `append`, `add`, `subtract`, `multiply`, `divide`, `open`, `connect`, `disconnect`, `run`, `query` and `unsafe query` (also inner, after `from` or `of`), `request` (also inner, after `from`), `extract`, `remove`, `respond`, `lock`, `unlock`, `wait for`, `stop loop`, `free`, `clear`, `if` (as a first word, or after `else`) |
+| Dual | As a line's first word, or right after `then`, `do` or `else` | `assign`, `set`, `print`, `write`, `append`, `add`, `subtract`, `multiply`, `divide`, `open`, `connect`, `disconnect`, `run` (also inner, after `from`), `give back`, `query` and `unsafe query` (also inner, after `from` or `of`), `request` (also inner, after `from`), `extract`, `remove`, `respond`, `lock`, `unlock`, `wait for`, `stop loop`, `free`, `clear`, `if` (as a first word, or after `else`) |
 | Inner | Only after another opcode | `memory`, `get` (.festl, plus `get … from env` and `get random …` anywhere), `start` (with an optional label), `block quote`, `input`, `port`, `the`, `this`, `index … of`, `<name> of`, `<name> header of`, `<name> of attempt`, `attempt … failed`, `count of`, `position of … in`, `changed rows`, `search for`, `has`, `is empty`, the comparisons, `and` |
 
 **First-word rule.** Transpilation fails when a line's first word is not a defined lead or dual opcode, and the error names the line and the word. After `then`, `do`, `attempt` or `without blocking`, the next word must be `start` or a dual opcode other than `if`; after `else`, it must be `start` or any dual opcode. An `if` line needs `then`, and a `while` or `for each` line needs `do`; text in a condition is single-quoted (3.10), so the first unquoted `then` or `do` ends it. A line whose first word is `$name`, `memory`, a number or quoted text fails the same way, and so, in .festl, does a blank line or a `comment` line, since .festl has neither. Lines inside a block quote are text and are not checked.

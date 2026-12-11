@@ -70,7 +70,6 @@ festina.archtelos.com is served from `docs/`, which holds only the domain settin
 ## Open questions
 
 - **Tasks (specification.md 3.23).**
-  - Whether a task gives a value back, and the wording for it.
   - What `this` is in a task run without `with`, and how `this` in a task sits beside `this` in a `for each` loop inside it.
   - Which slots a task can use: the program's, or only its own.
   - Whether a task can run itself, be run without blocking, or be defined after the line that runs it.

@@ -563,6 +563,16 @@ Asked for: add to the specification a way to define and run a task, and a way to
 
 **Open.** Everything the examples leave unsaid is listed in todo.md under Open questions, to be settled one at a time before either feature is built.
 
+400. A TASK GIVES A VALUE BACK WITH GIVE BACK
+
+Asked: can a task give a value back? Suggested and approved: yes.
+
+**Decided.** `give back <value>` ends the task and hands the value to the line that ran it, and `set <slot> from run <name> with <value>` stores it, the shape `set … from query` and `set … from request` already have. Every `give back` in one task gives the same type. `set … from run` on a task that gives nothing back is a compile error, and a result nobody stores is dropped. `give back` is a dual opcode, and `run` is also inner after `from` (4).
+
+**Why.** Without it a task could only hand results back through shared slots, which is hard to follow and runs into the locking rules for non-blocking blocks (3.15).
+
+**Alternative considered.** `return`, the word most languages use, was passed over because the language reads as plain instructions, and "give back" says what happens.
+
 ## Questions settled while the specification was drafted
 
 Every question raised during drafting, by topic, with where its answer lives in specification.md.
