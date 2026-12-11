@@ -948,7 +948,7 @@ A FNB file is a 56-byte header followed by up to four sections, each starting on
 | 40 | 8 | Debug metadata: offset and size, zero when absent |
 | 48 | 8 | Reserved, zero |
 
-A loader rejects a different major version, or a newer minor version than its own. There is no declarations section: each MEMORY\_ASSIGN opcode carries its slot's type, so a freed slot can be assigned again as another type.
+The current version is 0.1. A loader rejects a different major version, or a newer minor version than its own. The instructions follow the header at offset 56, then the operands, then the constant data, with zero bytes filling the gap before each 8-byte boundary; an empty section has size zero. There is no declarations section: each MEMORY\_ASSIGN opcode carries its slot's type, so a freed slot can be assigned again as another type.
 
 Every instruction record is a fixed 12-byte header.
 
@@ -967,7 +967,9 @@ typedef struct {
 - Every operand is 8 bytes, and the opcode fixes what each one means.
 - A slot ID uses the low 32 bits of its operand.
 - A number constant fills all 8 bytes, as the opcode's type says.
-- A text constant packs its offset into the constant-data section in the low 32 bits and its length in bytes in the high 32 bits.
+- A text constant packs its offset into the constant-data section in the low 32 bits and its length in bytes in the high 32 bits. Constant text is UTF-8 with no terminator.
+- An integer constant is a 64-bit two's-complement number, a decimal constant is an IEEE 754 double, and a boolean constant is 0 or 1.
+- In the instruction flags, bit 0 says the instruction's value operand is a constant rather than a slot ID, and bit 1 says the value is an integer slot to be widened to a decimal.
 
 ### 5.4 Conditions
 
@@ -1022,6 +1024,35 @@ This is the master list of FNB opcodes; the dispatch table and every example fol
 | Random values | RANDOM\_TEXT, RANDOM\_UUID, RANDOM\_UUID7, RANDOM\_INTEGER, RANDOM\_DECIMAL |
 | HTTP requests | REQUEST (with a non-blocking form), REPLY\_HEADER |
 | Error handling | ATTEMPT and ON\_ERROR (each closed by END); ATTEMPT\_FAILED inside an IF or WHILE; an attempt's message and line, and the message and the line, are value operands |
+
+**Opcode numbers.** An opcode's high byte is its family and its low byte its place in the family. Zero is never an opcode. Types have codes that the numbers reuse: text 1, integer 2, decimal 3, boolean 4, file 5, thing 6, group 7.
+
+| Family | High byte | Opcodes, by low byte |
+| --- | --- | --- |
+| Assign | 0x01 | MEMORY\_ASSIGN\_ plus the type, numbered by type code: MEMORY\_ASSIGN\_TEXT is 0x0101, MEMORY\_ASSIGN\_GROUP is 0x0107 |
+| Set | 0x02 | MEMORY\_SET\_TEXT 1, MEMORY\_SET\_TEXT\_PARTS 2, MEMORY\_SET\_INTEGER 3, MEMORY\_SET\_DECIMAL 4, MEMORY\_SET\_BOOLEAN 5, MEMORY\_SET\_FILE 6 |
+| Convert | 0x03 | The source's type code in the high four bits and the target's in the low four: CONVERT\_TEXT\_TO\_INTEGER is 0x0312 |
+| Output | 0x04 | PRINT\_TEXT 1, PRINT\_TEXT\_CONSTANT 2, PRINT\_TEXT\_PARTS 3, PRINT\_INTEGER 4, PRINT\_DECIMAL 5, PRINT\_BOOLEAN 6, PRINT\_THING 7, PRINT\_GROUP 8 |
+| Memory | 0x06 | MEMORY\_FREE 1, MEMORY\_CLEAR 2 |
+| Arithmetic | 0x09 | ADD\_INTEGER 1, ADD\_DECIMAL 2, SUBTRACT\_INTEGER 3, SUBTRACT\_DECIMAL 4, MULTIPLY\_INTEGER 5, MULTIPLY\_DECIMAL 6, DIVIDE\_INTEGER 7, DIVIDE\_DECIMAL 8 |
+| Input | 0x0A | READ\_INPUT\_TEXT 1, READ\_INPUT\_INTEGER 2, READ\_INPUT\_DECIMAL 3, READ\_INPUT\_BOOLEAN 4, PRINT\_INPUT\_LINE 5 |
+
+Files take 0x05, Control 0x07 and Comparison 0x08; the other families get their numbers when they are built.
+
+**Operands.** Each of these instructions takes the operands listed, in order:
+
+| Instruction | Operands |
+| --- | --- |
+| MEMORY\_ASSIGN\_…, MEMORY\_FREE, MEMORY\_CLEAR, READ\_INPUT\_… | The slot |
+| MEMORY\_SET\_… (but not TEXT\_PARTS), CONVERT\_…, and the arithmetic opcodes | The target slot, then the value: a slot of the opcode's type, or of its source type for CONVERT, or a constant when flag bit 0 is set |
+| PRINT\_TEXT, PRINT\_INTEGER, PRINT\_DECIMAL, PRINT\_BOOLEAN | The slot to print |
+| PRINT\_TEXT\_CONSTANT | A text constant |
+| MEMORY\_SET\_TEXT\_PARTS | The target slot, then two operands per part |
+| PRINT\_TEXT\_PARTS | Two operands per part |
+
+A part's first operand is its kind: 0 for a text constant, or the type code of a slot whose value is converted to text. Its second is the constant or the slot. A `set … to` that puts an integer slot into a decimal slot is CONVERT\_INTEGER\_TO\_DECIMAL, and a `set … from` between slots of one type is a MEMORY\_SET. A decimal arithmetic opcode whose value is an integer slot sets flag bit 1.
+
+**Literals.** Phase 2 reads each literal as its target's type (3.5). Quotes are removed, and `''` becomes one apostrophe, only when the whole value is one quoted text; any other value is kept as written. A whole number must fit 64 bits, and a decimal must be finite. `print` with a literal always prints it as text.
 
 **Blocks.** `start` and block labels exist only in source. In FNB, IF holds its condition, an optional ELSE separates the two branches, and END closes every IF; WHILE holds its condition the same way, and its END jumps back to test it again. One-line and block forms encode the same way, and the compiler opens and closes LLVM basic blocks with a simple stack as it meets these opcodes.
 
@@ -1088,6 +1119,19 @@ report.fest, line 12: can't convert 'abc' to an integer.
 | Nothing after `to` or `from` | `"set" needs a value after "to".` |
 | Arithmetic on a slot that holds no number | `"add" needs a number slot, but $greeting is text.` |
 | Arithmetic with a value that is no number | `"add" needs a number, but received text.` |
+
+**.festl errors.** Phase 2 reports type errors in the words of the table above, naming slots as `memory N`, and these of its own:
+
+| Problem | Message |
+|---|---|
+| An `assign` with no type | `.festl needs a type in every assign.` |
+| An `assign` whose type is missing, unknown or `a number` | `"as" needs a type: text, an integer, a decimal, a boolean, a file, a thing or a group.` |
+| An arithmetic line that doesn't fit its pattern | `"add" needs a value, "to" and a slot.` |
+| A slot written as a value without `get` | `.festl reads a slot with "get memory 1 as <type>".` |
+| A `get … as <type>` that names the wrong type | `memory 1 is an integer, but this line reads it as text.` |
+| A whole number past 64 bits, or a decimal past what a decimal holds | `"99999999999999999999" is too large for an integer.` or `… for a decimal.` |
+| A `{` or `}` in a block quote that is neither doubled nor part of `{get memory N as <type>}` | `a brace in a block quote must be doubled, or hold "get memory N as <type>".` |
+| A file too large for the format's 32-bit offsets, or text with more than 32767 parts | `this program is too large for one .fnb file.` |
 
 ## 6. FNB compiler and LLVM backend
 
@@ -1169,6 +1213,7 @@ One executable, `festina`, picks its path from the file extension.
 | `festina program.fest --compile` | Build a standalone native executable; also works on .festl and .fnb |
 | `festina program.fnb --to-festl` | Write literal .festl source |
 | `festina program.fest --to-festl` | Run phase 1 only, and write `program.festl` beside the source |
+| `festina program.fest --save-fnb --no-run` | Write `program.fnb` without running; also works on .festl |
 | festina app.fest --allow-unencrypted-postgres | Run, allowing unencrypted connections to PostgreSQL servers off the local machine; compiled programs accept the same flag |
 
 A compiled executable needs no Festina compiler: `libfestrt` is linked into it, so it runs with nothing installed.

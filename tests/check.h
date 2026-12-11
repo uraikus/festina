@@ -38,5 +38,6 @@ void test_first_word(void);
 void test_variables(void);
 void test_types(void);
 void test_phase1(void);
+void test_phase2(void);
 
 #endif

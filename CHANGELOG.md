@@ -33,6 +33,11 @@ All notable changes to Festina are tracked here. Dates are in
   `festina program.fest --to-festl` checks a program and writes its
   .festl form, for `assign`, `set`, `print`, arithmetic, `free` and
   `clear`.
+- **Phase 2 and the FNB format** (decisions.md #398):
+  `festina program.fest --save-fnb --no-run` writes the compiled .fnb
+  file, from .fest or .festl, for text, integers, decimals and
+  booleans. The specification now fixes opcode numbers, operands,
+  flags and constants.
 - **A test suite and CI.** `scripts/test.sh` builds `festina`, runs the unit
   tests and the end-to-end cases in `tests/cases` with any C11 compiler, with AddressSanitizer and
   UndefinedBehaviorSanitizer on by default; CI runs it with gcc and

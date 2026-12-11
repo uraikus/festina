@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds festina and its tests, then runs the unit tests and the cases in
-# tests/cases: each name.fest must give name.festl, or the errors in
-# name.errors.
+# tests/cases: each name.fest must give name.festl (and the bytes in
+# name.fnbhex, when there is one), or the errors in name.errors.
 #   CC=clang scripts/test.sh     choose the compiler (default: cc)
 #   SANITIZE=0 scripts/test.sh   build without AddressSanitizer and UBSan
 set -eu
@@ -38,6 +38,16 @@ for source in tests/cases/*.fest; do
             cat "build/cases/$name.stderr"
             diff "tests/cases/$name.festl" "build/cases/$name.festl" || true
             failed=$((failed + 1))
+        fi
+        if [ -f "tests/cases/$name.fnbhex" ]; then
+            # The .fnb file, byte for byte, as od prints it.
+            (cd build/cases && ../festina "$name.fest" --save-fnb --no-run &&
+                od -An -v -tx1 "$name.fnb" >"$name.fnbhex") || true
+            if ! cmp -s "tests/cases/$name.fnbhex" "build/cases/$name.fnbhex"; then
+                echo "case $name: wrong .fnb"
+                diff "tests/cases/$name.fnbhex" "build/cases/$name.fnbhex" || true
+                failed=$((failed + 1))
+            fi
         fi
     elif [ "$status" != 1 ] || [ -f "build/cases/$name.festl" ] ||
         ! cmp -s "tests/cases/$name.errors" "build/cases/$name.stderr"; then

@@ -101,6 +101,30 @@ const SlotDefinition *types_live(const TypeTable *table, uint32_t slot, size_t l
     return found;
 }
 
+SlotType type_from_words(const char *line, const Token *tokens, size_t from, size_t to)
+{
+    static const struct {
+        const char *article;
+        const char *word;
+        SlotType type;
+    } types[] = {
+        {"a", "number", TYPE_NUMBER},   {"an", "integer", TYPE_INTEGER},
+        {"a", "decimal", TYPE_DECIMAL}, {"a", "boolean", TYPE_BOOLEAN},
+        {"a", "file", TYPE_FILE},       {"a", "thing", TYPE_THING},
+        {"a", "group", TYPE_GROUP},
+    };
+    if (to - from == 1 && token_is(line, &tokens[from], "text")) {
+        return TYPE_TEXT;
+    }
+    for (size_t i = 0; to - from == 2 && i < sizeof types / sizeof types[0]; i++) {
+        if (token_is(line, &tokens[from], types[i].article) &&
+            token_is(line, &tokens[from + 1], types[i].word)) {
+            return types[i].type;
+        }
+    }
+    return TYPE_NONE;
+}
+
 const char *type_name(SlotType type)
 {
     switch (type) {
@@ -435,31 +459,12 @@ static void statement_assign(State *s, size_t at)
         return;
     }
 
-    static const struct {
-        const char *article;
-        const char *word;
-        SlotType type;
-    } types[] = {
-        {"a", "number", TYPE_NUMBER},   {"an", "integer", TYPE_INTEGER},
-        {"a", "decimal", TYPE_DECIMAL}, {"a", "boolean", TYPE_BOOLEAN},
-        {"a", "file", TYPE_FILE},       {"a", "thing", TYPE_THING},
-        {"a", "group", TYPE_GROUP},
-    };
     size_t first = next + 1;
     size_t n = s->count - first;
-    SlotType type = TYPE_NONE;
-    if (n == 1 && word_at(s, first, "text")) {
-        type = TYPE_TEXT;
-    } else if (n >= 2) {
-        for (size_t i = 0; i < sizeof types / sizeof types[0]; i++) {
-            if (word_at(s, first, types[i].article) && word_at(s, first + 1, types[i].word)) {
-                type = types[i].type;
-            }
-        }
-        /* Only a group says more: `a group of <type>`. */
-        if (n > 2 && !(type == TYPE_GROUP && n >= 4 && word_at(s, first + 2, "of"))) {
-            type = TYPE_NONE;
-        }
+    SlotType type = type_from_words(s->line, s->tokens, first, n > 2 ? first + 2 : s->count);
+    /* Only a group says more: `a group of <type>`. */
+    if (n > 2 && !(type == TYPE_GROUP && n >= 4 && word_at(s, first + 2, "of"))) {
+        type = TYPE_NONE;
     }
     if (type == TYPE_NONE) {
         error(s, s->line_number,

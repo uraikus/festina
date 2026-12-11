@@ -1,0 +1,95 @@
+/* The FNB binary format: opcodes, layout and a writer
+ * (specification.md 5.3 and 5.6). */
+#ifndef FESTINA_FNB_H
+#define FESTINA_FNB_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#define FNB_VERSION_MAJOR 0
+#define FNB_VERSION_MINOR 1
+#define FNB_HEADER_SIZE 56
+#define FNB_INSTRUCTION_SIZE 12
+#define FNB_OPERAND_SIZE 8
+
+/* Instruction flags. */
+#define FNB_VALUE_CONSTANT 0x0001 /* the value operand is a constant */
+#define FNB_VALUE_WIDEN 0x0002    /* the value is an integer slot, widened to a decimal */
+
+/* Type codes, reused by opcode numbers and by text parts. */
+typedef enum {
+    FNB_TEXT = 1,
+    FNB_INTEGER = 2,
+    FNB_DECIMAL = 3,
+    FNB_BOOLEAN = 4,
+    FNB_FILE = 5,
+    FNB_THING = 6,
+    FNB_GROUP = 7
+} FnbType;
+
+#define FNB_PART_CONSTANT 0 /* a text part that is a constant, not a slot */
+
+typedef enum {
+    OP_MEMORY_ASSIGN = 0x0100, /* plus the type code */
+    OP_MEMORY_SET_TEXT = 0x0201,
+    OP_MEMORY_SET_TEXT_PARTS = 0x0202,
+    OP_MEMORY_SET_INTEGER = 0x0203,
+    OP_MEMORY_SET_DECIMAL = 0x0204,
+    OP_MEMORY_SET_BOOLEAN = 0x0205,
+    OP_MEMORY_SET_FILE = 0x0206,
+    OP_CONVERT = 0x0300, /* plus source code * 16 + target code */
+    OP_PRINT_TEXT = 0x0401,
+    OP_PRINT_TEXT_CONSTANT = 0x0402,
+    OP_PRINT_TEXT_PARTS = 0x0403,
+    OP_PRINT_INTEGER = 0x0404,
+    OP_PRINT_DECIMAL = 0x0405,
+    OP_PRINT_BOOLEAN = 0x0406,
+    OP_PRINT_THING = 0x0407,
+    OP_PRINT_GROUP = 0x0408,
+    OP_MEMORY_FREE = 0x0601,
+    OP_MEMORY_CLEAR = 0x0602,
+    OP_ADD_INTEGER = 0x0901,
+    OP_ADD_DECIMAL = 0x0902,
+    OP_SUBTRACT_INTEGER = 0x0903,
+    OP_SUBTRACT_DECIMAL = 0x0904,
+    OP_MULTIPLY_INTEGER = 0x0905,
+    OP_MULTIPLY_DECIMAL = 0x0906,
+    OP_DIVIDE_INTEGER = 0x0907,
+    OP_DIVIDE_DECIMAL = 0x0908,
+    OP_READ_INPUT = 0x0A00, /* plus the type code, text to boolean */
+    OP_PRINT_INPUT_LINE = 0x0A05
+} Opcode;
+
+#define OP_CONVERT_PAIR(source, target) (OP_CONVERT + (source) * 16 + (target))
+
+typedef struct {
+    uint8_t *instructions;
+    size_t instruction_bytes, instruction_capacity;
+    uint8_t *operands;
+    size_t operand_bytes, operand_capacity;
+    uint8_t *constants;
+    size_t constant_bytes, constant_capacity;
+    uint32_t highest_id;
+    bool out_of_memory;
+    bool too_large; /* past what the format's 32-bit fields hold */
+} FnbWriter;
+
+void fnb_writer_init(FnbWriter *writer);
+void fnb_writer_free(FnbWriter *writer);
+
+/* Notes a slot ID, for the header's highest memory ID. */
+void fnb_use_slot(FnbWriter *writer, uint32_t slot);
+
+/* Stores constant text and returns it packed: offset low, length high. */
+uint64_t fnb_text(FnbWriter *writer, const char *text, size_t length);
+
+/* Adds one instruction with its operands. */
+void fnb_emit(FnbWriter *writer, uint16_t opcode, uint16_t flags, const uint64_t *operands,
+              size_t count);
+
+/* Builds the file into a new buffer the caller frees. Returns false when
+ * the writer ran out of memory or the program is too large. */
+bool fnb_finish(FnbWriter *writer, uint8_t **bytes, size_t *length);
+
+#endif

@@ -526,6 +526,33 @@ Asked for: go ahead with phase 1 first, covering milestone 1's statements; and m
 
 **Verified.** Tests first: 60 of 596 checks failed against a stub. Three failures after implementing were mistakes in the tests, not the code: they wrote `memory 1` and `memory 2` beside names, forgetting that written numbers are reserved first; the transpiler's "isn't assigned" errors were right. All 596 checks and 4 end-to-end cases now pass under gcc 13 with AddressSanitizer and UndefinedBehaviorSanitizer and under clang 18. Valgrind reports nothing on the tests or on the command. gcc's `-fanalyzer` found one real fault, a file left open when writing the output failed, now fixed.
 
+398. BUILD STEP 5: PHASE 2 AND THE FNB WRITER
+
+Asked for: start phase 2.
+
+**Specification first.** Section 5.3 gave the header and the instruction record, and 5.6 named the opcodes, but nothing could be written to a file until these were fixed:
+
+- **Opcode numbers.** An opcode's high byte is its family and its low byte its place in it, so new opcodes never renumber old ones. Types have codes (text 1, integer 2, decimal 3, boolean 4, file 5, thing 6, group 7) that the numbers reuse: MEMORY\_ASSIGN plus the code, and CONVERT with the source code in the high four bits and the target in the low four, so CONVERT\_TEXT\_TO\_INTEGER is 0x0312. A dense numbering would make a smaller dispatch table, but every later family would land wherever there was room. The table for these numbers is about 2,600 entries, which is nothing.
+- **Operands** for each instruction built so far, in a table.
+- **Flags.** Bit 0 says the value operand is a constant, and bit 1 that it is an integer slot to widen to a decimal, the same two ideas the condition encoding in 5.4 already uses.
+- **Constants.** Integers are 64-bit two's complement, decimals IEEE doubles, booleans 0 or 1, and text is UTF-8 with no terminator.
+- **Layout.** Instructions at offset 56, then operands, then constant data, with zeros up to each 8-byte boundary. The version is 0.1.
+- **Text parts.** A part's kind is 0 for a constant or the type code of a slot, since every opcode is typed and the compiler must know how to turn the slot into text.
+- **Two cases that need no opcode of their own.** A `set … to` from an integer slot into a decimal slot is CONVERT\_INTEGER\_TO\_DECIMAL, and a `set … from` between slots of one type is a plain MEMORY\_SET.
+- **Literals.** Quotes come off only when the whole value is one quoted text, so `say 'hi' now` keeps its quotes. A whole number must fit 64 bits and a decimal must be finite.
+- **.festl's own errors** (5.7): a missing type, a slot written without `get`, a `get` that names the wrong type, a number too large, and a stray brace in a block quote.
+- **`--save-fnb --no-run`** (7) writes the .fnb file without running. `--save-fnb` alone means "run and keep the file", and nothing runs yet, so the flag that exists today says what it does.
+
+**Phase 2 checks its own input.** .festl can be written by hand, so phase 2 does not trust it: it applies the first-word rules, follows each slot's type, and checks every `get … as <type>` and every value against it.
+
+**Errors keep the source's line numbers.** Phase 1 now returns, for each .festl line, the .fest line it came from, and phase 2 reports through that map, so a problem found in phase 2 still names the line the person wrote.
+
+**Code.** `fnb.c` is the format: opcode numbers and a writer that gathers instructions, operands and constant text and lays out the file. `phase2.c` reads .festl and drives it. The command gained `--save-fnb --no-run` for .fest and .festl.
+
+**Scope.** Text, integers, decimals and booleans. Files, things and groups, and every statement beyond `assign`, `set`, `print`, arithmetic, `free`, `clear` and `set … from input`, fail with "can't be compiled yet", listed in todo.md. Each text constant is stored where it is used; identical ones are not shared.
+
+**Verified.** Tests first: 132 of 794 checks failed against stubs. Two expectations in the new tests were miscounted by hand (an operand total and a text length) and were corrected before the implementation was written. All 826 checks and 4 cases pass under gcc 13 with AddressSanitizer and UndefinedBehaviorSanitizer and under clang 18; one case compares a whole .fnb file byte for byte, and the same bytes come from the .fest and from its .festl. Valgrind reports nothing on the tests or the command. gcc's `-fanalyzer` with `-Wconversion` found a signed-to-unsigned conversion and a possible null passed to `fwrite` for an empty file; both are fixed.
+
 ## Questions settled while the specification was drafted
 
 Every question raised during drafting, by topic, with where its answer lives in specification.md.

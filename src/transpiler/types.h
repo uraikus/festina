@@ -7,6 +7,7 @@
 #include <stdint.h>
 
 #include "diag.h"
+#include "lexer.h"
 #include "variables.h"
 
 typedef enum {
@@ -52,6 +53,10 @@ const SlotDefinition *types_find(const TypeTable *table, uint32_t slot, size_t l
 /* The definition `slot` has on `line`: its latest assign above that line
  * that no free or clear has ended. NULL when it has none. */
 const SlotDefinition *types_live(const TypeTable *table, uint32_t slot, size_t line);
+
+/* The type that tokens[from..to) spell, such as `an integer`, or TYPE_NONE.
+ * `a number` gives TYPE_NUMBER; `a group of …` is not read here. */
+SlotType type_from_words(const char *line, const Token *tokens, size_t from, size_t to);
 
 /* The type as source writes it, such as "an integer". */
 const char *type_name(SlotType type);

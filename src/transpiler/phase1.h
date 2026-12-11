@@ -13,4 +13,10 @@
 bool transpile_phase1(const char *file, const char *source, size_t length, char **festl,
                       size_t *festl_length, Diagnostics *out);
 
+/* The same, and also gives, for each line of the .festl text (from index
+ * 0), the source line it came from, in a new array the caller frees. */
+bool transpile_phase1_mapped(const char *file, const char *source, size_t length,
+                             char **festl, size_t *festl_length, size_t **line_map,
+                             size_t *line_count, Diagnostics *out);
+
 #endif

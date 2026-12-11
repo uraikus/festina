@@ -11,6 +11,7 @@ int main(void)
     test_variables();
     test_types();
     test_phase1();
+    test_phase2();
     printf("%d checks, %d failed\n", check_count, check_failures);
     return check_failures == 0 ? 0 : 1;
 }

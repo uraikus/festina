@@ -1,0 +1,834 @@
+#include "phase2.h"
+
+#include <math.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "first_word.h"
+#include "fnb.h"
+#include "lexer.h"
+#include "lines.h"
+#include "registry.h"
+#include "types.h"
+#include "variables.h"
+
+/* A slot's type while it is assigned. */
+typedef struct {
+    uint32_t slot;
+    SlotType type;
+    bool live;
+} SlotState;
+
+typedef enum { VALUE_BAD, VALUE_READ, VALUE_LITERAL, VALUE_BLOCK_QUOTE, VALUE_INPUT } ValueKind;
+
+typedef enum { LITERAL_TEXT, LITERAL_INTEGER, LITERAL_DECIMAL, LITERAL_BOOLEAN } LiteralShape;
+
+typedef struct {
+    ValueKind kind;
+    uint32_t slot;      /* VALUE_READ */
+    SlotType type;      /* VALUE_READ */
+    LiteralShape shape; /* VALUE_LITERAL */
+    size_t from, to;    /* VALUE_LITERAL: its tokens */
+} Value;
+
+typedef struct {
+    uint64_t *items;
+    size_t count;
+    size_t capacity;
+} Operands;
+
+typedef struct {
+    const char *file;
+    const size_t *line_map;
+    size_t line_count;
+    Diagnostics *out;
+    FnbWriter writer;
+    SlotState *slots;
+    size_t slot_count, slot_capacity;
+    bool out_of_memory;
+    /* The line being read. */
+    const char *line;
+    const Token *tokens;
+    size_t count;
+    size_t line_number;
+} Phase2;
+
+static void error(Phase2 *p, const char *format, ...)
+#if defined(__GNUC__)
+    __attribute__((format(printf, 2, 3)))
+#endif
+    ;
+
+static void error(Phase2 *p, const char *format, ...)
+{
+    char message[512];
+    va_list arguments;
+    va_start(arguments, format);
+    vsnprintf(message, sizeof message, format, arguments);
+    va_end(arguments);
+    size_t line = p->line_number;
+    if (p->line_map != NULL && line >= 1 && line <= p->line_count) {
+        line = p->line_map[line - 1];
+    }
+    diagnostics_add(p->out, p->file, line, "%s", message);
+}
+
+static void not_yet(Phase2 *p, const char *what)
+{
+    error(p, "\"%s\" can't be compiled yet.", what);
+}
+
+static bool word_at(const Phase2 *p, size_t at, const char *word)
+{
+    return at < p->count && token_is(p->line, &p->tokens[at], word);
+}
+
+/* Reads `memory N` at tokens[at]. .festl has no names. */
+static bool slot_in(const char *line, const Token *tokens, size_t count, size_t at,
+                    uint32_t *slot)
+{
+    if (at + 1 >= count || !token_is(line, &tokens[at], "memory") ||
+        tokens[at + 1].kind != TOKEN_NUMBER) {
+        return false;
+    }
+    *slot = slot_number(line + tokens[at + 1].start, tokens[at + 1].length);
+    return *slot != 0;
+}
+
+static bool slot_at(const Phase2 *p, size_t at, uint32_t *slot)
+{
+    return slot_in(p->line, p->tokens, p->count, at, slot);
+}
+
+static SlotState *state_of(Phase2 *p, uint32_t slot)
+{
+    for (size_t i = 0; i < p->slot_count; i++) {
+        if (p->slots[i].slot == slot) {
+            return &p->slots[i];
+        }
+    }
+    return NULL;
+}
+
+/* The slot's type, or an error and false when it has no assign. */
+static bool live_type(Phase2 *p, uint32_t slot, SlotType *type)
+{
+    SlotState *state = state_of(p, slot);
+    if (state == NULL || !state->live) {
+        error(p, "memory %lu isn't assigned.", (unsigned long)slot);
+        return false;
+    }
+    *type = state->type;
+    return true;
+}
+
+static void set_state(Phase2 *p, uint32_t slot, SlotType type, bool live)
+{
+    SlotState *state = state_of(p, slot);
+    if (state == NULL) {
+        if (p->slot_count == p->slot_capacity) {
+            size_t capacity = p->slot_capacity ? p->slot_capacity * 2 : 16;
+            SlotState *slots = realloc(p->slots, capacity * sizeof *slots);
+            if (slots == NULL) {
+                p->out_of_memory = true;
+                return;
+            }
+            p->slots = slots;
+            p->slot_capacity = capacity;
+        }
+        state = &p->slots[p->slot_count++];
+        state->slot = slot;
+    }
+    state->type = type;
+    state->live = live;
+}
+
+static unsigned code_of(SlotType type)
+{
+    switch (type) {
+    case TYPE_TEXT:
+        return FNB_TEXT;
+    case TYPE_INTEGER:
+        return FNB_INTEGER;
+    case TYPE_DECIMAL:
+        return FNB_DECIMAL;
+    case TYPE_BOOLEAN:
+        return FNB_BOOLEAN;
+    default:
+        return 0;
+    }
+}
+
+static void emit1(Phase2 *p, unsigned opcode, unsigned flags, uint64_t a)
+{
+    fnb_emit(&p->writer, (uint16_t)opcode, (uint16_t)flags, &a, 1);
+}
+
+static void emit2(Phase2 *p, unsigned opcode, unsigned flags, uint64_t a, uint64_t b)
+{
+    uint64_t operands[2] = {a, b};
+    fnb_emit(&p->writer, (uint16_t)opcode, (uint16_t)flags, operands, 2);
+}
+
+static void mismatch(Phase2 *p, uint32_t slot, SlotType type, const char *received)
+{
+    error(p, "memory %lu is %s but received %s.", (unsigned long)slot, type_name(type),
+          received);
+}
+
+static const char *shape_name(LiteralShape shape)
+{
+    return shape == LITERAL_TEXT ? "text" : shape == LITERAL_BOOLEAN ? "a boolean" : "a number";
+}
+
+static SlotType shape_type(LiteralShape shape)
+{
+    switch (shape) {
+    case LITERAL_INTEGER:
+        return TYPE_INTEGER;
+    case LITERAL_DECIMAL:
+        return TYPE_DECIMAL;
+    case LITERAL_BOOLEAN:
+        return TYPE_BOOLEAN;
+    case LITERAL_TEXT:
+        break;
+    }
+    return TYPE_TEXT;
+}
+
+/* Reads `get memory N as <type>` in tokens[from..to), checking the type
+ * against the slot. Returns 0 when the tokens are no read, 1 for a good
+ * read, and -1 after reporting an error. */
+static int read_get(Phase2 *p, const char *line, const Token *tokens, size_t from, size_t to,
+                    uint32_t *slot, SlotType *type)
+{
+    if (to - from < 5 || !token_is(line, &tokens[from], "get") ||
+        !slot_in(line, tokens, to, from + 1, slot) || !token_is(line, &tokens[from + 3], "as")) {
+        return 0;
+    }
+    SlotType written = type_from_words(line, tokens, from + 4, to);
+    if (written == TYPE_NONE || written == TYPE_NUMBER) {
+        return 0;
+    }
+    if (!live_type(p, *slot, type)) {
+        return -1;
+    }
+    if (*type != written) {
+        error(p, "memory %lu is %s, but this line reads it as %s.", (unsigned long)*slot,
+              type_name(*type), type_name(written));
+        return -1;
+    }
+    return 1;
+}
+
+/* Reads the value in tokens[from..to), which holds at least one token. */
+static Value read_value(Phase2 *p, size_t from, size_t to, bool after_from)
+{
+    Value value = {VALUE_BAD, 0, TYPE_NONE, LITERAL_TEXT, from, to};
+    size_t n = to - from;
+    const Token *first = &p->tokens[from];
+
+    int got = read_get(p, p->line, p->tokens, from, to, &value.slot, &value.type);
+    if (got != 0) {
+        value.kind = got > 0 ? VALUE_READ : VALUE_BAD;
+        return value;
+    }
+    if (n == 2 && slot_in(p->line, p->tokens, to, from, &value.slot)) {
+        error(p, ".festl reads a slot with \"get memory %lu as <type>\".",
+              (unsigned long)value.slot);
+        return value;
+    }
+    if (n == 2 && word_at(p, from, "block") && word_at(p, from + 1, "quote")) {
+        value.kind = VALUE_BLOCK_QUOTE;
+        return value;
+    }
+    if (n == 1 && after_from && word_at(p, from, "input")) {
+        value.kind = VALUE_INPUT;
+        return value;
+    }
+    value.kind = VALUE_LITERAL;
+    if (n == 1 && first->kind == TOKEN_NUMBER) {
+        bool point = memchr(p->line + first->start, '.', first->length) != NULL;
+        value.shape = point ? LITERAL_DECIMAL : LITERAL_INTEGER;
+    } else if (n == 1 && (word_at(p, from, "true") || word_at(p, from, "false"))) {
+        value.shape = LITERAL_BOOLEAN;
+    }
+    return value;
+}
+
+/* Stores a literal as constant text. Quotes come off only when the whole
+ * value is one quoted text (specification.md 5.6). */
+static uint64_t literal_text(Phase2 *p, const Value *value)
+{
+    const Token *first = &p->tokens[value->from];
+    const Token *last = &p->tokens[value->to - 1];
+    const char *text = p->line + first->start;
+    size_t length = last->start + last->length - first->start;
+    if (value->to - value->from != 1 || first->kind != TOKEN_QUOTED) {
+        return fnb_text(&p->writer, text, length);
+    }
+    char *unquoted = malloc(length);
+    if (unquoted == NULL) {
+        p->out_of_memory = true;
+        return 0;
+    }
+    size_t used = 0;
+    for (size_t i = 1; i + 1 < length; i++) {
+        unquoted[used++] = text[i];
+        if (text[i] == '\'') {
+            i++; /* '' is one apostrophe */
+        }
+    }
+    uint64_t packed = fnb_text(&p->writer, unquoted, used);
+    free(unquoted);
+    return packed;
+}
+
+/* The number a literal spells, as the 8 bytes of an integer or a decimal
+ * constant. Reports a number too large for its type. */
+static bool literal_number(Phase2 *p, const Value *value, bool as_decimal, uint64_t *bits)
+{
+    const Token *token = &p->tokens[value->from];
+    const char *text = p->line + token->start;
+    if (as_decimal) {
+        char *copy = malloc(token->length + 1);
+        if (copy == NULL) {
+            p->out_of_memory = true;
+            return false;
+        }
+        memcpy(copy, text, token->length);
+        copy[token->length] = '\0';
+        double number = strtod(copy, NULL);
+        free(copy);
+        if (!isfinite(number)) {
+            error(p, "\"%.*s\" is too large for a decimal.", (int)token->length, text);
+            return false;
+        }
+        memcpy(bits, &number, sizeof *bits);
+        return true;
+    }
+    bool negative = text[0] == '-';
+    uint64_t limit = negative ? (uint64_t)INT64_MAX + 1 : (uint64_t)INT64_MAX;
+    uint64_t magnitude = 0;
+    for (size_t i = negative ? 1 : 0; i < token->length; i++) {
+        uint64_t digit = (uint64_t)(text[i] - '0');
+        if (magnitude > (limit - digit) / 10) {
+            error(p, "\"%.*s\" is too large for an integer.", (int)token->length, text);
+            return false;
+        }
+        magnitude = magnitude * 10 + digit;
+    }
+    *bits = negative ? (uint64_t)0 - magnitude : magnitude;
+    return true;
+}
+
+/* The constant a literal makes for a slot of `type`, read as that type. */
+static bool literal_constant(Phase2 *p, const Value *value, uint32_t slot, SlotType type,
+                             uint64_t *constant)
+{
+    switch (type) {
+    case TYPE_TEXT:
+        *constant = literal_text(p, value);
+        return true;
+    case TYPE_INTEGER:
+        if (value->shape == LITERAL_INTEGER) {
+            return literal_number(p, value, false, constant);
+        }
+        mismatch(p, slot, type,
+                 value->shape == LITERAL_DECIMAL ? "a decimal" : shape_name(value->shape));
+        return false;
+    case TYPE_DECIMAL:
+        if (value->shape == LITERAL_INTEGER || value->shape == LITERAL_DECIMAL) {
+            return literal_number(p, value, true, constant);
+        }
+        break;
+    case TYPE_BOOLEAN:
+        if (value->shape == LITERAL_BOOLEAN) {
+            *constant = word_at(p, value->from, "true") ? 1 : 0;
+            return true;
+        }
+        break;
+    default:
+        break;
+    }
+    mismatch(p, slot, type, shape_name(value->shape));
+    return false;
+}
+
+static bool is_numeric(SlotType type)
+{
+    return type == TYPE_INTEGER || type == TYPE_DECIMAL;
+}
+
+/* The conversion table of specification.md 3.4, for the types built so far. */
+static bool converts(SlotType source, SlotType target)
+{
+    return source == TYPE_TEXT || target == TYPE_TEXT ||
+           (is_numeric(source) && is_numeric(target));
+}
+
+static unsigned set_opcode(SlotType type)
+{
+    switch (type) {
+    case TYPE_INTEGER:
+        return OP_MEMORY_SET_INTEGER;
+    case TYPE_DECIMAL:
+        return OP_MEMORY_SET_DECIMAL;
+    case TYPE_BOOLEAN:
+        return OP_MEMORY_SET_BOOLEAN;
+    default:
+        return OP_MEMORY_SET_TEXT;
+    }
+}
+
+static bool push(Phase2 *p, Operands *operands, uint64_t value)
+{
+    if (operands->count == operands->capacity) {
+        size_t capacity = operands->capacity ? operands->capacity * 2 : 16;
+        uint64_t *items = realloc(operands->items, capacity * sizeof *items);
+        if (items == NULL) {
+            p->out_of_memory = true;
+            return false;
+        }
+        operands->items = items;
+        operands->capacity = capacity;
+    }
+    operands->items[operands->count++] = value;
+    return true;
+}
+
+typedef struct {
+    char *data;
+    size_t length;
+    size_t capacity;
+} Text;
+
+static void text_put(Phase2 *p, Text *text, char c)
+{
+    if (text->length == text->capacity) {
+        size_t capacity = text->capacity ? text->capacity * 2 : 128;
+        char *data = realloc(text->data, capacity);
+        if (data == NULL) {
+            p->out_of_memory = true;
+            return;
+        }
+        text->data = data;
+        text->capacity = capacity;
+    }
+    text->data[text->length++] = c;
+}
+
+/* Ends the constant text gathered so far, as one part. */
+static void flush_text(Phase2 *p, Text *text, Operands *parts)
+{
+    if (text->length > 0) {
+        push(p, parts, FNB_PART_CONSTANT);
+        push(p, parts, fnb_text(&p->writer, text->data, text->length));
+        text->length = 0;
+    }
+}
+
+/* Reads a block quote's lines, up to its `end quote`, into parts: constant
+ * text and the slots between braces (specification.md 3.4). Returns false
+ * after reporting an error. The first-word pass has checked it is closed. */
+static bool read_block_quote(Phase2 *p, LineReader *reader, TokenList *scratch, Operands *parts)
+{
+    LineReader body = *reader;
+    const char *line;
+    size_t length;
+    size_t indentation = 0;
+    while (next_line(reader, &line, &length)) {
+        if (line_is_end_quote(line, length, scratch)) {
+            while (indentation < length &&
+                   (line[indentation] == ' ' || line[indentation] == '\t')) {
+                indentation++;
+            }
+            break;
+        }
+    }
+
+    Text text = {NULL, 0, 0};
+    bool ok = true;
+    bool first = true;
+    while (ok && next_line(&body, &line, &length) && body.number < reader->number) {
+        if (!first) {
+            text_put(p, &text, '\n');
+        }
+        first = false;
+        size_t i = 0;
+        while (i < indentation && i < length && (line[i] == ' ' || line[i] == '\t')) {
+            i++;
+        }
+        while (ok && i < length) {
+            char c = line[i];
+            if ((c == '{' || c == '}') && i + 1 < length && line[i + 1] == c) {
+                text_put(p, &text, c);
+                i += 2;
+                continue;
+            }
+            if (c != '{' && c != '}') {
+                text_put(p, &text, c);
+                i++;
+                continue;
+            }
+            const char *close = c == '{' ? memchr(line + i, '}', length - i) : NULL;
+            uint32_t slot = 0;
+            SlotType type = TYPE_NONE;
+            int got = 0;
+            if (close != NULL) {
+                const char *inside = line + i + 1;
+                size_t inside_length = (size_t)(close - inside);
+                if (lex_line(inside, inside_length, scratch) == LEX_OK) {
+                    got = read_get(p, inside, scratch->items, 0, scratch->count, &slot, &type);
+                }
+            }
+            if (got == 0) {
+                error(p, "a brace in a block quote must be doubled, or hold \"get memory N as "
+                         "<type>\".");
+            }
+            if (got <= 0) {
+                ok = false;
+                break;
+            }
+            flush_text(p, &text, parts);
+            push(p, parts, code_of(type));
+            push(p, parts, slot);
+            i = (size_t)(close - line) + 1;
+        }
+    }
+    if (ok) {
+        flush_text(p, &text, parts);
+    }
+    free(text.data);
+    return ok;
+}
+
+/* Emits a block quote as a set or a print: one constant when it has no
+ * slots, and parts otherwise. `target` is 0 for a print. */
+static void emit_block_quote(Phase2 *p, uint32_t target, const Operands *parts)
+{
+    bool constant = parts->count == 0 ||
+                    (parts->count == 2 && parts->items[0] == FNB_PART_CONSTANT);
+    if (constant) {
+        uint64_t text = parts->count == 0 ? fnb_text(&p->writer, "", 0) : parts->items[1];
+        if (target != 0) {
+            emit2(p, OP_MEMORY_SET_TEXT, FNB_VALUE_CONSTANT, target, text);
+        } else {
+            emit1(p, OP_PRINT_TEXT_CONSTANT, 0, text);
+        }
+        return;
+    }
+    Operands all = {NULL, 0, 0};
+    if (target != 0) {
+        push(p, &all, target);
+    }
+    for (size_t i = 0; i < parts->count; i++) {
+        push(p, &all, parts->items[i]);
+    }
+    fnb_emit(&p->writer, target != 0 ? OP_MEMORY_SET_TEXT_PARTS : OP_PRINT_TEXT_PARTS, 0,
+             all.items, all.count);
+    free(all.items);
+}
+
+static void statement_assign(Phase2 *p)
+{
+    uint32_t slot;
+    if (!slot_at(p, 1, &slot)) {
+        error(p, "\"assign\" needs a slot, such as $name or memory 1.");
+        return;
+    }
+    if (p->count == 3) {
+        error(p, ".festl needs a type in every assign.");
+        return;
+    }
+    if (!word_at(p, 3, "as")) {
+        error(p, "\"assign\" needs \"as\" before the type.");
+        return;
+    }
+    SlotType type = type_from_words(p->line, p->tokens, 4, p->count > 6 ? 6 : p->count);
+    if (type == TYPE_NONE || type == TYPE_NUMBER || (p->count > 6 && type != TYPE_GROUP)) {
+        error(p, "\"as\" needs a type: text, an integer, a decimal, a boolean, a file, a thing "
+                 "or a group.");
+        return;
+    }
+    if (code_of(type) == 0) {
+        not_yet(p, type_name(type));
+        return;
+    }
+    fnb_use_slot(&p->writer, slot);
+    set_state(p, slot, type, true);
+    emit1(p, OP_MEMORY_ASSIGN + code_of(type), 0, slot);
+}
+
+/* Returns true when the statement opened a block quote for `*target`. */
+static bool statement_set(Phase2 *p, uint32_t *target)
+{
+    uint32_t slot;
+    if (!slot_at(p, 1, &slot)) {
+        not_yet(p, "set"); /* `set name of …` and `set the …` */
+        return false;
+    }
+    bool from = word_at(p, 3, "from");
+    if (!from && !word_at(p, 3, "to")) {
+        error(p, "\"set\" needs \"to\" or \"from\" after the slot.");
+        return false;
+    }
+    if (p->count == 4) {
+        error(p, "\"set\" needs a value after \"%s\".", from ? "from" : "to");
+        return false;
+    }
+    SlotType type;
+    if (!live_type(p, slot, &type)) {
+        return false;
+    }
+    Value value = read_value(p, 4, p->count, from);
+    uint64_t constant;
+    switch (value.kind) {
+    case VALUE_BAD:
+        break;
+    case VALUE_BLOCK_QUOTE:
+        if (type != TYPE_TEXT) {
+            mismatch(p, slot, type, "text");
+        }
+        *target = slot;
+        return true;
+    case VALUE_INPUT:
+        emit1(p, OP_READ_INPUT + code_of(type), 0, slot);
+        break;
+    case VALUE_READ:
+        if (value.type == type) {
+            emit2(p, set_opcode(type), 0, slot, value.slot);
+        } else if (from ? converts(value.type, type)
+                        : (type == TYPE_DECIMAL && value.type == TYPE_INTEGER)) {
+            emit2(p, OP_CONVERT_PAIR(code_of(value.type), code_of(type)), 0, slot, value.slot);
+        } else if (from) {
+            error(p, "can't convert %s to %s.", type_name(value.type), type_name(type));
+        } else {
+            mismatch(p, slot, type, type_name(value.type));
+        }
+        break;
+    case VALUE_LITERAL:
+        if (!from || shape_type(value.shape) == type) {
+            if (literal_constant(p, &value, slot, type, &constant)) {
+                emit2(p, set_opcode(type), FNB_VALUE_CONSTANT, slot, constant);
+            }
+        } else if (!converts(shape_type(value.shape), type)) {
+            error(p, "can't convert %s to %s.", type_name(shape_type(value.shape)),
+                  type_name(type));
+        } else if (literal_constant(p, &value, slot, shape_type(value.shape), &constant)) {
+            /* The literal keeps its own type, and the conversion runs. */
+            emit2(p, OP_CONVERT_PAIR(code_of(shape_type(value.shape)), code_of(type)),
+                  FNB_VALUE_CONSTANT, slot, constant);
+        }
+        break;
+    }
+    return false;
+}
+
+/* Returns true when the statement opened a block quote. */
+static bool statement_print(Phase2 *p)
+{
+    if (p->count == 1) {
+        error(p, "\"print\" needs a value.");
+        return false;
+    }
+    Value value = read_value(p, 1, p->count, false);
+    switch (value.kind) {
+    case VALUE_BLOCK_QUOTE:
+        return true;
+    case VALUE_READ:
+        emit1(p,
+              value.type == TYPE_INTEGER   ? OP_PRINT_INTEGER
+              : value.type == TYPE_DECIMAL ? OP_PRINT_DECIMAL
+              : value.type == TYPE_BOOLEAN ? OP_PRINT_BOOLEAN
+                                           : OP_PRINT_TEXT,
+              0, value.slot);
+        break;
+    case VALUE_LITERAL:
+        if (word_at(p, 1, "from")) {
+            not_yet(p, "print from"); /* `print from input` */
+        } else {
+            emit1(p, OP_PRINT_TEXT_CONSTANT, 0, literal_text(p, &value));
+        }
+        break;
+    default:
+        break;
+    }
+    return false;
+}
+
+static void statement_arithmetic(Phase2 *p, Keyword verb)
+{
+    /* add <value> to <slot>, subtract <value> from <slot>,
+     * multiply <slot> by <value>, divide <slot> by <value> */
+    const char *connector = verb == KW_ADD ? "to" : verb == KW_SUBTRACT ? "from" : "by";
+    uint32_t slot = 0;
+    size_t value_from, value_to;
+    bool parsed;
+    if (verb == KW_ADD || verb == KW_SUBTRACT) {
+        parsed = p->count >= 5 && slot_at(p, p->count - 2, &slot) &&
+                 word_at(p, p->count - 3, connector);
+        value_from = 1;
+        value_to = p->count - 3;
+    } else {
+        parsed = p->count >= 5 && slot_at(p, 1, &slot) && word_at(p, 3, connector);
+        value_from = 4;
+        value_to = p->count;
+    }
+    if (!parsed) {
+        error(p, "\"%s\" needs a value, \"%s\" and a slot.", keyword_text(verb), connector);
+        return;
+    }
+    SlotType type;
+    if (!live_type(p, slot, &type)) {
+        return;
+    }
+    if (!is_numeric(type)) {
+        error(p, "\"%s\" needs a number slot, but memory %lu is %s.", keyword_text(verb),
+              (unsigned long)slot, type_name(type));
+        return;
+    }
+    unsigned opcode = (unsigned)(verb == KW_ADD        ? OP_ADD_INTEGER
+                       : verb == KW_SUBTRACT ? OP_SUBTRACT_INTEGER
+                       : verb == KW_MULTIPLY ? OP_MULTIPLY_INTEGER
+                                             : OP_DIVIDE_INTEGER) +
+                      (type == TYPE_DECIMAL ? 1u : 0u);
+
+    Value value = read_value(p, value_from, value_to, false);
+    uint64_t constant;
+    if (value.kind == VALUE_READ) {
+        if (!is_numeric(value.type)) {
+            error(p, "\"%s\" needs a number, but received %s.", keyword_text(verb),
+                  type_name(value.type));
+        } else if (type == TYPE_INTEGER && value.type == TYPE_DECIMAL) {
+            mismatch(p, slot, type, "a decimal");
+        } else {
+            emit2(p, opcode, value.type != type ? FNB_VALUE_WIDEN : 0, slot, value.slot);
+        }
+    } else if (value.kind == VALUE_LITERAL || value.kind == VALUE_BLOCK_QUOTE) {
+        if (value.kind == VALUE_BLOCK_QUOTE || value.shape == LITERAL_TEXT ||
+            value.shape == LITERAL_BOOLEAN) {
+            error(p, "\"%s\" needs a number, but received %s.", keyword_text(verb),
+                  value.kind == VALUE_BLOCK_QUOTE ? "text" : shape_name(value.shape));
+        } else if (literal_constant(p, &value, slot, type, &constant)) {
+            emit2(p, opcode, FNB_VALUE_CONSTANT, slot, constant);
+        }
+    }
+}
+
+static void statement_release(Phase2 *p, Keyword verb)
+{
+    uint32_t slot;
+    SlotType type;
+    if (p->count != 3 || !slot_at(p, 1, &slot)) {
+        error(p, "\"%s\" needs one slot, such as $name or memory 1.", keyword_text(verb));
+        return;
+    }
+    if (!live_type(p, slot, &type)) {
+        return;
+    }
+    set_state(p, slot, type, false);
+    emit1(p, verb == KW_FREE ? OP_MEMORY_FREE : OP_MEMORY_CLEAR, 0, slot);
+}
+
+bool transpile_phase2(const char *file, const char *festl, size_t length,
+                      const size_t *line_map, size_t line_count, uint8_t **fnb,
+                      size_t *fnb_length, Diagnostics *out)
+{
+    *fnb = NULL;
+    *fnb_length = 0;
+    size_t before = out->count;
+
+    Phase2 p;
+    memset(&p, 0, sizeof p);
+    p.file = file;
+    p.line_map = line_map;
+    p.line_count = line_count;
+    p.out = out;
+    fnb_writer_init(&p.writer);
+
+    /* Text that phase 1 wrote already passed these checks, in its own
+     * line numbers. */
+    if (line_map == NULL) {
+        check_lines(file, festl, length, SOURCE_FESTL, out);
+    }
+
+    if (out->count == before) {
+        TokenList tokens, scratch;
+        token_list_init(&tokens);
+        token_list_init(&scratch);
+        LineReader reader;
+        line_reader_init(&reader, festl, length);
+        const char *text;
+        size_t text_length;
+        while (!diagnostics_full(out) && !p.out_of_memory &&
+               next_line(&reader, &text, &text_length)) {
+            KeywordMatch match;
+            if (lex_line(text, text_length, &tokens) != LEX_OK || tokens.count == 0 ||
+                !registry_match(text, tokens.items, tokens.count, 0, &match)) {
+                continue;
+            }
+            p.line = text;
+            p.tokens = tokens.items;
+            p.count = tokens.count;
+            p.line_number = reader.number;
+            uint32_t target = 0;
+            bool block_quote = false;
+            switch (match.keyword) {
+            case KW_ASSIGN:
+                statement_assign(&p);
+                break;
+            case KW_SET:
+                block_quote = statement_set(&p, &target);
+                break;
+            case KW_PRINT:
+                block_quote = statement_print(&p);
+                break;
+            case KW_ADD:
+            case KW_SUBTRACT:
+            case KW_MULTIPLY:
+            case KW_DIVIDE:
+                statement_arithmetic(&p, match.keyword);
+                break;
+            case KW_FREE:
+            case KW_CLEAR:
+                statement_release(&p, match.keyword);
+                break;
+            default:
+                not_yet(&p, keyword_text(match.keyword));
+                block_quote = tokens_open_block_quote(text, tokens.items, tokens.count);
+                target = UINT32_MAX; /* read past the block, emit nothing */
+                break;
+            }
+            if (block_quote) {
+                Operands parts = {NULL, 0, 0};
+                size_t errors = out->count;
+                if (read_block_quote(&p, &reader, &scratch, &parts) && out->count == errors &&
+                    target != UINT32_MAX) {
+                    emit_block_quote(&p, target, &parts);
+                }
+                free(parts.items);
+            }
+        }
+        token_list_free(&tokens);
+        token_list_free(&scratch);
+    }
+
+    bool ok = out->count == before && !p.out_of_memory && !out->out_of_memory;
+    if (ok && !fnb_finish(&p.writer, fnb, fnb_length)) {
+        ok = false;
+        if (p.writer.too_large) {
+            p.line_number = 1;
+            p.line_map = NULL;
+            error(&p, "this program is too large for one .fnb file.");
+        }
+    }
+    if (p.out_of_memory || p.writer.out_of_memory) {
+        out->out_of_memory = true;
+    }
+    fnb_writer_free(&p.writer);
+    free(p.slots);
+    return ok;
+}

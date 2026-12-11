@@ -18,6 +18,11 @@ typedef struct {
     size_t length;
     size_t capacity;
     bool failed;
+    /* The source line of each line written so far. */
+    size_t *map;
+    size_t map_count;
+    size_t map_capacity;
+    size_t source_line;
 } Buffer;
 
 typedef struct {
@@ -54,6 +59,22 @@ static void put(Buffer *buffer, const char *text, size_t length)
     memcpy(buffer->data + buffer->length, text, length);
     buffer->length += length;
     buffer->data[buffer->length] = '\0';
+    for (size_t i = 0; i < length; i++) {
+        if (text[i] != '\n') {
+            continue;
+        }
+        if (buffer->map_count == buffer->map_capacity) {
+            size_t capacity = buffer->map_capacity ? buffer->map_capacity * 2 : 64;
+            size_t *map = realloc(buffer->map, capacity * sizeof *map);
+            if (map == NULL) {
+                buffer->failed = true;
+                return;
+            }
+            buffer->map = map;
+            buffer->map_capacity = capacity;
+        }
+        buffer->map[buffer->map_count++] = buffer->source_line;
+    }
 }
 
 static void put_text(Buffer *buffer, const char *text)
@@ -203,6 +224,7 @@ static void put_block_quote(Phase1 *p, LineReader *reader, TokenList *scratch)
 
     while (next_line(&body, &text, &length) && body.number < reader->number) {
         size_t i = 0;
+        p->buffer.source_line = body.number;
         while (i < indentation && i < length && (text[i] == ' ' || text[i] == '\t')) {
             i++;
         }
@@ -243,6 +265,7 @@ static void put_block_quote(Phase1 *p, LineReader *reader, TokenList *scratch)
         }
         put_text(&p->buffer, "\n");
     }
+    p->buffer.source_line = reader->number;
     put_text(&p->buffer, "end quote\n");
 }
 
@@ -474,8 +497,22 @@ static bool write_line(Phase1 *p)
 bool transpile_phase1(const char *file, const char *source, size_t length, char **festl,
                       size_t *festl_length, Diagnostics *out)
 {
+    size_t *line_map = NULL;
+    size_t line_count = 0;
+    bool ok = transpile_phase1_mapped(file, source, length, festl, festl_length, &line_map,
+                                      &line_count, out);
+    free(line_map);
+    return ok;
+}
+
+bool transpile_phase1_mapped(const char *file, const char *source, size_t length,
+                             char **festl, size_t *festl_length, size_t **line_map,
+                             size_t *line_count, Diagnostics *out)
+{
     *festl = NULL;
     *festl_length = 0;
+    *line_map = NULL;
+    *line_count = 0;
     size_t before = out->count;
 
     VariableRegistry registry;
@@ -513,6 +550,7 @@ bool transpile_phase1(const char *file, const char *source, size_t length, char 
             p.tokens = tokens.items;
             p.count = tokens.count;
             p.line_number = reader.number;
+            p.buffer.source_line = reader.number;
             if (write_line(&p)) {
                 put_block_quote(&p, &reader, &scratch);
             }
@@ -528,9 +566,12 @@ bool transpile_phase1(const char *file, const char *source, size_t length, char 
     types_free(&types);
     if (out->count != before || out->out_of_memory) {
         free(p.buffer.data);
+        free(p.buffer.map);
         return false;
     }
     *festl = p.buffer.data;
     *festl_length = p.buffer.length;
+    *line_map = p.buffer.map;
+    *line_count = p.buffer.map_count;
     return true;
 }

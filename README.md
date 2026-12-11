@@ -58,10 +58,11 @@ them, and compiles any of them into a native executable.
 
 ## Status
 
-The first phase of the transpiler works for `assign`, `set`, `print`,
-arithmetic, `free` and `clear`: it checks a program, works out every
-type, and writes the literal .festl form. Nothing runs yet; the binary
-format and the LLVM backend come next. The language is defined in
+The transpiler works for `assign`, `set`, `print`, arithmetic, `free`
+and `clear`, on text, numbers and booleans: it checks a program, works
+out every type, and writes the literal .festl form and the compiled
+.fnb file. Nothing runs yet; loading .fnb files and the LLVM backend
+come next. The language is defined in
 [specification.md](specification.md), and the build order is in
 [todo.md](todo.md).
 
@@ -70,6 +71,7 @@ Building needs only a C11 compiler:
 ```bash
 scripts/test.sh                        # builds, then runs every test
 build/festina hello.fest --to-festl    # writes hello.festl
+build/festina hello.fest --save-fnb --no-run    # writes hello.fnb
 ```
 
 ```
