@@ -609,6 +609,21 @@ Asked: the owner's example read `set $results in search for 'my pattern' from $p
 
 **Why.** Every other `set` line has `to` or `from` after its slot, and `from` already means "receive the result of doing something" for `query`, `request` and `run`. `in $page` says where to look, as people say it. A search also works in a condition with `is empty`, as a query result does.
 
+405. PATTERN PARTS, AND PATTERNS AS REGULAR EXPRESSIONS COMPILED TO STATE MACHINES
+
+Asked: which parts can a pattern have? Suggested and approved, with the owner adding: in transpilation a pattern should be a regular expression, unless something else is more efficient.
+
+**Decided, the parts.** Kinds: `digits`, `letters`, `alphanumerics`, `spaces`, `characters` and quoted text. Counts: an exact number, `A to B`, `N or more`, `any number of`, and `optional`. Places: `start` first and `end` last. Choices and patterns inside patterns are left for later; neither changes what is written now.
+
+**Decided, the form.** Both halves of the owner's instruction hold, at different stages:
+
+- **In FNB a pattern is a regular expression**, in the small subset the table in 3.24 lists. It is compact, anyone can read it in a dump, other tools understand it, and the reverse transpiler can turn it back into words because the subset maps one to one.
+- **When compiled it is something more efficient than a regex engine.** The compiler turns the expression into a deterministic state machine and emits it as native code, one function per pattern. A general engine interprets its pattern while the program runs and, if it backtracks, can take exponential time on hostile text; a compiled state machine does neither.
+
+**Why no library.** PCRE2 or RE2 would be a new dependency for every compiled program, and the pattern language is small enough not to need one: no backreferences, no lookaround, and for now no alternation, so the state machines stay small.
+
+**This also settles how matching is built** (one of the open pattern questions): time in proportion to the text, for every pattern.
+
 ## Questions settled while the specification was drafted
 
 Every question raised during drafting, by topic, with where its answer lives in specification.md.

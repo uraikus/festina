@@ -868,10 +868,35 @@ set $results from search for 'product code' in $page
 ```
 
 - **Names** follow the rule for task names.
-- **Parts.** A count and a kind of character, such as `3 digits` or `3 alphanumerics`. `end` as a part means the text must stop there.
+- **Parts.** Each part is a count and a kind of character, quoted text, or a place:
+
+| Part | Matches | In FNB |
+| --- | --- | --- |
+| `digits` | 0 to 9 | `[0-9]` |
+| `letters` | Any letter, upper or lower case, accented ones included | `\p{L}` |
+| `alphanumerics` | Letters or digits | `[\p{L}0-9]` |
+| `spaces` | Spaces and tabs | `[ \t]` |
+| `characters` | Anything except a line break | `[^\n]` |
+| Quoted text, such as `'-'` or `'ID:'` | Exactly that text | The text, escaped |
+| `3 digits` | Exactly three | `{3}` |
+| `2 to 4 digits` | A range | `{2,4}` |
+| `1 or more digits` | At least that many | `{1,}` |
+| `any number of spaces` | None or more | `*` |
+| `optional '-'`, `optional 3 digits` | The part, or nothing | `(?:…)?` |
+| `start`, as the first part | The text must begin here | `^` |
+| `end`, as the last part | The text must stop here | `$` |
+
+A count of 1 takes the singular: `1 digit`, `1 letter`. A phone number reads:
+
+```
+define pattern phone 3 digits then optional '-' then 3 digits then optional '-' then 4 digits
+```
+
+- **In FNB,** a pattern is stored as a regular expression in the small subset the table's last column shows, so the phone number above is `[0-9]{3}(?:-)?[0-9]{3}(?:-)?[0-9]{4}`. Reverse transpilation turns it back into words.
+- **Matching** takes time in proportion to the text's length, whatever the pattern and the text, so no input can make a search hang (6).
 - **Searching.** `search for <pattern> in <slot>` looks through the slot's text for the pattern, and `set <slot> from search for …` stores what it finds, as `set … from query` stores rows. A search also works in a condition: `if search for 'product code' in $page is empty then …`.
 
-The full list of parts and what a search gives back are still open (todo.md).
+What a search gives back is still open (todo.md). Choices between parts, such as `'cat' or 'dog'`, and one pattern used inside another may come later.
 
 ## 4. Opcode categories and keyword registry
 
@@ -1119,6 +1144,7 @@ This is the master list of FNB opcodes; the dispatch table and every example fol
 | Things and groups | GET\_PROPERTY, SET\_PROPERTY, GROUP\_INDEX, GROUP\_EXTRACT, GROUP\_ADD, GROUP\_REMOVE, GROUP\_COUNT, GROUP\_POSITION; HAS\_PROPERTY and IS\_EMPTY inside an IF or WHILE |
 | Random values | RANDOM\_TEXT, RANDOM\_UUID, RANDOM\_UUID7, RANDOM\_INTEGER, RANDOM\_DECIMAL |
 | HTTP requests | REQUEST (with a non-blocking form), REPLY\_HEADER |
+| Patterns | DEFINE\_PATTERN, with the pattern's regular expression as a text constant; SEARCH |
 | Error handling | ATTEMPT and ON\_ERROR (each closed by END); ATTEMPT\_FAILED inside an IF or WHILE; an attempt's message and line, and the message and the line, are value operands |
 
 **Opcode numbers.** An opcode's high byte is its family and its low byte its place in the family. Zero is never an opcode. Types have codes that the numbers reuse: text 1, integer 2, decimal 3, boolean 4, file 5, thing 6, group 7.
@@ -1238,6 +1264,8 @@ The Festina compiler, written in C, turns FNB instructions into LLVM IR; it neve
 **Attempts.** ATTEMPT opens a block that ends at its END. Inside one, the compiler follows each instruction that can fail with a check that jumps past the block, and `libfestrt` hands the failure back to compiled code instead of stopping the program. There is no unwinding and no `setjmp`, and code outside attempts compiles exactly as before, so attempts cost nothing where they aren't used.
 
 **Tasks.** Each task compiles to one private function, with its own slots in that function's frame. The O2 pipeline copies a task's body into the lines that run it wherever that is faster, so a small task costs no call, and a task run from only one line is always copied in. The transpiler never copies tasks itself, which keeps executables small and lets LLVM choose.
+
+**Patterns.** The compiler reads each pattern's regular expression from FNB, builds a deterministic state machine for it, and emits that machine as native code: one function per pattern, a loop over the text with a branch per state. No regular-expression library is linked, nothing is interpreted while the program runs, and a search never backtracks, so its time grows only with the length of the text.
 
 ### 6.1 Instruction dispatch
 
