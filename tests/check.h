@@ -1,0 +1,39 @@
+/* A minimal test harness: no framework, so no dependency. */
+#ifndef FESTINA_CHECK_H
+#define FESTINA_CHECK_H
+
+#include <stdio.h>
+#include <string.h>
+
+extern int check_count;
+extern int check_failures;
+
+#define CHECK(condition)                                                              \
+    do {                                                                              \
+        check_count++;                                                                \
+        if (!(condition)) {                                                           \
+            check_failures++;                                                         \
+            fprintf(stderr, "%s:%d: check failed: %s\n", __FILE__, __LINE__,          \
+                    #condition);                                                      \
+        }                                                                             \
+    } while (0)
+
+#define CHECK_STR(actual, expected)                                                   \
+    do {                                                                              \
+        const char *check_a_ = (actual);                                              \
+        const char *check_e_ = (expected);                                            \
+        check_count++;                                                                \
+        if (check_a_ == NULL || check_e_ == NULL ? check_a_ != check_e_               \
+                                                 : strcmp(check_a_, check_e_) != 0) { \
+            check_failures++;                                                         \
+            fprintf(stderr, "%s:%d: expected \"%s\"\n%*s     got \"%s\"\n", __FILE__,  \
+                    __LINE__, check_e_ ? check_e_ : "(null)",                         \
+                    (int)strlen(__FILE__) + 4, "", check_a_ ? check_a_ : "(null)");   \
+        }                                                                             \
+    } while (0)
+
+void test_lexer(void);
+void test_registry(void);
+void test_first_word(void);
+
+#endif

@@ -77,9 +77,11 @@ the code disagrees, starts from the failing test instead.
 
 **Verifying**
 
-- Run the real program, not only the unit tests.
-- Run the full test suite before pushing, and check memory claims under
-  sanitizers rather than assuming them.
+- When a change can be run as a program, run it, not only the unit tests.
+- Run the full test suite before pushing, with gcc and clang:
+  `scripts/test.sh` turns on AddressSanitizer and
+  UndefinedBehaviorSanitizer, and `SANITIZE=0` turns them off. Check
+  memory claims under sanitizers or valgrind rather than assuming them.
 - A flaky test is measured and fixed at its root, never rerun until
   green, skipped or quarantined.
 
@@ -155,6 +157,10 @@ the section that answers it.
 | `decisions.md` | The decision log |
 | `todo.md` | The build order and open work |
 | `CHANGELOG.md` | Changes by version |
+| `src/transpiler/` | The transpiler in C11: `lexer.c` (tokens, 3.4 and 3.5), `registry.c` (the keyword trie and categories, 4), `first_word.c` (the first-word and quote rules, 4), `diag.c` (error collection, 5.7) |
+| `tests/` | The test suite: `check.h` (the harness), `test_lexer.c`, `test_registry.c`, `test_first_word.c` |
+| `scripts/test.sh` | Builds and runs the tests |
+| `.github/workflows/ci.yml` | Runs the tests with gcc and sanitizers, and with clang |
 | `docs/` | The documentation site's domain setting (festina.archtelos.com) |
 
 ## 5 Conventions

@@ -86,7 +86,7 @@ set memory 3 from memory 2
 
 In `set`, `to` reads its value the same way `print` does (3.7). If the whole value is a slot, `get … from env`, `get random …`, `index … of`, `this …`, `the …`, `<name> of …`, `query …` or `request …`, it is that value, and it must already have the slot's type; anything else is literal text. `write`, `append` and `add` use `to` for their destination instead (3.8, 3.13).
 
-Unquoted text runs to the end of the line. Single quotes mark explicit boundaries, special characters, or text that looks like a value, so `'32'` is text and `'memory 1'` is the words. Inside single quotes, `''` stands for one apostrophe: `'It''s fine'` stores "It's fine". The value starts after the first `to`, so `set memory 1 to to be or not to be` stores "to be or not to be". There are no backslash escapes: a backslash is always a backslash, so `set $path to C:\new folder` stores exactly what it shows, and line breaks come from block quotes.
+Unquoted text runs to the end of the line. Single quotes mark explicit boundaries, special characters, or text that looks like a value, so `'32'` is text and `'memory 1'` is the words. Inside single quotes, `''` stands for one apostrophe: `'It''s fine'` stores "It's fine". The value starts after the first `to`, so `set memory 1 to to be or not to be` stores "to be or not to be". There are no backslash escapes: a backslash is always a backslash, so `set $path to C:\new folder` stores exactly what it shows, and line breaks come from block quotes. A single quote opens quoted text only at the start of a word, so the apostrophe in `set $note to It's fine` is part of the unquoted text. Quoted text closes on its own line, and a quote left open is a compile error.
 
 `from` converts between types and reads from sources: another slot, `file <path>` (3.8), `input` (3.14), a request property such as `the id parameter` (3.16), or any value `to` accepts. When the two types differ, the transpiler picks the conversion opcode for that pair of types: with memory 2 a file slot and memory 3 a text slot, `set memory 3 from memory 2` reads the file into text.
 
@@ -109,7 +109,7 @@ Every other pair is a compile error, including a boolean to or from a number, an
 
 Each form is one opcode per type, such as MEMORY\_SET\_TEXT or MEMORY\_SET\_INTEGER, so no type is resolved while the program runs.
 
-**Block quotes.** Text that spans several lines goes between `block quote` and a line that reads `end quote`. Each `$name` inside is replaced with that slot's current value when the `set` runs.
+**Block quotes.** Text that spans several lines goes between `block quote` and a line that reads `end quote`. `block quote` opens a block only as a whole value at the end of its line: after `set … to`, `print` or `respond with`. Each `$name` inside is replaced with that slot's current value when the `set` runs.
 
 ```
 set $myvar to block quote
@@ -118,7 +118,7 @@ How are you $name?
 end quote
 ```
 
-Lines inside a block quote are text, not statements, so the first-word rule pauses until `end quote`. A line that reads exactly `end quote`, with any spaces around it, closes the block. The indentation of that line is removed from every line, so a block quote inside a `start` block can be indented without the spaces ending up in the text. The text ends with its last line; an empty line before `end quote` adds a final line break.
+Lines inside a block quote are text, not statements, so the first-word rule pauses until `end quote`. A line that reads exactly `end quote`, in any case and with any spaces around it, closes the block, and a block quote still open at the end of the file is a compile error. The indentation of that line is removed from every line, so a block quote inside a `start` block can be indented without the spaces ending up in the text. The text ends with its last line; an empty line before `end quote` adds a final line break.
 
 ```
 if $late equals true then start
@@ -149,7 +149,7 @@ A slot's type comes from its `assign … as <type>`, and a literal set into a ty
 | First value | Type |
 | --- | --- |
 | In single quotes: `'32'`, `'true'` | text |
-| Digits, with an optional leading minus and at most one decimal point: `32`, `-4`, `3.5` | a number |
+| Digits, with an optional leading minus and at most one decimal point, which has digits on both sides: `32`, `-4`, `3.5` (`3.` and `.5` are text) | a number |
 | `true` or `false` | a boolean |
 | Anything else unquoted: `Hello World` | text |
 
@@ -785,11 +785,11 @@ Every opcode belongs to one of three categories, set by where it may appear in a
 | Dual | As a line's first word, or right after `then`, `do` or `else` | `assign`, `set`, `print`, `write`, `append`, `add`, `subtract`, `multiply`, `divide`, `open`, `connect`, `disconnect`, `query` and `unsafe query` (also inner, after `from` or `of`), `request` (also inner, after `from`), `extract`, `remove`, `respond`, `lock`, `unlock`, `wait for`, `stop loop`, `free`, `clear`, `if` (as a first word, or after `else`) |
 | Inner | Only after another opcode | `memory`, `get` (.festl, plus `get … from env` and `get random …` anywhere), `start` (with an optional label), `block quote`, `input`, `port`, `the`, `this`, `index … of`, `<name> of`, `<name> header of`, `<name> of attempt`, `attempt … failed`, `count of`, `position of … in`, `changed rows`, `has`, `is empty`, the comparisons, `and` |
 
-**First-word rule.** Transpilation fails when a line's first word is not a defined lead or dual opcode, and the error names the line and the word. After `then`, `do`, `attempt` or `without blocking`, the next word must be `start` or a dual opcode other than `if`; after `else`, it must be `start` or any dual opcode.
+**First-word rule.** Transpilation fails when a line's first word is not a defined lead or dual opcode, and the error names the line and the word. After `then`, `do`, `attempt` or `without blocking`, the next word must be `start` or a dual opcode other than `if`; after `else`, it must be `start` or any dual opcode. An `if` line needs `then`, and a `while` or `for each` line needs `do`; text in a condition is single-quoted (3.10), so the first unquoted `then` or `do` ends it. A line whose first word is `$name`, `memory`, a number or quoted text fails the same way, and so, in .festl, does a blank line or a `comment` line, since .festl has neither. Lines inside a block quote are text and are not checked.
 
-**Operand shape.** Each registry entry also records what must follow it: nothing, a slot (`memory N` or `$name`), an index, a type word, a literal or a path. `memory` takes an index. Shape is separate from category.
+**Operand shape.** Each verb's pattern records what must follow each of its words: nothing, a slot (`memory N` or `$name`), an index, a type word, a literal or a path. `memory` takes an index. Shape is separate from category, and the registry itself holds only words, phrases and categories, so one verb, such as `set`, can have several patterns.
 
-**Registry.** The transpiler matches a line's first word in a trie, then matches that verb's fixed pattern.
+**Registry.** The transpiler matches a line's first word in a trie, word by word, taking the longest registered phrase, so `end quote` wins over `end` and `greater than or equal to` over `greater than`. It then matches that verb's fixed pattern.
 
 | Pattern | Opcode chosen by |
 | --- | --- |
@@ -875,19 +875,21 @@ Connector words (`as`, `to`, `from`, `file`, `then`, `do`, `by`, `block`, `quote
 ```c
 typedef enum { OPCAT_LEAD, OPCAT_INNER, OPCAT_DUAL } OpcodeCategory;
 
+/* One word of a registered phrase. keyword is KW_NONE while the words so
+   far only begin a longer phrase, as "for" begins "for each". */
+typedef struct KeywordNode {
+    const char *word;
+    Keyword keyword;
+    OpcodeCategory category;
+    const struct KeywordNode *first_child;
+    const struct KeywordNode *next_sibling;
+} KeywordNode;
+
+/* What a verb's pattern expects after each of its words. */
 typedef enum {
     OPERAND_NONE, OPERAND_SLOT, OPERAND_INDEX,
     OPERAND_TYPE, OPERAND_LITERAL, OPERAND_PATH
 } OperandShape;
-
-typedef struct KeywordNode {
-    const char *word;
-    uint16_t opcode;
-    OpcodeCategory category;
-    OperandShape next;
-    struct KeywordNode **children;
-    uint16_t child_count;
-} KeywordNode;
 ```
 
 ## 5. Transpiler and FNB binary format
@@ -1048,6 +1050,20 @@ report.fest, line 12: can't convert 'abc' to an integer.
 - Errors from .fest use `$names`; errors from .festl or .fnb, where names are gone, say `memory N`.
 - When a line nearly matches a pattern, the error suggests the right phrase.
 - The transpiler reports every error it finds, up to 20, before stopping.
+
+**Line errors.** The first-word rule (4) and the quote rules (3.4) report these messages:
+
+| Problem | Message |
+|---|---|
+| The first word is no statement | `"sett" isn't a statement.`, adding `Did you mean "set"?` when a lead or dual word is within two letter changes of it, and within fewer changes than it has letters |
+| The first word is an inner word, `$name`, `memory`, a number or quoted text | `"memory" can't start a line.` |
+| A word that can't follow `then`, `do`, `else`, `attempt` or `without blocking` | `"while" can't follow "then".` For `if`, it adds `Put it inside a start block.` |
+| Nothing after one of them | `nothing follows "then".` |
+| No `then` or `do` | `"if" needs "then".`, `"while" needs "do".` or `"for each" needs "do".` |
+| A single quote left open | `a quote isn't closed.` |
+| A block quote with no `end quote`, reported at the `block quote` line | `"block quote" has no "end quote".` |
+| `end quote` with no block quote open | `"end quote" has no block quote to close.` |
+| A blank line or comment in .festl | `.festl can't have blank lines.` or `.festl can't have comments.` |
 
 ## 6. FNB compiler and LLVM backend
 

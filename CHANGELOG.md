@@ -15,6 +15,18 @@ All notable changes to Festina are tracked here. Dates are in
   [decisions.md](decisions.md). Source files are `.fest`, literal
   source `.festl`, and compiled FNB files `.fnb`.
 
+### Added
+
+- **The tokenizer, the keyword registry and the first-word rule**
+  (decisions.md #394), in C11 under `src/transpiler/`. They check every
+  line of a .fest or .festl file against the first-word and quote rules
+  and report errors in the form `file, line N: message`, up to 20 at a
+  time, with did-you-mean hints.
+- **A test suite and CI.** `scripts/test.sh` builds and runs the tests
+  with any C11 compiler, with AddressSanitizer and
+  UndefinedBehaviorSanitizer on by default; CI runs it with gcc and
+  clang.
+
 ### Removed
 
 - The previous language: its Python compiler, C runtime, test suite,

@@ -1,0 +1,25 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        include:
+          - compiler: gcc
+            sanitize: "1"
+          - compiler: clang
+            sanitize: "0"
+    name: ${{ matrix.compiler }} (sanitizers ${{ matrix.sanitize == '1' && 'on' || 'off' }})
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and run the tests
+        run: scripts/test.sh
+        env:
+          CC: ${{ matrix.compiler }}
+          SANITIZE: ${{ matrix.sanitize }}

@@ -441,6 +441,27 @@ Decided 2026-12-11. Print writes a thing or group as compact JSON on one line, t
 
 Decided 2026-12-11. They can start a line or follow then, do and else, and stay inner after from or of; after attempt or without blocking, the next word is start or a dual opcode other than if.
 
+394. BUILD STEP 1: THE TOKENIZER, THE KEYWORD REGISTRY AND THE FIRST-WORD RULE
+
+Asked for: go ahead with step 1 of the build order in todo.md.
+
+**Specification first.** Writing the rules down before any code turned up gaps the draft had left open, and each is now a clause:
+
+- **Where a quote opens (3.4).** A single quote opens quoted text only at the start of a word, so `set $note to It's fine` works, and quoted text must close on its own line. Unquoted text runs to the end of the line, so an apostrophe inside a word has to be text; the start of a word is the only place a quote can be meant as one.
+- **Where a block quote opens (3.4).** `block quote` opens a block only as a whole value at the end of its line, after `set … to`, `print` or `respond with`, so `set $x to my block quote` stores the words. `end quote` closes in any case, and a block quote left open at the end of the file is an error.
+- **What the first-word rule checks (4).** An `if` line needs `then`, and `while` and `for each` need `do`; since text in a condition is quoted, the first bare `then` or `do` ends it. A `$name`, `memory`, a number or quoted text can't start a line, and .festl can't hold blank lines or comments.
+- **The exact messages (5.7).** A table now gives the text of every line error, including the did-you-mean hint, which suggests a lead or dual word within two letter changes, and fewer changes than the typed word has letters, so `x` gets no hint.
+- **Number shapes (3.5).** The decimal point needs digits on both sides, so `3.` and `.5` are text.
+- **The registry (4).** Phrases match word by word in a trie, and the longest phrase wins, so `end quote` beats `end`. Operand shapes move from the registry's nodes to each verb's pattern, because one verb has several patterns: `set $x to …`, `set name of $user to …` and `set the http code to …` expect different things after `set`. The C sketch in section 4 now matches the code.
+
+**Code.** `src/transpiler/` holds the lexer (`lexer.c`), the registry (`registry.c`), error collection (`diag.c`) and the line checks (`first_word.c`), in C11. The trie is built from a phrase table on first use, in static storage, with no allocation; the transpiler is single-threaded.
+
+**No new dependency.** `scripts/test.sh` builds and runs the tests with any C11 compiler (`CC`, default `cc`) and plain `sh`, with AddressSanitizer and UndefinedBehaviorSanitizer on unless `SANITIZE=0`. The tests use a forty-line harness in `tests/check.h`.
+
+**Alternatives considered.** A Makefile or CMake would be the usual build, but each is a build tool, which this project adds only with the owner's permission; a shell script does the job at this size. A test framework such as cmocka or Unity was ruled out for the same reason. Keeping operand shapes in the registry was ruled out for the `set` example above.
+
+**Verified.** The tests were written first and run against stubs: 193 of 261 checks failed, each for a missing behavior. With the implementation, all 266 checks pass under gcc 13 with AddressSanitizer and UndefinedBehaviorSanitizer, and under clang 18 without them, since this environment lacks clang's sanitizer runtime. Valgrind reports no errors or leaks, and gcc's `-fanalyzer` with `-Wconversion` and `-Wshadow` reports nothing after one fix: the trie builder now skips a phrase with no words instead of dereferencing a null node. The CI workflow runs the suite with gcc and sanitizers, and with clang.
+
 ## Questions settled while the specification was drafted
 
 Every question raised during drafting, by topic, with where its answer lives in specification.md.
