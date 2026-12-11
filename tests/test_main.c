@@ -9,6 +9,7 @@ int main(void)
     test_registry();
     test_first_word();
     test_variables();
+    test_types();
     printf("%d checks, %d failed\n", check_count, check_failures);
     return check_failures == 0 ? 0 : 1;
 }

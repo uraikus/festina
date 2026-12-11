@@ -480,6 +480,31 @@ Asked for: continue with the build order.
 
 **Verified.** Tests first: 50 of 332 checks failed against a stub. All 332 now pass under gcc 13 with AddressSanitizer and UndefinedBehaviorSanitizer and under clang 18; valgrind reports no errors or leaks; gcc's `-fanalyzer` with `-Wconversion` and `-Wshadow` reports nothing.
 
+396. BUILD STEP 3: ASSIGN AND TYPE INFERENCE
+
+Asked for: continue with the build order.
+
+**Specification first.** Sections 3.2 to 3.5 gave the rules for types; writing the tests against them needed these added:
+
+- **`assign $x` with no type** is the untyped form 3.5 refers to, and an untyped slot that never receives a value is a compile error, since phase 1 would have no type to write into .festl.
+- **An integer always fits a decimal slot through `to`** (3.4). Without this, `set $price to $count` would pass or fail depending on whether an `a number` slot happened to resolve to an integer, which a reader of the line can't see. The reverse stays an error: an integer slot can't receive a decimal through `to` or arithmetic, and `from` is how to convert.
+- **An untyped slot whose first value is a number is `a number`**, resolved like a declared one, and a number slot that never receives a value is an integer (3.5).
+- **`true` and `false` count in any case**, like other words of the language.
+- **The messages** for type errors, conversions the table lacks, and malformed `assign`, `set` and arithmetic lines are in a new table in 5.7.
+
+**How numbers resolve.** Every `a number` slot starts as an integer. A decimal literal, a division, a line of input or a conversion from text marks it a decimal. A copy from another `a number` slot is recorded as an edge, and after the whole file is read the marks spread along the edges until nothing changes, so the order of the lines doesn't matter. A copy into a declared integer is a strict edge: if its source ends up a decimal, the copy's line gets the type error.
+
+**Code.** `types.c` reads `assign`, `set … to`, `set … from`, the four arithmetic statements, `free` and `clear`, wherever they sit on a line, and produces one entry per `assign` with the type to write into .festl. `statement_start` in `first_word.c` finds the statement after `then`, `do`, `else`, `attempt` and `without blocking`.
+
+**Scope cuts, each written into todo.md.**
+
+- Slots are followed in line order, not through branches. Branch-aware state belongs to definite assignment, which also has to answer what a slot's type is after an `if` and `else` that assign it different types.
+- Values from features that later steps add (`get … from env`, `get random …`, `query`, `request`, `index … of`, `<name> of …`, `the …`, `this …`, `count of`, `from file`) are recognized and left untyped, so they raise no error and don't affect number resolution. Each gets its rule with its feature.
+- `a group of <type>` is accepted without checking the item type.
+- Unquoted text that holds a `$name` is read as text; the "use a block quote" error of 3.7 arrives with the `set` and `print` patterns in phase 1.
+
+**Verified.** Tests first: 122 of 476 checks failed against a stub. All 476 now pass under gcc 13 with AddressSanitizer and UndefinedBehaviorSanitizer and under clang 18; valgrind reports no errors or leaks; gcc's `-fanalyzer` with `-Wconversion` and `-Wshadow` reports nothing.
+
 ## Questions settled while the specification was drafted
 
 Every question raised during drafting, by topic, with where its answer lives in specification.md.

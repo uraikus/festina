@@ -25,6 +25,10 @@ All notable changes to Festina are tracked here. Dates are in
 - **Named-variable registration** (decisions.md #395): every `$name`
   in a .fest file gets a memory ID, after every number written as
   `memory N` is reserved.
+- **`assign` and type inference** (decisions.md #396): each slot's type
+  from its `assign` or its first value, type errors such as
+  `$counter is a number but received text.`, and `a number` resolved to
+  an integer or a decimal across the whole file.
 - **A test suite and CI.** `scripts/test.sh` builds and runs the tests
   with any C11 compiler, with AddressSanitizer and
   UndefinedBehaviorSanitizer on by default; CI runs it with gcc and

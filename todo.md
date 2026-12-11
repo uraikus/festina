@@ -6,31 +6,40 @@ Open work only. The reasoning behind every closed item is in [decisions.md](deci
 
 Each step is written specification first, tests second and implementation last.
 
-1. `assign` and type inference.
-2. Phase 1 (.fest to .festl) and phase 2 (.festl to .fnb) transpilation, with each verb's patterns and their operand shapes.
-3. FNB serialization, loading and validation.
-4. Opcode-indexed dispatch.
-5. LLVM IR for assign, set and print.
-6. ORC JIT execution.
-7. Comparisons and `and`.
-8. `if … then`, `else`, and `start` … `end` blocks with labels.
-9. `while` loops.
-10. Arithmetic: `add`, `subtract`, `multiply` and `divide`.
-11. Input with `set … from input`.
-12. `free` and secure `clear`.
-13. Files: handles, `write`, `append`, `set … from` and conversions.
-14. Reverse FNB-to-.festl transpilation.
-15. AOT native compilation.
-16. Benchmarks against equivalent C programs.
-17. Environment variables with `get … from env`.
-18. Non-blocking blocks, wait for, lock and unlock.
-19. Ports and `on request`.
-20. Databases: `connect` and `query` for SQLite and PostgreSQL, with things, groups and for each loops.
-21. Random values with `get random`, from the system's secure source.
-22. TLS with Mbed TLS: HTTP and HTTPS requests, HTTPS serving and encrypted PostgreSQL.
-23. Error handling with `attempt` and `on error`.
+1. Phase 1 (.fest to .festl) and phase 2 (.festl to .fnb) transpilation, with each verb's patterns and their operand shapes.
+2. FNB serialization, loading and validation.
+3. Opcode-indexed dispatch.
+4. LLVM IR for assign, set and print.
+5. ORC JIT execution.
+6. Comparisons and `and`.
+7. `if … then`, `else`, and `start` … `end` blocks with labels.
+8. `while` loops.
+9. Arithmetic: `add`, `subtract`, `multiply` and `divide`.
+10. Input with `set … from input`.
+11. `free` and secure `clear`.
+12. Files: handles, `write`, `append`, `set … from` and conversions.
+13. Reverse FNB-to-.festl transpilation.
+14. AOT native compilation.
+15. Benchmarks against equivalent C programs.
+16. Environment variables with `get … from env`.
+17. Non-blocking blocks, wait for, lock and unlock.
+18. Ports and `on request`.
+19. Databases: `connect` and `query` for SQLite and PostgreSQL, with things, groups and for each loops.
+20. Random values with `get random`, from the system's secure source.
+21. TLS with Mbed TLS: HTTP and HTTPS requests, HTTPS serving and encrypted PostgreSQL.
+22. Error handling with `attempt` and `on error`.
 
 Milestone 1 covers text, numbers, assign, set and print. Milestone 2 adds comparisons, conditionals, loops, arithmetic and input. Milestone 3 runs both JIT and AOT, ahead of the benchmarks. Milestone 4 adds environment variables, non-blocking blocks and request handling. Milestone 5 adds SQLite and PostgreSQL databases, and random values. Milestone 6 adds Mbed TLS, for HTTP requests, HTTPS serving and encrypted PostgreSQL. Milestone 7 adds error handling with attempt and on error.
+
+## Type inference
+
+Open work in `src/transpiler/types.c`:
+
+- **Branches.** Slots are followed in line order. Definite assignment (specification.md 3.9) needs each slot's state tracked through `if`, `else` and loops, and one question answered first: what a slot's type is after an `if` and `else` that assign it different types.
+- **Values from later features.** `get … from env`, `get random …`, `query`, `request`, `index … of`, `<name> of …`, `the …`, `this …`, `count of` and `from file` are left untyped. Each needs its type rule when its feature is built.
+- **Group item types.** `a group of <type>` is accepted without checking or recording the item type.
+- **Names inside unquoted text.** `set $x to Hello $name` is read as text; it should fail with "use a block quote to insert values" (3.7) once the `set` and `print` patterns exist.
+- **Lookups.** Names and live slots are found by linear search. Measure on a real program before replacing them with a hash table.
 
 ## Beta on the Archtelos server
 

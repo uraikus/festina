@@ -120,6 +120,39 @@ static void check_statement(Line *l, size_t at, const KeywordMatch *match)
     }
 }
 
+size_t statement_start(const char *line, const Token *tokens, size_t count,
+                       KeywordMatch *match)
+{
+    Line l = {NULL, 0, line, tokens, count, NULL};
+    size_t at = 0;
+    while (at < count && registry_match(line, tokens, count, at, match)) {
+        const char *connector = NULL;
+        switch (match->keyword) {
+        case KW_IF:
+            connector = "then";
+            break;
+        case KW_WHILE:
+        case KW_FOR_EACH:
+            connector = "do";
+            break;
+        case KW_ELSE:
+        case KW_ATTEMPT:
+        case KW_WITHOUT_BLOCKING:
+            break;
+        default:
+            return at;
+        }
+        at += match->word_count;
+        if (connector != NULL) {
+            at = find_word(&l, at, connector);
+            if (at < count) {
+                at++;
+            }
+        }
+    }
+    return count;
+}
+
 /* Checks one line that has tokens. Returns true when it opens a block quote. */
 static bool check_line(Line *l, SourceForm form)
 {

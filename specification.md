@@ -59,7 +59,7 @@ assign $greeting as text
 assign $counter as a number
 ```
 
-`assign … as <type>` is one opcode per type. Type words take an indefinite article, except `text`. A slot must be assigned before use. No size is given: fixed-size types use their default size, and text grows as needed.
+`assign … as <type>` is one opcode per type. Type words take an indefinite article, except `text`. A slot must be assigned before use. No size is given: fixed-size types use their default size, and text grows as needed. `assign $x`, with no type, leaves the type to the slot's first value (3.5).
 
 ### 3.3 Types
 
@@ -86,7 +86,7 @@ set $copy to $counter
 set memory 3 from memory 2
 ```
 
-In `set`, `to` reads its value the same way `print` does (3.7). If the whole value is a slot, `get … from env`, `get random …`, `index … of`, `this …`, `the …`, `<name> of …`, `query …` or `request …`, it is that value, and it must already have the slot's type; anything else is literal text. `write`, `append` and `add` use `to` for their destination instead (3.8, 3.13).
+In `set`, `to` reads its value the same way `print` does (3.7). If the whole value is a slot, `get … from env`, `get random …`, `index … of`, `this …`, `the …`, `<name> of …`, `query …` or `request …`, it is that value, and it must already have the slot's type, except that an integer always fits a decimal slot; anything else is literal text. `write`, `append` and `add` use `to` for their destination instead (3.8, 3.13).
 
 Unquoted text runs to the end of the line. Single quotes mark explicit boundaries, special characters, or text that looks like a value, so `'32'` is text and `'memory 1'` is the words. Inside single quotes, `''` stands for one apostrophe: `'It''s fine'` stores "It's fine". The value starts after the first `to`, so `set memory 1 to to be or not to be` stores "to be or not to be". There are no backslash escapes: a backslash is always a backslash, so `set $path to C:\new folder` stores exactly what it shows, and line breaks come from block quotes. A single quote opens quoted text only at the start of a word, so the apostrophe in `set $note to It's fine` is part of the unquoted text. Quoted text closes on its own line, and a quote left open is a compile error.
 
@@ -155,7 +155,7 @@ A slot's type comes from its `assign … as <type>`, and a literal set into a ty
 | `true` or `false` | a boolean |
 | Anything else unquoted: `Hello World` | text |
 
-A file is never inferred, so a file slot must say `as a file`. Once known, a slot's type is fixed until the slot is freed.
+A file is never inferred, so a file slot must say `as a file`. Once known, a slot's type is fixed until the slot is freed. `true` and `false` count in any case. A slot assigned without a type that never receives a value is a compile error.
 
 ```
 assign $counter as a number
@@ -165,7 +165,7 @@ set $counter to Hello
 
 Error: `example.fest, line 3: $counter is a number but received text.`
 
-**Numbers.** Phase 1 scans the whole program before choosing how to store each `a number` slot. The slot becomes an integer when every value it can receive is a whole number: a whole-number literal, a copy `from` another integer slot, or the result of adding, subtracting or multiplying whole numbers. Otherwise it becomes a decimal, including when it is divided, or when a value is only known at run time, such as text converted to a number or a line of input. Phase 1 writes the result into .festl as `as an integer` or `as a decimal`.
+**Numbers.** Phase 1 scans the whole program before choosing how to store each `a number` slot. The slot becomes an integer when every value it can receive is a whole number: a whole-number literal, a copy `from` another integer slot, or the result of adding, subtracting or multiplying whole numbers. Otherwise it becomes a decimal, including when it is divided, or when a value is only known at run time, such as text converted to a number or a line of input. An untyped slot whose first value is a number is `a number` too, and is resolved the same way; a slot that never receives a value becomes an integer. An integer slot can't receive a decimal through `to` or arithmetic, so `set $count to $price` is a type error when `$count` is an integer and `$price` resolves to a decimal; `from` converts instead. Phase 1 writes the result into .festl as `as an integer` or `as a decimal`.
 
 Writing `as an integer` or `as a decimal` in .fest forces the choice, and a value that breaks it is a type error. Either way, a whole number prints without a fractional part, so 32 prints as `32`.
 
@@ -1068,6 +1068,21 @@ report.fest, line 12: can't convert 'abc' to an integer.
 | `memory` with a number that is no slot | `"memory 0" isn't a slot. Slots are numbered from 1 to 4294967295.` |
 | More slots than there are numbers | `this file needs more than 4294967295 slots.` |
 | A blank line or comment in .festl | `.festl can't have blank lines.` or `.festl can't have comments.` |
+
+**Type errors.** `assign`, `set` and arithmetic report these messages:
+
+| Problem | Message |
+|---|---|
+| A value of the wrong type | `$counter is a number but received text.` The slot is named as its `assign` declared it, and the value as text, a number, an integer, a decimal, a boolean, a file, a thing or a group |
+| A conversion the table in 3.4 doesn't have | `can't convert a boolean to an integer.` |
+| An untyped slot that never receives a value, reported at its `assign` | `$x has no type. Give it one with "as", or set a value.` |
+| `assign` with no slot | `"assign" needs a slot, such as $name or memory 1.` |
+| `assign` with words after the slot other than `as` | `"assign" needs "as" before the type.` |
+| `as` with no type, or an unknown one | `"as" needs a type: text, a number, an integer, a decimal, a boolean, a file, a thing or a group.` |
+| `set <slot>` with neither `to` nor `from` | `"set" needs "to" or "from" after the slot.` |
+| Nothing after `to` or `from` | `"set" needs a value after "to".` |
+| Arithmetic on a slot that holds no number | `"add" needs a number slot, but $greeting is text.` |
+| Arithmetic with a value that is no number | `"add" needs a number, but received text.` |
 
 ## 6. FNB compiler and LLVM backend
 

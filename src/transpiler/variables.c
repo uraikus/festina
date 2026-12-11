@@ -57,6 +57,16 @@ const Variable *variables_find(const VariableRegistry *registry, const char *nam
     return find(registry, name, length);
 }
 
+const Variable *variables_find_id(const VariableRegistry *registry, uint32_t id)
+{
+    for (size_t i = 0; i < registry->count; i++) {
+        if (registry->items[i].id == id) {
+            return &registry->items[i];
+        }
+    }
+    return NULL;
+}
+
 bool variables_is_reserved(const VariableRegistry *registry, uint32_t id)
 {
     size_t low = 0;
@@ -138,9 +148,7 @@ static bool scan_names(VariableRegistry *registry, const char *text, size_t leng
     return true;
 }
 
-/* The slot number a NUMBER token names, or 0 when it names none: a negative
- * number, a decimal, zero or a number past the highest ID. */
-static uint32_t slot_number(const char *text, size_t length)
+uint32_t slot_number(const char *text, size_t length)
 {
     uint64_t value = 0;
     for (size_t i = 0; i < length; i++) {

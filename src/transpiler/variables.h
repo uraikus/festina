@@ -40,6 +40,13 @@ size_t register_variables(const char *file, const char *source, size_t length,
 const Variable *variables_find(const VariableRegistry *registry, const char *name,
                                size_t length);
 
+/* Finds the name that was given `id`, or NULL when it is a numbered slot. */
+const Variable *variables_find_id(const VariableRegistry *registry, uint32_t id);
+
 bool variables_is_reserved(const VariableRegistry *registry, uint32_t id);
+
+/* The slot number a NUMBER token names, or 0 when it names none: a negative
+ * number, a decimal, zero or a number past SLOT_ID_MAX. */
+uint32_t slot_number(const char *text, size_t length);
 
 #endif
