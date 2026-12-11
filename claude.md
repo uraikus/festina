@@ -77,7 +77,7 @@ the code disagrees, starts from the failing test instead.
 
 **Verifying**
 
-- When a change can be run as a program, run it, not only the unit tests.
+- Run the real program, not only the unit tests: `build/festina program.fest --to-festl`, and add a case under `tests/cases` for new behavior.
 - Run the full test suite before pushing, with gcc and clang:
   `scripts/test.sh` turns on AddressSanitizer and
   UndefinedBehaviorSanitizer, and `SANITIZE=0` turns them off. Check
@@ -157,9 +157,10 @@ the section that answers it.
 | `decisions.md` | The decision log |
 | `todo.md` | The build order and open work |
 | `CHANGELOG.md` | Changes by version |
-| `src/transpiler/` | The transpiler in C11: `lexer.c` (tokens, 3.4 and 3.5), `registry.c` (the keyword trie and categories, 4), `first_word.c` (the first-word and quote rules, 4), `variables.c` (names to memory IDs, 3.1 and 5.2), `types.c` (`assign` and type inference, 3.2 to 3.5), `lines.c` (the line reader and block quote rules the passes share), `diag.c` (error collection, 5.7) |
-| `tests/` | The test suite: `check.h` (the harness), `test_lexer.c`, `test_registry.c`, `test_first_word.c`, `test_variables.c`, `test_types.c` |
-| `scripts/test.sh` | Builds and runs the tests |
+| `src/transpiler/` | The transpiler in C11: `lexer.c` (tokens, 3.4 and 3.5), `registry.c` (the keyword trie and categories, 4), `first_word.c` (the first-word and quote rules, 4), `variables.c` (names to memory IDs, 3.1 and 5.2), `types.c` (`assign` and type inference, 3.2 to 3.5), `values.c` (reading slots and values, 3.4 and 3.7), `phase1.c` (.fest to .festl, 5.1), `lines.c` (the line reader and block quote rules the passes share), `diag.c` (error collection, 5.7) |
+| `src/main.c` | The `festina` command (7) |
+| `tests/` | The test suite: `check.h` (the harness), `test_lexer.c`, `test_registry.c`, `test_first_word.c`, `test_variables.c`, `test_types.c`, `test_phase1.c`; `cases/` holds end-to-end programs, each `name.fest` with the `name.festl` or `name.errors` it must give |
+| `scripts/test.sh` | Builds `build/festina` and the tests, and runs the unit tests and the cases |
 | `.github/workflows/ci.yml` | Runs the tests with gcc and sanitizers, and with clang |
 | `docs/` | The documentation site's domain setting (festina.archtelos.com) |
 

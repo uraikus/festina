@@ -10,6 +10,7 @@
 #include "lexer.h"
 #include "lines.h"
 #include "registry.h"
+#include "values.h"
 
 /* One assign while it is being worked out. `kind` is the declared type, or
  * the type the first value gave an untyped slot; TYPE_NUMBER means the slot
@@ -17,6 +18,7 @@
 typedef struct {
     uint32_t slot;
     size_t line;
+    size_t end;
     SlotType declared;
     SlotType kind;
     bool decimal; /* a TYPE_NUMBER slot that must be a decimal */
@@ -85,6 +87,18 @@ const SlotDefinition *types_find(const TypeTable *table, uint32_t slot, size_t l
         }
     }
     return NULL;
+}
+
+const SlotDefinition *types_live(const TypeTable *table, uint32_t slot, size_t line)
+{
+    const SlotDefinition *found = NULL;
+    for (size_t i = 0; i < table->count; i++) {
+        const SlotDefinition *d = &table->items[i];
+        if (d->slot == slot && d->line < line) {
+            found = (d->end == 0 || line <= d->end) ? d : NULL;
+        }
+    }
+    return found;
 }
 
 const char *type_name(SlotType type)
@@ -167,31 +181,9 @@ static bool word_at(const State *s, size_t at, const char *word)
     return at < s->count && token_is(s->line, &s->tokens[at], word);
 }
 
-/* Reads `$name` or `memory N` at tokens[at]. Sets how many tokens it used. */
 static bool slot_at(const State *s, size_t at, uint32_t *slot, size_t *used)
 {
-    if (at >= s->count) {
-        return false;
-    }
-    const Token *token = &s->tokens[at];
-    if (token->kind == TOKEN_NAME) {
-        const Variable *variable =
-            variables_find(s->registry, s->line + token->start + 1, token->length - 1);
-        if (variable == NULL) {
-            return false;
-        }
-        *slot = variable->id;
-        *used = 1;
-        return true;
-    }
-    if (word_at(s, at, "memory") && at + 1 < s->count &&
-        s->tokens[at + 1].kind == TOKEN_NUMBER) {
-        const Token *number = &s->tokens[at + 1];
-        *slot = slot_number(s->line + number->start, number->length);
-        *used = 2;
-        return *slot != 0;
-    }
-    return false;
+    return read_slot(s->registry, s->line, s->tokens, s->count, at, slot, used);
 }
 
 static Current *current_of(State *s, uint32_t slot)
@@ -233,7 +225,7 @@ static void define(State *s, uint32_t slot, SlotType declared)
     current->definition = s->definition_count;
     current->live = true;
     s->definitions[s->definition_count++] =
-        (Definition){slot, s->line_number, declared, declared, false, false};
+        (Definition){slot, s->line_number, 0, declared, declared, false, false};
 }
 
 static void add_edge(State *s, size_t source, size_t destination, bool strict)
@@ -250,78 +242,36 @@ static void mismatch(State *s, const Definition *d, const char *received)
           slot_text(s, d->slot, name, sizeof name), type_name(d->kind), received);
 }
 
-/* Reads the value in tokens[from..to): a whole slot, a literal by its shape
- * (specification.md 3.5), `input` after `from`, or a form later build steps
- * add, which is left unknown. */
+/* Reads the value in tokens[from..to). A form later build steps add, and a
+ * slot with no assign, are left unknown. */
 static Value classify(State *s, size_t from, size_t to, bool after_from)
 {
     Value value = {VALUE_UNKNOWN, TYPE_NONE, 0};
-    size_t n = to - from;
-    const Token *first = &s->tokens[from];
-
     uint32_t slot;
-    size_t used;
-    if (slot_at(s, from, &slot, &used) && used == n) {
+    switch (value_shape(s->registry, s->line, s->tokens, from, to, after_from, &slot)) {
+    case SHAPE_SLOT:
         if (live_definition(s, slot, &value.definition)) {
             value.kind = VALUE_SLOT;
         }
-        return value;
-    }
-    if (first->kind == TOKEN_NAME && n == 1) {
-        return value;
-    }
-
-    value.kind = VALUE_LITERAL;
-    value.type = TYPE_TEXT;
-    if (n == 1) {
-        if (first->kind == TOKEN_NUMBER) {
-            bool point = memchr(s->line + first->start, '.', first->length) != NULL;
-            value.type = point ? TYPE_DECIMAL : TYPE_INTEGER;
-            return value;
-        }
-        if (first->kind == TOKEN_QUOTED) {
-            return value;
-        }
-        if (word_at(s, from, "true") || word_at(s, from, "false")) {
-            value.type = TYPE_BOOLEAN;
-            return value;
-        }
-        if (after_from && word_at(s, from, "input")) {
-            value.kind = VALUE_INPUT;
-            return value;
-        }
-    }
-    if (n == 2 && word_at(s, from, "block") && word_at(s, from + 1, "quote")) {
-        return value;
-    }
-
-    KeywordMatch match;
-    bool later_form = false;
-    if (registry_match(s->line, s->tokens, to, from, &match)) {
-        switch (match.keyword) {
-        case KW_GET:
-        case KW_INDEX:
-        case KW_THE:
-        case KW_THIS:
-        case KW_QUERY:
-        case KW_UNSAFE_QUERY:
-        case KW_REQUEST:
-        case KW_COUNT_OF:
-        case KW_POSITION_OF:
-        case KW_CHANGED_ROWS:
-            later_form = true;
-            break;
-        default:
-            break;
-        }
-    }
-    if ((n >= 3 && word_at(s, from + 1, "of")) ||
-        (n >= 4 && word_at(s, from + 1, "header") && word_at(s, from + 2, "of")) ||
-        (after_from && word_at(s, from, "file"))) {
-        later_form = true;
-    }
-    if (later_form) {
-        value.kind = VALUE_UNKNOWN;
+        break;
+    case SHAPE_TEXT:
+    case SHAPE_BLOCK_QUOTE:
+        value = (Value){VALUE_LITERAL, TYPE_TEXT, 0};
+        break;
+    case SHAPE_INTEGER:
+        value = (Value){VALUE_LITERAL, TYPE_INTEGER, 0};
+        break;
+    case SHAPE_DECIMAL:
+        value = (Value){VALUE_LITERAL, TYPE_DECIMAL, 0};
+        break;
+    case SHAPE_BOOLEAN:
+        value = (Value){VALUE_LITERAL, TYPE_BOOLEAN, 0};
+        break;
+    case SHAPE_INPUT:
+        value.kind = VALUE_INPUT;
+        break;
+    case SHAPE_LATER:
+        break;
     }
     return value;
 }
@@ -646,8 +596,9 @@ static void read_line(State *s)
     case KW_CLEAR:
         if (slot_at(s, at + 1, &slot, &used)) {
             Current *current = current_of(s, slot);
-            if (current != NULL) {
+            if (current != NULL && current->live) {
                 current->live = false;
+                s->definitions[current->definition].end = s->line_number;
             }
         }
         break;
@@ -741,7 +692,7 @@ size_t infer_types(const char *file, const char *source, size_t length,
                 error(&s, d->line, "%s has no type. Give it one with \"as\", or set a value.",
                       slot_text(&s, d->slot, name, sizeof name));
             }
-            table->items[table->count++] = (SlotDefinition){d->slot, d->line, d->declared, type};
+            table->items[table->count++] = (SlotDefinition){d->slot, d->line, d->end, d->declared, type};
         }
     }
 

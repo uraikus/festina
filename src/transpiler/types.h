@@ -25,6 +25,7 @@ typedef enum {
 typedef struct {
     uint32_t slot;
     size_t line;       /* the line of the assign */
+    size_t end;        /* the line of the free or clear that ends it; 0 for none */
     SlotType declared; /* as written; TYPE_NONE when the assign names no type */
     SlotType type;     /* the type to write into .festl; never TYPE_NUMBER.
                           TYPE_NONE when it can't be known yet. */
@@ -47,6 +48,10 @@ size_t infer_types(const char *file, const char *source, size_t length,
 
 /* The definition made by the assign of `slot` on `line`, or NULL. */
 const SlotDefinition *types_find(const TypeTable *table, uint32_t slot, size_t line);
+
+/* The definition `slot` has on `line`: its latest assign above that line
+ * that no free or clear has ended. NULL when it has none. */
+const SlotDefinition *types_live(const TypeTable *table, uint32_t slot, size_t line);
 
 /* The type as source writes it, such as "an integer". */
 const char *type_name(SlotType type);

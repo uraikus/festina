@@ -88,7 +88,7 @@ set memory 3 from memory 2
 
 In `set`, `to` reads its value the same way `print` does (3.7). If the whole value is a slot, `get … from env`, `get random …`, `index … of`, `this …`, `the …`, `<name> of …`, `query …` or `request …`, it is that value, and it must already have the slot's type, except that an integer always fits a decimal slot; anything else is literal text. `write`, `append` and `add` use `to` for their destination instead (3.8, 3.13).
 
-Unquoted text runs to the end of the line. Single quotes mark explicit boundaries, special characters, or text that looks like a value, so `'32'` is text and `'memory 1'` is the words. Inside single quotes, `''` stands for one apostrophe: `'It''s fine'` stores "It's fine". The value starts after the first `to`, so `set memory 1 to to be or not to be` stores "to be or not to be". There are no backslash escapes: a backslash is always a backslash, so `set $path to C:\new folder` stores exactly what it shows, and line breaks come from block quotes. A single quote opens quoted text only at the start of a word, so the apostrophe in `set $note to It's fine` is part of the unquoted text. Quoted text closes on its own line, and a quote left open is a compile error.
+Unquoted text runs to the end of the line, without the spaces before and after it, and `$$` in it stands for one `$`. Single quotes mark explicit boundaries, special characters, or text that looks like a value, so `'32'` is text and `'memory 1'` is the words. Inside single quotes, `''` stands for one apostrophe: `'It''s fine'` stores "It's fine". The value starts after the first `to`, so `set memory 1 to to be or not to be` stores "to be or not to be". There are no backslash escapes: a backslash is always a backslash, so `set $path to C:\new folder` stores exactly what it shows, and line breaks come from block quotes. A single quote opens quoted text only at the start of a word, so the apostrophe in `set $note to It's fine` is part of the unquoted text. Quoted text closes on its own line, and a quote left open is a compile error.
 
 `from` converts between types and reads from sources: another slot, `file <path>` (3.8), `input` (3.14), a request property such as `the id parameter` (3.16), or any value `to` accepts. When the two types differ, the transpiler picks the conversion opcode for that pair of types: with memory 2 a file slot and memory 3 a text slot, `set memory 3 from memory 2` reads the file into text.
 
@@ -135,7 +135,7 @@ With `$name` set to Ann, `$note` holds two lines, "Sorry, Ann," and "I'm running
 
 A `$name` starts with a letter or an underscore (3.1) and runs to the first character that isn't a letter, digit or underscore, so `$name?` and `$name's` both work, and a name that doesn't exist is a compile error. Text goes in as it is, and numbers, booleans, things and groups go in exactly as `print` shows them. A file slot is a compile error, since it could mean the path or the contents; copy the contents into a text slot first. `$$` stands for one `$`: `It costs $$5` stores "It costs $5". Single-quoted text never interpolates: `'$name'` is the five characters `$name`.
 
-In .festl, phase 1 writes each inserted value as `{get memory N as <type>}`, and doubles any literal `{` or `}` in the text to `{{` or `}}`. Braces have this meaning only inside .festl block quotes.
+In .festl, phase 1 writes each inserted value as `{get memory N as <type>}`, and doubles any literal `{` or `}` in the text to `{{` or `}}`. Braces have this meaning only inside .festl block quotes. Phase 1 also removes the block's indentation and turns each `$$` into `$`, so in .festl the text and its `end quote` start at the left edge.
 
 ```
 set memory 3 to block quote
@@ -263,7 +263,7 @@ clear memory 1
 
 `free` releases the slot without zeroing it. `clear` zeroes the slot's memory and then releases it, using a mechanism that compiler optimization cannot remove. After either, the slot must be assigned again before use, and may be assigned a different type.
 
-**Definite assignment.** `assign`, `free` and `clear` may appear anywhere, including after `then`, after `else` and inside blocks. The transpiler tracks each slot's state through the program: after an `if`/`else`, a slot counts as assigned only if every branch leaves it assigned, and as freed only if every branch frees it. Using a slot that might be freed or unassigned is a compile error, and so is freeing, clearing or assigning a slot whose state is uncertain.
+**Definite assignment.** `assign`, `free` and `clear` may appear anywhere, including after `then`, after `else` and inside blocks. The transpiler tracks each slot's state through the program: after an `if`/`else`, a slot counts as assigned only if every branch leaves it assigned, and as freed only if every branch frees it. Using a slot that might be freed or unassigned is a compile error, and so is freeing, clearing or assigning a slot whose state is uncertain. A slot that every branch leaves assigned must have the same type in each: an `if` that assigns it as text and an `else` that assigns it as a number is a compile error.
 
 ```
 if $done equals true then clear $secret
@@ -1077,6 +1077,11 @@ report.fest, line 12: can't convert 'abc' to an integer.
 | A conversion the table in 3.4 doesn't have | `can't convert a boolean to an integer.` |
 | An untyped slot that never receives a value, reported at its `assign` | `$x has no type. Give it one with "as", or set a value.` |
 | `assign` with no slot | `"assign" needs a slot, such as $name or memory 1.` |
+| `free` or `clear` with anything but one slot | `"free" needs one slot, such as $name or memory 1.` |
+| `print` with no value | `"print" needs a value.` |
+| A slot read or set where it has no `assign` before it | `$total isn't assigned.` |
+| Unquoted text that holds a `$name` (3.7) | `use a block quote to insert values.` |
+| Printing a file slot, or inserting one into a block quote | `$log is a file and can't be printed. Copy its contents into a text slot first.` or `$log is a file and can't be put into text. Copy its contents into a text slot first.` |
 | `assign` with words after the slot other than `as` | `"assign" needs "as" before the type.` |
 | `as` with no type, or an unknown one | `"as" needs a type: text, a number, an integer, a decimal, a boolean, a file, a thing or a group.` |
 | `set <slot>` with neither `to` nor `from` | `"set" needs "to" or "from" after the slot.` |
@@ -1163,6 +1168,7 @@ One executable, `festina`, picks its path from the file extension.
 | `festina program.fnb` | Load and validate FNB, generate IR, optimize, JIT-compile, run |
 | `festina program.fest --compile` | Build a standalone native executable; also works on .festl and .fnb |
 | `festina program.fnb --to-festl` | Write literal .festl source |
+| `festina program.fest --to-festl` | Run phase 1 only, and write `program.festl` beside the source |
 | festina app.fest --allow-unencrypted-postgres | Run, allowing unencrypted connections to PostgreSQL servers off the local machine; compiled programs accept the same flag |
 
 A compiled executable needs no Festina compiler: `libfestrt` is linked into it, so it runs with nothing installed.

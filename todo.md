@@ -6,7 +6,7 @@ Open work only. The reasoning behind every closed item is in [decisions.md](deci
 
 Each step is written specification first, tests second and implementation last.
 
-1. Phase 1 (.fest to .festl) and phase 2 (.festl to .fnb) transpilation, with each verb's patterns and their operand shapes.
+1. Phase 2 (.festl to .fnb) for `assign`, `set`, `print`, arithmetic, `free` and `clear`.
 2. FNB serialization, loading and validation.
 3. Opcode-indexed dispatch.
 4. LLVM IR for assign, set and print.
@@ -35,11 +35,19 @@ Milestone 1 covers text, numbers, assign, set and print. Milestone 2 adds compar
 
 Open work in `src/transpiler/types.c`:
 
-- **Branches.** Slots are followed in line order. Definite assignment (specification.md 3.9) needs each slot's state tracked through `if`, `else` and loops, and one question answered first: what a slot's type is after an `if` and `else` that assign it different types.
+- **Branches.** Slots are followed in line order. Definite assignment (specification.md 3.9) needs each slot's state tracked through `if`, `else` and loops, including the error for branches that assign a slot different types.
 - **Values from later features.** `get … from env`, `get random …`, `query`, `request`, `index … of`, `<name> of …`, `the …`, `this …`, `count of` and `from file` are left untyped. Each needs its type rule when its feature is built.
 - **Group item types.** `a group of <type>` is accepted without checking or recording the item type.
-- **Names inside unquoted text.** `set $x to Hello $name` is read as text; it should fail with "use a block quote to insert values" (3.7) once the `set` and `print` patterns exist.
 - **Lookups.** Names and live slots are found by linear search. Measure on a real program before replacing them with a hash table.
+
+## Phase 1
+
+`src/transpiler/phase1.c` writes `assign`, `set … to`, `set … from`, `print`, arithmetic, `free` and `clear`. Everything else fails with "can't be transpiled yet" until its step:
+
+- `if`, `else`, `while`, `for each`, blocks with `start` and `end`, and their 4-space indentation in .festl.
+- `print from input`, and values from later features (see Type inference).
+- `set <name> of <thing>` and `set the …`.
+- `a group of <type>`.
 
 ## Beta on the Archtelos server
 

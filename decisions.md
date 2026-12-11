@@ -505,6 +505,27 @@ Asked for: continue with the build order.
 
 **Verified.** Tests first: 122 of 476 checks failed against a stub. All 476 now pass under gcc 13 with AddressSanitizer and UndefinedBehaviorSanitizer and under clang 18; valgrind reports no errors or leaks; gcc's `-fanalyzer` with `-Wconversion` and `-Wshadow` reports nothing.
 
+397. BUILD STEP 4: PHASE 1 FOR ASSIGN, SET, PRINT, ARITHMETIC, FREE AND CLEAR, AND A FESTINA COMMAND
+
+Asked for: go ahead with phase 1 first, covering milestone 1's statements; and make mismatched types across `if` and `else` a compile error.
+
+**Decided by the owner.** A slot that every branch leaves assigned must have the same type in each (3.9). The rule is written; checking it arrives with branch tracking, listed in todo.md.
+
+**Specification first.** These were needed before phase 1 could be tested:
+
+- **Unquoted text** loses the spaces before and after it, and `$$` in it stands for one `$` (3.4), as in block quotes. .festl has no names, so phase 1 writes a plain `$`.
+- **Block quotes in .festl** start at the left edge: phase 1 removes the indentation the `end quote` line set, so phase 2 has nothing to remove (3.4).
+- **`festina program.fest --to-festl`** runs phase 1 alone and writes `program.festl` beside the source (7). The flag already turned .fnb into .festl; this gives the same output from the other side, and gives the project a program to run.
+- **Messages** (5.7) for a slot with no `assign` before it, a `$name` in unquoted text, a file slot printed or put into text, `print` with no value, and `free` or `clear` without exactly one slot.
+
+**Code.** `phase1.c` runs the line checks, registration and type inference, stops if any reported an error, and otherwise writes each line in its .festl form: `$names` as `memory N`, the inferred type in every `assign`, reads spelled `get memory N as <type>`, keywords in lowercase, and block quotes with values in braces. `values.c` holds the value reading that phase 1 and type inference share. Each definition in the type table now records the line of the `free` or `clear` that ends it, so a read finds the type its slot has on that line. `src/main.c` is the command.
+
+**Arithmetic came along.** The plan named `assign`, `set` and `print`; the four arithmetic statements were already typed by step 3 and each is one line of output, so they are in.
+
+**Not built yet, and said so.** A statement phase 1 can't write yet fails with `"if" can't be transpiled yet.`, and a value from a later feature with `this value can't be transpiled yet.`, so no program is ever half-translated without notice. These two messages describe the build, not the language, so they are not in the specification; they disappear as the steps in todo.md land.
+
+**Verified.** Tests first: 60 of 596 checks failed against a stub. Three failures after implementing were mistakes in the tests, not the code: they wrote `memory 1` and `memory 2` beside names, forgetting that written numbers are reserved first; the transpiler's "isn't assigned" errors were right. All 596 checks and 4 end-to-end cases now pass under gcc 13 with AddressSanitizer and UndefinedBehaviorSanitizer and under clang 18. Valgrind reports nothing on the tests or on the command. gcc's `-fanalyzer` found one real fault, a file left open when writing the output failed, now fixed.
+
 ## Questions settled while the specification was drafted
 
 Every question raised during drafting, by topic, with where its answer lives in specification.md.

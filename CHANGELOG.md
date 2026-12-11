@@ -29,8 +29,12 @@ All notable changes to Festina are tracked here. Dates are in
   from its `assign` or its first value, type errors such as
   `$counter is a number but received text.`, and `a number` resolved to
   an integer or a decimal across the whole file.
-- **A test suite and CI.** `scripts/test.sh` builds and runs the tests
-  with any C11 compiler, with AddressSanitizer and
+- **Phase 1 and the `festina` command** (decisions.md #397):
+  `festina program.fest --to-festl` checks a program and writes its
+  .festl form, for `assign`, `set`, `print`, arithmetic, `free` and
+  `clear`.
+- **A test suite and CI.** `scripts/test.sh` builds `festina`, runs the unit
+  tests and the end-to-end cases in `tests/cases` with any C11 compiler, with AddressSanitizer and
   UndefinedBehaviorSanitizer on by default; CI runs it with gcc and
   clang.
 

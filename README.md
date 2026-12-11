@@ -58,22 +58,31 @@ them, and compiles any of them into a native executable.
 
 ## Status
 
-Festina is a specification with the first pieces of its transpiler.
-The tokenizer, the keyword registry and the first-word rule check every
-line of a source file and report errors such as
-`report.fest, line 7: "sett" isn't a statement. Did you mean "set"?`,
-variable registration gives every `$name` its memory number, and type
-inference works out each slot's type and reports errors such as
-`report.fest, line 3: $counter is a number but received text.`
-Nothing runs yet. The language is defined in
+The first phase of the transpiler works for `assign`, `set`, `print`,
+arithmetic, `free` and `clear`: it checks a program, works out every
+type, and writes the literal .festl form. Nothing runs yet; the binary
+format and the LLVM backend come next. The language is defined in
 [specification.md](specification.md), and the build order is in
 [todo.md](todo.md).
 
-The tests need only a C11 compiler:
+Building needs only a C11 compiler:
 
 ```bash
-scripts/test.sh               # with AddressSanitizer and UBSan
-CC=clang SANITIZE=0 scripts/test.sh
+scripts/test.sh                        # builds, then runs every test
+build/festina hello.fest --to-festl    # writes hello.festl
+```
+
+```
+assign $counter as a number            assign memory 1 as an integer
+set $counter to 32             →       set memory 1 to 32
+print $counter                         print get memory 1 as an integer
+```
+
+Mistakes are reported in plain words:
+
+```
+hello.fest, line 2: "sett" isn't a statement. Did you mean "set"?
+hello.fest, line 3: $counter is a number but received text.
 ```
 
 | | |
