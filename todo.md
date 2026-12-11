@@ -6,19 +6,19 @@ Open work only. The reasoning behind every closed item is in [decisions.md](deci
 
 Each step is written specification first, tests second and implementation last.
 
-2. Reverse FNB-to-.festl transpilation.
-3. AOT native compilation.
-4. Benchmarks against equivalent C programs.
-5. Environment variables with `get … from env`.
-6. Non-blocking blocks, wait for, lock and unlock.
-7. Ports and `on request`.
-8. Databases: `connect` and `query` for SQLite and PostgreSQL, with things, groups and for each loops.
-9. Random values with `get random`, from the system's secure source.
-10. TLS with Mbed TLS: HTTP and HTTPS requests, HTTPS serving and encrypted PostgreSQL.
-11. Error handling with `attempt` and `on error`.
-12. Tasks with `define task` and `run`.
-13. Patterns with `define pattern` and `search for`.
-14. Splitting and joining text with `split … by` and `join … by`.
+1. Reverse FNB-to-.festl transpilation.
+2. AOT native compilation.
+3. Benchmarks against equivalent C programs.
+4. Environment variables with `get … from env`.
+5. Non-blocking blocks, wait for, lock and unlock.
+6. Ports and `on request`.
+7. Databases: `connect` and `query` for SQLite and PostgreSQL, with things, groups and for each loops.
+8. Random values with `get random`, from the system's secure source.
+9. TLS with Mbed TLS: HTTP and HTTPS requests, HTTPS serving and encrypted PostgreSQL.
+10. Error handling with `attempt` and `on error`.
+11. Tasks with `define task` and `run`.
+12. Patterns with `define pattern` and `search for`.
+13. Splitting and joining text with `split … by` and `join … by`.
 
 Milestone 1 covers text, numbers, assign, set and print. Milestone 2 adds comparisons, conditionals, loops, arithmetic and input. Milestone 3 runs both JIT and AOT, ahead of the benchmarks. Milestone 4 adds environment variables, non-blocking blocks and request handling. Milestone 5 adds SQLite and PostgreSQL databases, and random values. Milestone 6 adds Mbed TLS, for HTTP requests, HTTPS serving and encrypted PostgreSQL. Milestone 7 adds error handling with attempt and on error.
 

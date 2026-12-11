@@ -63,6 +63,12 @@ All notable changes to Festina are tracked here. Dates are in
   so a program that might use a freed or unassigned slot is rejected
   before it runs, with messages such as
   `$total might not be assigned here.`
+- **Files** (decisions.md #411): `write` and `append` to a path or a
+  file slot, `set … from file <path>`, and file slots that open on
+  first use and keep their place. A handle opens read-only,
+  write-only, read-write or append-only to match how the program uses
+  it. Failures name the file and the reason, such as
+  `can't read notes.txt: it doesn't exist.`
 - **`festina doctor`** (decisions.md #409) checks that this machine can
   run Festina programs (the LLVM version, native code generation, a
   test program through the JIT, and a linker) and says how to fix
