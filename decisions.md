@@ -573,6 +573,14 @@ Asked: can a task give a value back? Suggested and approved: yes.
 
 **Alternative considered.** `return`, the word most languages use, was passed over because the language reads as plain instructions, and "give back" says what happens.
 
+401. WHAT THIS MEANS INSIDE A TASK
+
+Asked: what is `this` in a task run without `with`, and inside a `for each` loop in a task? Suggested and approved.
+
+**Decided.** Every `run` of a task hands over the same type, which is the type of `this` in it, so the argument's type is known before the program runs. Every `run` of one task hands over a value or none does, and reading `this` in a task run without `with` is a compile error. Inside a `for each` loop, `this` is the loop's item and hides the task's argument; a task that needs both copies the argument into a slot first.
+
+**Alternative considered.** A second word for the task's argument, such as `the argument`, would keep the two apart. The owner's `this` was kept: the copy is one line, and one word for "the value in hand" is less to learn.
+
 ## Questions settled while the specification was drafted
 
 Every question raised during drafting, by topic, with where its answer lives in specification.md.

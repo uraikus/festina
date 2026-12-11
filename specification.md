@@ -815,7 +815,21 @@ set $answer from run double with 21
 - **A result nobody stores** is dropped: `run double with 21` on its own line is allowed.
 - `give back` only works inside a task.
 
-What `this` is when nothing was handed over, which slots a task can use, and whether it can run itself are still open (todo.md).
+**`this` in a task.**
+
+- **One type.** Every `run` of a task hands over the same type, and that is the type of `this` inside it. `run double with 21` beside `run double with Bob` is a compile error.
+- **All or none.** Every `run` of one task hands over a value, or none does. In a task that is run without `with`, reading `this` is a compile error.
+- **Inside a `for each` loop,** `this` is the loop's current item, as everywhere else (3.19), and the task's argument is hidden. A task that needs both copies its argument into a slot before the loop:
+
+```
+define task 'print all' start
+    assign $list as a group of text
+    set $list to this
+    for each text in $list do print this
+end
+```
+
+Which slots a task can use, and whether it can run itself, are still open (todo.md).
 
 ### 3.24 Patterns
 
