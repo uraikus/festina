@@ -227,13 +227,154 @@ static void errors(void)
 
 static void not_built_yet(void)
 {
-    fails("assign $a as a number\nif $a equals 1 then print $a\n", 2,
-          "\"if\" can't be transpiled yet.");
+    fails("for each text in $names do print this\n", 1,
+          "\"for each\" can't be transpiled yet.");
+    fails("on request start\nend\n", 1, "\"on\" can't be transpiled yet.");
     fails("open port 8080\n", 1, "\"open\" can't be transpiled yet.");
     fails("assign $a as text\nset $a to get home from env\n", 2,
           "this value can't be transpiled yet.");
     fails("print from input\n", 1, "this value can't be transpiled yet.");
     fails("assign $g as a group of text\n", 1, "\"a group of\" can't be transpiled yet.");
+}
+
+static void conditions_and_blocks(void)
+{
+    gives("assign $n as a number\n"
+          "assign $d as a decimal\n"
+          "assign $t as text\n"
+          "assign $b as a boolean\n"
+          "if $n greater than or equal to 3 and $d less than $n then print $t\n"
+          "if $t does not equal 'Bob''s' then print $n\n"
+          "else if $b equals TRUE then print $d\n"
+          "else print none\n"
+          "while 2.5 less than or equal to $d do start Loop\n"
+          "    subtract 1 from $d\n"
+          "end loop\n",
+          "assign memory 1 as an integer\n"
+          "assign memory 2 as a decimal\n"
+          "assign memory 3 as text\n"
+          "assign memory 4 as a boolean\n"
+          "if get memory 1 as an integer greater than or equal to 3 and get memory 2 as a "
+          "decimal less than get memory 1 as an integer then print get memory 3 as text\n"
+          "if get memory 3 as text does not equal 'Bob''s' then print get memory 1 as an integer\n"
+          "else if get memory 4 as a boolean equals true then print get memory 2 as a decimal\n"
+          "else print none\n"
+          "while 2.5 less than or equal to get memory 2 as a decimal do start\n"
+          "    subtract 1 from memory 2\n"
+          "end\n");
+    /* A block quote after `then`, and the lines the map gives it. */
+    gives("assign $n as a number\n"
+          "if $n equals 0 then print block quote\n"
+          "    n is $n\n"
+          "    end quote\n"
+          "else print other\n",
+          "assign memory 1 as an integer\n"
+          "if get memory 1 as an integer equals 0 then print block quote\n"
+          "n is {get memory 1 as an integer}\n"
+          "end quote\n"
+          "else print other\n");
+}
+
+static void indentation(void)
+{
+    /* Blocks are indented by 4 spaces a level, whatever the source used,
+     * and a block quote's lines move with the statement that opens it. */
+    gives("assign $n as a number\n"
+          "while $n less than 2 do start\n"
+          "if $n equals 0 then start\n"
+          "\t\tprint block quote\n"
+          "\t\t  n is\n"
+          "\t\t    $n\n"
+          "\t\t  end quote\n"
+          "end\n"
+          "      add 1 to $n\n"
+          "end\n",
+          "assign memory 1 as an integer\n"
+          "while get memory 1 as an integer less than 2 do start\n"
+          "    if get memory 1 as an integer equals 0 then start\n"
+          "        print block quote\n"
+          "        n is\n"
+          "          {get memory 1 as an integer}\n"
+          "        end quote\n"
+          "    end\n"
+          "    add 1 to memory 1\n"
+          "end\n");
+}
+
+static void slot_states(void)
+{
+    /* Assigned on every path, so it can be used after them. */
+    gives("assign $c as a boolean\n"
+          "if $c equals true then assign $x as text\n"
+          "else assign $x as text\n"
+          "print $x\n",
+          "assign memory 1 as a boolean\n"
+          "if get memory 1 as a boolean equals true then assign memory 2 as text\n"
+          "else assign memory 2 as text\n"
+          "print get memory 2 as text\n");
+    /* Numbers assigned in two branches become integers or decimals together. */
+    gives("assign $c as a boolean\n"
+          "if $c equals true then start\n"
+          "    assign $x as a number\n"
+          "    set $x to 1\n"
+          "end\n"
+          "else start\n"
+          "    assign $x as a number\n"
+          "    set $x to 1.5\n"
+          "end\n"
+          "print $x\n",
+          "assign memory 1 as a boolean\n"
+          "if get memory 1 as a boolean equals true then start\n"
+          "    assign memory 2 as a decimal\n"
+          "    set memory 2 to 1\n"
+          "end\n"
+          "else start\n"
+          "    assign memory 2 as a decimal\n"
+          "    set memory 2 to 1.5\n"
+          "end\n"
+          "print get memory 2 as a decimal\n");
+    /* Inside the else, the slot is as it was before the if. */
+    gives("assign $c as a boolean\n"
+          "assign $x as text\n"
+          "if $c equals true then free $x\n"
+          "else print $x\n",
+          "assign memory 1 as a boolean\n"
+          "assign memory 2 as text\n"
+          "if get memory 1 as a boolean equals true then free memory 2\n"
+          "else print get memory 2 as text\n");
+    fails("assign $c as a boolean\nif $c equals true then assign $x as text\nprint $x\n", 3,
+          "$x might not be assigned here.");
+    fails("assign $c as a boolean\nassign $x as text\n"
+          "while $c equals true do start\nfree $x\nassign $x as text\nend\n"
+          "if $c equals true then free $x\nfree $x\n",
+          8, "$x might not be assigned here.");
+    fails("free $x\n", 1, "$x isn't assigned.");
+    fails("assign $x as text\nassign $x as text\n", 2, "$x is already assigned.");
+    fails("assign $c as a boolean\nif $c equals true then assign $x as text\n"
+          "assign $x as text\n",
+          3, "$x might already be assigned here.");
+    fails("assign $c as a boolean\nif $c equals true then assign $x as text\n"
+          "else assign $x as a boolean\nprint $c\n",
+          3, "$x is text in one branch but a boolean in the other.");
+    fails("assign $c as a boolean\nwhile $c equals true do assign $x as text\n", 2,
+          "$x is assigned inside the loop but not freed before it repeats.");
+}
+
+static void condition_errors(void)
+{
+    fails("assign $n as a number\nif $n equals yes then print 1\n", 2,
+          "text in a condition needs single quotes, as in 'Bob'.");
+    fails("assign $n as a number\nif $n equals 'yes' then print 1\n", 2,
+          "can't compare an integer with text.");
+    fails("assign $b as a boolean\nwhile $b less than false do print 1\n", 2,
+          "booleans can only be compared with \"equals\" or \"does not equal\".");
+    fails("assign $n as a number\nif $n then print 1\n", 2,
+          "this condition needs a comparison, such as \"equals\".");
+    fails("assign $n as a number\nif $n equals 1 and then print 1\n", 2,
+          "a condition is missing.");
+    fails("assign $n as a number\nif greater than $n then print 1\n", 2,
+          "\"greater than\" needs a value on each side.");
+    fails("if input remains then print 1\n", 1, "this condition can't be transpiled yet.");
 }
 
 void test_phase1(void)
@@ -247,6 +388,10 @@ void test_phase1(void)
     arithmetic();
     block_quotes();
     free_and_clear();
+    conditions_and_blocks();
+    indentation();
+    slot_states();
+    condition_errors();
     errors();
     not_built_yet();
     diagnostics_free(&diagnostics);

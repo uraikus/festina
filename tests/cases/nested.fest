@@ -1,0 +1,11 @@
+assign $n as an integer
+if $n equals 0 then start outer
+    while $n less than 2 do start
+        add 1 to $n
+    end
+end outer
+else if $n equals 1 then print one
+else start
+    print other
+end
+while $n greater than 0 do subtract 1 from $n

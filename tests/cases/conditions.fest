@@ -1,0 +1,13 @@
+assign $n as an integer
+assign $t as text
+assign $b as a boolean
+if $n equals $t then print 1
+if $t equals Bob then print 1
+if $b greater than true then print 1
+if $n then print 1
+if $n equals then print 1
+if then print 1
+if $n equals 1 and then print 1
+if $n equals 'x' then print 1
+while $t less than 5 do print 1
+if $n equals 1.5 then print 1

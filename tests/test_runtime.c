@@ -172,9 +172,25 @@ static void text_slots(void)
     festrt_text_clear(&b);
 }
 
+static void comparing_text(void)
+{
+    CHECK(festrt_text_compare("Bob", 3, "Bob", 3) == 0);
+    CHECK(festrt_text_compare("Bob", 3, "bob", 3) < 0); /* capitals come first */
+    CHECK(festrt_text_compare("Bo", 2, "Bob", 3) < 0);  /* a shorter start comes first */
+    CHECK(festrt_text_compare("Bob", 3, "Bo", 2) > 0);
+    CHECK(festrt_text_compare("apple", 5, "banana", 6) < 0);
+    CHECK(festrt_text_compare("", 0, "", 0) == 0);
+    CHECK(festrt_text_compare(NULL, 0, "a", 1) < 0); /* a slot that holds no text yet */
+    CHECK(festrt_text_compare("a", 1, NULL, 0) > 0);
+    /* UTF-8 bytes compare in code point order: e-acute after z. */
+    CHECK(festrt_text_compare("z", 1, "\xC3\xA9", 2) < 0);
+    CHECK(festrt_text_compare("a\0b", 3, "a\0c", 3) < 0); /* bytes after a zero count */
+}
+
 void test_runtime(void)
 {
     printed_decimals();
     parsing();
     text_slots();
+    comparing_text();
 }

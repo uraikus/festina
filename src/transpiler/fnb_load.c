@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "flow.h"
 #include "fnb.h"
 
 typedef enum {
@@ -12,7 +13,9 @@ typedef enum {
     FORM_SLOT_VALUE,    /* a target slot, then a slot or a constant */
     FORM_TEXT_CONSTANT, /* a text constant */
     FORM_PARTS,         /* pairs of operands, one pair per text part */
-    FORM_SLOT_PARTS     /* a target text slot, then the pairs */
+    FORM_SLOT_PARTS,    /* a target text slot, then the pairs */
+    FORM_CONDITIONS,    /* three operands per condition, and a block opens */
+    FORM_NONE           /* no operands: ELSE and END */
 } OperandForm;
 
 typedef struct {
@@ -70,6 +73,10 @@ static const OpcodeInfo opcodes[] = {
     {OP_MEMORY_FREE, "MEMORY_FREE", FORM_RELEASE, 0, 0, 0},
     {OP_MEMORY_CLEAR, "MEMORY_CLEAR", FORM_RELEASE, 0, 0, 0},
 
+    {OP_IF, "IF", FORM_CONDITIONS, 0, 0, 0},
+    {OP_WHILE, "WHILE", FORM_CONDITIONS, 0, 0, 0},
+    {OP_ELSE, "ELSE", FORM_NONE, 0, 0, 0},
+    {OP_END, "END", FORM_NONE, 0, 0, 0},
     {OP_ADD_INTEGER, "ADD_INTEGER", FORM_SLOT_VALUE, FNB_INTEGER, FNB_INTEGER, CONSTANT},
     {OP_ADD_DECIMAL, "ADD_DECIMAL", FORM_SLOT_VALUE, FNB_DECIMAL, FNB_DECIMAL,
      CONSTANT | WIDEN},
@@ -200,32 +207,18 @@ static bool valid_utf8(const uint8_t *text, size_t length)
     return true;
 }
 
-/* Each slot's type while it is assigned, in a hash table sized for the
- * file, so no slot number in a hostile file can make it large. */
-typedef struct {
-    uint32_t slot; /* 0 marks an empty entry */
-    uint8_t type;  /* 0 while the slot is not assigned */
-} SlotEntry;
-
 typedef struct {
     const char *file;
     Diagnostics *out;
     const FnbProgram *program;
     size_t index; /* the instruction being checked */
     const OpcodeInfo *info;
-    SlotEntry *slots;
-    size_t slot_capacity; /* a power of two */
+    /* Each slot's state, by the rules phase 1 follows (3.9); an assigned
+     * slot's tag is its type. It holds only slots the file's operands name,
+     * so no slot number in a hostile file can make it large. */
+    Flow flow;
+    uint32_t conflict; /* a slot whose paths disagree; 0 for none */
 } Loader;
-
-static SlotEntry *entry_of(Loader *l, uint32_t slot)
-{
-    size_t at = ((size_t)slot * 2654435761u) & (l->slot_capacity - 1);
-    while (l->slots[at].slot != 0 && l->slots[at].slot != slot) {
-        at = (at + 1) & (l->slot_capacity - 1);
-    }
-    l->slots[at].slot = slot;
-    return &l->slots[at];
-}
 
 #define FAIL(l, ...)                                                                     \
     (diagnostics_add_plain((l)->out, __VA_ARGS__), false)
@@ -244,20 +237,21 @@ static bool slot_operand(Loader *l, uint64_t operand, uint32_t *slot)
 }
 
 /* A slot operand whose slot is assigned, with type `needed` (0 for any). */
-static bool typed_slot(Loader *l, uint64_t operand, unsigned needed, SlotEntry **entry)
+static bool typed_slot(Loader *l, uint64_t operand, unsigned needed, uint32_t *slot)
 {
-    uint32_t slot;
-    if (!slot_operand(l, operand, &slot)) {
+    if (!slot_operand(l, operand, slot)) {
         return false;
     }
-    *entry = entry_of(l, slot);
-    if ((*entry)->type == 0) {
-        return FAIL(l, HERE "memory %lu isn't assigned.", l->file, (unsigned long)l->index,
-                    (unsigned long)slot);
+    FlowState state = flow_get(&l->flow, *slot);
+    if (state.status != FLOW_LIVE) {
+        return FAIL(l,
+                    state.status == FLOW_MAYBE ? HERE "memory %lu might not be assigned here."
+                                               : HERE "memory %lu isn't assigned.",
+                    l->file, (unsigned long)l->index, (unsigned long)*slot);
     }
-    if (needed != 0 && (*entry)->type != needed) {
+    if (needed != 0 && state.tag != needed) {
         return FAIL(l, HERE "memory %lu is %s, but %s needs %s.", l->file,
-                    (unsigned long)l->index, (unsigned long)slot, type_text((*entry)->type),
+                    (unsigned long)l->index, (unsigned long)*slot, type_text(state.tag),
                     l->info->name, type_text(needed));
     }
     return true;
@@ -305,7 +299,7 @@ static bool check_parts(Loader *l, const FnbInstruction *instruction, size_t fir
     for (size_t i = first; i + 1 < instruction->operand_count; i += 2) {
         uint64_t kind = fnb_operand(instruction, i);
         uint64_t value = fnb_operand(instruction, i + 1);
-        SlotEntry *entry;
+        uint32_t entry;
         if (kind == FNB_PART_CONSTANT) {
             if (!text_constant(l, value)) {
                 return false;
@@ -317,6 +311,52 @@ static bool check_parts(Loader *l, const FnbInstruction *instruction, size_t fir
         }
     }
     return true;
+}
+
+/* The conditions of an IF or WHILE (5.4). */
+static bool check_conditions(Loader *l, const FnbInstruction *instruction)
+{
+    for (size_t i = 0; i + 2 < instruction->operand_count; i += FNB_CONDITION_OPERANDS) {
+        uint64_t comparison = fnb_operand(instruction, i);
+        unsigned type = (unsigned)(comparison & 0xF);
+        unsigned which = (unsigned)((comparison >> 4) & 0xF);
+        bool left_constant = (comparison & FNB_LEFT_CONSTANT) != 0;
+        bool right_constant = (comparison & FNB_RIGHT_CONSTANT) != 0;
+        bool left_widen = (comparison & FNB_LEFT_WIDEN) != 0;
+        bool right_widen = (comparison & FNB_RIGHT_WIDEN) != 0;
+        if ((comparison >> 20) != 0 || ((comparison >> 8) & 0xFF) != (OP_COMPARE >> 8) ||
+            which < FNB_EQUALS || which > FNB_LESS_EQUAL || type < FNB_TEXT ||
+            type > FNB_BOOLEAN || (type == FNB_BOOLEAN && which > FNB_DOES_NOT_EQUAL) ||
+            ((left_widen || right_widen) && type != FNB_DECIMAL) ||
+            (left_widen && left_constant) || (right_widen && right_constant)) {
+            return FAIL(l, HERE "its condition is damaged.", l->file, (unsigned long)l->index);
+        }
+        uint32_t slot;
+        uint64_t left = fnb_operand(instruction, i + 1);
+        uint64_t right = fnb_operand(instruction, i + 2);
+        if (!(left_constant ? constant(l, left, type)
+                            : typed_slot(l, left, left_widen ? (unsigned)FNB_INTEGER : type,
+                                         &slot)) ||
+            !(right_constant ? constant(l, right, type)
+                             : typed_slot(l, right, right_widen ? (unsigned)FNB_INTEGER : type,
+                                          &slot))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* Paths that meet must agree about every slot. */
+static void state_problem(void *context, FlowProblem problem, uint32_t slot, uint32_t first,
+                          uint32_t second)
+{
+    Loader *l = context;
+    (void)problem;
+    (void)first;
+    (void)second;
+    if (l->conflict == 0) {
+        l->conflict = slot;
+    }
 }
 
 static bool check_instruction(Loader *l)
@@ -353,6 +393,12 @@ static bool check_instruction(Loader *l)
     case FORM_SLOT_PARTS:
         counted = count >= 3 && count % 2 == 1;
         break;
+    case FORM_CONDITIONS:
+        counted = count >= FNB_CONDITION_OPERANDS && count % FNB_CONDITION_OPERANDS == 0;
+        break;
+    case FORM_NONE:
+        counted = count == 0;
+        break;
     default:
         counted = count == 1;
         break;
@@ -363,40 +409,81 @@ static bool check_instruction(Loader *l)
     }
 
     FnbInstruction instruction = fnb_instruction(program, l->index);
+    FlowHandler handler = {l, state_problem, NULL};
+    if (l->info->form == FORM_CONDITIONS) {
+        if (!check_conditions(l, &instruction)) {
+            return false;
+        }
+        if (opcode == OP_IF) {
+            flow_if(&l->flow);
+        } else {
+            flow_while(&l->flow);
+        }
+        return true;
+    }
+    if (l->info->form == FORM_NONE) {
+        if (opcode == OP_ELSE) {
+            if (!flow_in_if_without_else(&l->flow)) {
+                return FAIL(l, HERE "ELSE has no IF to belong to.", l->file,
+                            (unsigned long)l->index);
+            }
+            flow_else(&l->flow, &handler);
+            return true;
+        }
+        if (flow_depth(&l->flow) == 0) {
+            return FAIL(l, HERE "END has nothing to close.", l->file, (unsigned long)l->index);
+        }
+        flow_end(&l->flow, &handler);
+        if (l->conflict != 0) {
+            return FAIL(l, HERE "memory %lu has a different state on each path.", l->file,
+                        (unsigned long)l->index, (unsigned long)l->conflict);
+        }
+        return true;
+    }
     uint64_t operand = fnb_operand(&instruction, 0);
-    SlotEntry *entry;
     uint32_t slot;
+    FlowState state;
     switch (l->info->form) {
     case FORM_ASSIGN:
         if (!slot_operand(l, operand, &slot)) {
             return false;
         }
-        entry_of(l, slot)->type = l->info->target;
+        state = flow_get(&l->flow, slot);
+        if (state.status != FLOW_NONE) {
+            return FAIL(l,
+                        state.status == FLOW_LIVE
+                            ? HERE "memory %lu is already assigned."
+                            : HERE "memory %lu might already be assigned here.",
+                        l->file, (unsigned long)l->index, (unsigned long)slot);
+        }
+        flow_set(&l->flow, slot, FLOW_LIVE, l->info->target);
         return true;
     case FORM_SLOT:
-        return typed_slot(l, operand, l->info->target, &entry);
+        return typed_slot(l, operand, l->info->target, &slot);
     case FORM_RELEASE:
-        if (!typed_slot(l, operand, 0, &entry)) {
+        if (!typed_slot(l, operand, 0, &slot)) {
             return false;
         }
-        entry->type = 0;
+        flow_set(&l->flow, slot, FLOW_NONE, 0);
         return true;
     case FORM_TEXT_CONSTANT:
         return text_constant(l, operand);
     case FORM_PARTS:
         return check_parts(l, &instruction, 0);
     case FORM_SLOT_PARTS:
-        return typed_slot(l, operand, l->info->target, &entry) &&
+        return typed_slot(l, operand, l->info->target, &slot) &&
                check_parts(l, &instruction, 1);
     case FORM_SLOT_VALUE:
-        if (!typed_slot(l, operand, l->info->target, &entry)) {
+        if (!typed_slot(l, operand, l->info->target, &slot)) {
             return false;
         }
         if (flags & CONSTANT) {
             return constant(l, fnb_operand(&instruction, 1), l->info->value);
         }
         return typed_slot(l, fnb_operand(&instruction, 1),
-                          (flags & WIDEN) ? (unsigned)FNB_INTEGER : l->info->value, &entry);
+                          (flags & WIDEN) ? (unsigned)FNB_INTEGER : l->info->value, &slot);
+    default:
+        break;
     }
     return true;
 }
@@ -464,20 +551,19 @@ bool fnb_load(const char *file, const uint8_t *bytes, size_t length, FnbProgram 
     loader.file = file;
     loader.out = out;
     loader.program = program;
-    loader.slot_capacity = 16;
-    /* An instruction touches at most as many slots as it has operands. */
-    while (loader.slot_capacity < 2 * (program->operand_count + 1)) {
-        loader.slot_capacity *= 2;
-    }
-    loader.slots = calloc(loader.slot_capacity, sizeof *loader.slots);
-    if (loader.slots == NULL) {
-        out->out_of_memory = true;
-        return false;
-    }
+    flow_init(&loader.flow);
     bool ok = true;
     for (loader.index = 0; ok && loader.index < program->instruction_count; loader.index++) {
         ok = check_instruction(&loader);
     }
-    free(loader.slots);
+    if (ok && flow_depth(&loader.flow) > 0) {
+        diagnostics_add_plain(out, "%s: a block is never closed.", file);
+        ok = false;
+    }
+    if (loader.flow.out_of_memory) {
+        out->out_of_memory = true;
+        ok = false;
+    }
+    flow_free(&loader.flow);
     return ok;
 }

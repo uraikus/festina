@@ -32,10 +32,27 @@ typedef struct {
                           TYPE_NONE when it can't be known yet. */
 } SlotDefinition;
 
+/* A slot's state changes after line `after`. */
+typedef struct {
+    size_t after;
+    uint32_t slot;
+    uint8_t status;    /* a SlotStatus */
+    size_t definition; /* SLOT_LIVE: an index into the table's items */
+} SlotEvent;
+
+typedef enum {
+    SLOT_NONE, /* not assigned, or freed */
+    SLOT_LIVE, /* assigned on every path */
+    SLOT_MAYBE /* assigned on some paths only (3.9) */
+} SlotStatus;
+
 typedef struct {
     SlotDefinition *items; /* in source order */
     size_t count;
     size_t capacity;
+    SlotEvent *events; /* in source order */
+    size_t event_count;
+    size_t event_capacity;
 } TypeTable;
 
 void types_init(TypeTable *table);
@@ -50,8 +67,13 @@ size_t infer_types(const char *file, const char *source, size_t length,
 /* The definition made by the assign of `slot` on `line`, or NULL. */
 const SlotDefinition *types_find(const TypeTable *table, uint32_t slot, size_t line);
 
-/* The definition `slot` has on `line`: its latest assign above that line
- * that no free or clear has ended. NULL when it has none. */
+/* The state `slot` has where `line` begins, following every branch and
+ * loop above it. Sets `*definition` for SLOT_LIVE. */
+SlotStatus types_state(const TypeTable *table, uint32_t slot, size_t line,
+                       const SlotDefinition **definition);
+
+/* The definition `slot` has on `line` when it is assigned on every path
+ * there; NULL otherwise. */
 const SlotDefinition *types_live(const TypeTable *table, uint32_t slot, size_t line);
 
 /* The type that tokens[from..to) spell, such as `an integer`, or TYPE_NONE.

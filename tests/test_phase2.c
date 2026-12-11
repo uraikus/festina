@@ -389,8 +389,8 @@ static void not_built_yet(void)
 {
     fails("assign memory 1 as a file\n", 1, "\"a file\" can't be compiled yet.");
     fails("assign memory 1 as a group\n", 1, "\"a group\" can't be compiled yet.");
-    fails("assign memory 1 as an integer\nif get memory 1 as an integer equals 1 then print x\n",
-          2, "\"if\" can't be compiled yet.");
+    fails("for each text in get memory 1 as a group do print this\n", 1,
+          "\"for each\" can't be compiled yet.");
     fails("open port 8080\n", 1, "\"open\" can't be compiled yet.");
 }
 
@@ -410,6 +410,131 @@ static void mapped_lines(void)
               "app.fest, line 9: memory 1 is an integer but received text.");
 }
 
+static void conditions(void)
+{
+    compile("assign memory 1 as an integer\n"
+            "assign memory 2 as a decimal\n"
+            "assign memory 3 as text\n"
+            "assign memory 4 as a boolean\n"
+            "if get memory 1 as an integer greater than 10 and get memory 2 as a decimal less "
+            "than get memory 1 as an integer then print x\n"
+            "else print y\n"
+            "while 1 less than or equal to get memory 2 as a decimal do add 1 to memory 1\n"
+            "if get memory 3 as text equals 'It''s' then print x\n"
+            "if get memory 4 as a boolean does not equal true then print x\n"
+            "if 2 greater than or equal to 1.5 then print x\n");
+    CHECK(instruction_count() == 21);
+    CHECK(IS(4, OP_IF, 0, OP_COMPARE_AS(FNB_GREATER_THAN, FNB_INTEGER) | FNB_RIGHT_CONSTANT, 1,
+             10, OP_COMPARE_AS(FNB_LESS_THAN, FNB_DECIMAL) | FNB_RIGHT_WIDEN, 2, 1));
+    CHECK(OP_COMPARE_AS(FNB_GREATER_THAN, FNB_INTEGER) == 0x0832);
+    CHECK_STR(text_operand(5, 0), "x");
+    CHECK(little((size_t)little(16, 4) + 6 * FNB_INSTRUCTION_SIZE, 2) == OP_ELSE);
+    CHECK(little((size_t)little(16, 4) + 6 * FNB_INSTRUCTION_SIZE + 8, 2) == 0);
+    CHECK(little((size_t)little(16, 4) + 8 * FNB_INSTRUCTION_SIZE, 2) == OP_END);
+    CHECK(IS(9, OP_WHILE, 0, OP_COMPARE_AS(FNB_LESS_EQUAL, FNB_DECIMAL) | FNB_LEFT_CONSTANT,
+             bits(1.0), 2));
+    CHECK(IS(10, OP_ADD_INTEGER, FNB_VALUE_CONSTANT, 1, 1));
+    CHECK(little((size_t)little(16, 4) + 11 * FNB_INSTRUCTION_SIZE, 2) == OP_END);
+    CHECK(little((size_t)little(16, 4) + 12 * FNB_INSTRUCTION_SIZE, 2) == OP_IF);
+    CHECK_STR(text_operand(12, 2), "It's");
+    CHECK(IS(15, OP_IF, 0,
+             OP_COMPARE_AS(FNB_DOES_NOT_EQUAL, FNB_BOOLEAN) | FNB_RIGHT_CONSTANT, 4, 1));
+    CHECK(IS(18, OP_IF, 0,
+             OP_COMPARE_AS(FNB_GREATER_EQUAL, FNB_DECIMAL) | FNB_LEFT_CONSTANT |
+                 FNB_RIGHT_CONSTANT,
+             bits(2.0), bits(1.5)));
+}
+
+/* The opcodes of the compiled program, in order. */
+static const char *opcode_names(void)
+{
+    static char names[512];
+    names[0] = '\0';
+    for (size_t i = 0; i < instruction_count(); i++) {
+        const char *name = fnb_opcode_name(
+            (uint16_t)little((size_t)little(16, 4) + i * FNB_INSTRUCTION_SIZE, 2));
+        size_t used = strlen(names);
+        snprintf(names + used, sizeof names - used, "%s ", name != NULL ? name : "?");
+    }
+    return names;
+}
+
+static void blocks(void)
+{
+    /* else if is an ELSE holding an IF: one END for each IF. */
+    compile("assign memory 1 as an integer\n"
+            "if get memory 1 as an integer equals 1 then start\n"
+            "print one\n"
+            "end\n"
+            "else if get memory 1 as an integer equals 2 then print two\n"
+            "else start\n"
+            "print other\n"
+            "end\n"
+            "print done\n");
+    CHECK_STR(opcode_names(),
+              "MEMORY_ASSIGN_INTEGER IF PRINT_TEXT_CONSTANT ELSE IF PRINT_TEXT_CONSTANT ELSE "
+              "PRINT_TEXT_CONSTANT END END PRINT_TEXT_CONSTANT ");
+    /* A block quote's instruction comes before the END that follows it. */
+    compile("assign memory 1 as an integer\n"
+            "if get memory 1 as an integer equals 1 then print x\n"
+            "else print block quote\n"
+            "n is {get memory 1 as an integer}\n"
+            "end quote\n");
+    CHECK_STR(opcode_names(),
+              "MEMORY_ASSIGN_INTEGER IF PRINT_TEXT_CONSTANT ELSE PRINT_TEXT_PARTS END ");
+    compile("assign memory 1 as an integer\n"
+            "while get memory 1 as an integer less than 3 do start\n"
+            "if get memory 1 as an integer equals 1 then add 5 to memory 1\n"
+            "add 1 to memory 1\n"
+            "end\n");
+    CHECK_STR(opcode_names(), "MEMORY_ASSIGN_INTEGER WHILE IF ADD_INTEGER END ADD_INTEGER END ");
+    /* A file may end inside a one-line if. */
+    compile("assign memory 1 as an integer\nif get memory 1 as an integer equals 1 then print x\n");
+    CHECK_STR(opcode_names(), "MEMORY_ASSIGN_INTEGER IF PRINT_TEXT_CONSTANT END ");
+}
+
+static void block_errors(void)
+{
+    const char *start = "assign memory 1 as a boolean\n";
+    char festl[512];
+#define WITH(rest) (snprintf(festl, sizeof festl, "%s%s", start, rest), festl)
+    fails(WITH("if get memory 1 as a boolean equals true then assign memory 2 as text\n"
+               "print get memory 2 as text\n"),
+          3, "memory 2 might not be assigned here.");
+    fails(WITH("if get memory 1 as a boolean equals true then assign memory 2 as text\n"
+               "assign memory 2 as text\n"),
+          3, "memory 2 might already be assigned here.");
+    fails(WITH("assign memory 1 as a boolean\n"), 2, "memory 1 is already assigned.");
+    fails(WITH("if get memory 1 as a boolean equals true then assign memory 2 as text\n"
+               "else assign memory 2 as an integer\n"),
+          3, "memory 2 is text in one branch but an integer in the other.");
+    fails(WITH("while get memory 1 as a boolean equals true do assign memory 2 as text\n"), 2,
+          "memory 2 is assigned inside the loop but not freed before it repeats.");
+    fails(WITH("while get memory 1 as a boolean equals true do free memory 1\n"), 2,
+          "memory 1 is freed inside the loop, so it is missing when the loop repeats.");
+    fails(WITH("while get memory 1 as a boolean equals true do start\n"
+               "if get memory 1 as a boolean equals true then assign memory 2 as text\n"
+               "end\n"),
+          4, "memory 2 might not be assigned when the loop repeats.");
+    fails(WITH("if get memory 1 as a boolean equals yes then print x\n"), 2,
+          "text in a condition needs single quotes, as in 'Bob'.");
+    fails(WITH("if get memory 1 as a boolean equals 1 then print x\n"), 2,
+          "can't compare a boolean with an integer.");
+    fails(WITH("if get memory 1 as a boolean greater than true then print x\n"), 2,
+          "booleans can only be compared with \"equals\" or \"does not equal\".");
+    fails(WITH("if get memory 1 as a boolean then print x\n"), 2,
+          "this condition needs a comparison, such as \"equals\".");
+    fails(WITH("if get memory 1 as text equals 'a' then print x\n"), 2,
+          "memory 1 is a boolean, but this line reads it as text.");
+    fails(WITH("if memory 1 equals true then print x\n"), 2,
+          ".festl reads a slot with \"get memory 1 as <type>\".");
+    fails(WITH("if 99999999999999999999 equals 1 then print x\n"), 2,
+          "\"99999999999999999999\" is too large for an integer.");
+    fails(WITH("else print x\n"), 2, "\"else\" has no \"if\" before it.");
+    fails(WITH("end\n"), 2, "\"end\" has no \"start\" to close.");
+#undef WITH
+}
+
 void test_phase2(void)
 {
     diagnostics_init(&diagnostics);
@@ -422,6 +547,9 @@ void test_phase2(void)
     block_quotes();
     type_errors();
     line_errors();
+    conditions();
+    blocks();
+    block_errors();
     not_built_yet();
     mapped_lines();
     diagnostics_free(&diagnostics);

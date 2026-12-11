@@ -123,12 +123,50 @@ static void after_then_and_do(void)
 
 static void after_else(void)
 {
-    fest("else if $a equals 2 then print $a\nelse print $a\nelse start\nend\n");
+    fest("if $a equals 1 then print $a\nelse if $a equals 2 then print $a\nelse start\nend\n");
     CHECK(diagnostics.count == 0);
-    one_error("else while $a less than 3 do print $a\n", 1, "\"while\" can't follow \"else\".");
-    one_error("else if $a equals 2 then if $b equals 1 then print $b\n", 1,
-              "\"if\" can't follow \"then\". Put it inside a start block.");
-    one_error("else\n", 1, "nothing follows \"else\".");
+    one_error("if $a equals 1 then print $a\nelse while $a less than 3 do print $a\n", 2,
+              "\"while\" can't follow \"else\".");
+    one_error("if $a equals 1 then print $a\n"
+              "else if $a equals 2 then if $b equals 1 then print $b\n",
+              2, "\"if\" can't follow \"then\". Put it inside a start block.");
+    one_error("if $a equals 1 then print $a\nelse\n", 2, "nothing follows \"else\".");
+    one_error("else print $a\n", 1, "\"else\" has no \"if\" before it.");
+    one_error("if $a equals 1 then print $a\nprint $a\nelse print $a\n", 3,
+              "\"else\" has no \"if\" before it.");
+    one_error("if $a equals 1 then print $a\nelse print $a\nelse print $a\n", 3,
+              "\"else\" has no \"if\" before it.");
+    one_error("while $a less than 3 do print $a\nelse print $a\n", 2,
+              "\"else\" has no \"if\" before it.");
+}
+
+static void blocks_and_labels(void)
+{
+    fest("if $a equals 1 then start One\n"
+         "    while $a less than 3 do start\n"
+         "        add 1 to $a\n"
+         "    end\n"
+         "end one\n"
+         "\n"
+         "comment between the block and its else\n"
+         "else start one\n"
+         "end ONE\n"
+         "on request start\n"
+         "end\n");
+    CHECK(diagnostics.count == 0);
+    /* An `else start` is a new block: it doesn't inherit the label. */
+    fest("if $a equals 1 then start one\nend one\nelse start\nend\n");
+    CHECK(diagnostics.count == 0);
+    one_error("end\n", 1, "\"end\" has no \"start\" to close.");
+    one_error("if $a equals 1 then print $a\nend\n", 2, "\"end\" has no \"start\" to close.");
+    one_error("if $a equals 1 then start\nprint $a\n", 1, "\"start\" has no \"end\".");
+    one_error("if $a equals 1 then start a\nend b\n", 2,
+              "\"end b\" doesn't match \"start a\" on line 1.");
+    one_error("if $a equals 1 then start 9\nend\n", 1, "\"9\" can't be a block label.");
+    one_error("if $a equals 1 then start print\nend\n", 1,
+              "\"print\" can't be a block label.");
+    one_error("while $a less than 3 do start x\nif $a equals 1 then start X\nend x\nend x\n", 2,
+              "the label \"X\" is already used by the block on line 1.");
 }
 
 static void after_attempt_and_without_blocking(void)
@@ -241,6 +279,7 @@ void test_first_word(void)
     words_that_cannot_start_a_line();
     after_then_and_do();
     after_else();
+    blocks_and_labels();
     after_attempt_and_without_blocking();
     missing_then_and_do();
     quotes();

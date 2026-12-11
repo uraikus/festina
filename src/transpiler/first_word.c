@@ -3,6 +3,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 
+#include "blocks.h"
 #include "lexer.h"
 #include "lines.h"
 #include "registry.h"
@@ -199,6 +200,8 @@ size_t check_lines(const char *file, const char *source, size_t length, SourceFo
 
     bool in_block_quote = false;
     size_t block_quote_line = 0;
+    BlockTracker blocks;
+    blocks_init(&blocks, file, out);
     LineReader reader;
     line_reader_init(&reader, source, length);
     const char *text;
@@ -237,8 +240,16 @@ size_t check_lines(const char *file, const char *source, size_t length, SourceFo
             in_block_quote = true;
             block_quote_line = line_number;
         }
+        if (!token_is(text, &tokens.items[0], "comment")) {
+            blocks_line(&blocks, line_number, text, tokens.items, tokens.count);
+        }
     }
 
+    blocks_finish(&blocks);
+    if (blocks.out_of_memory) {
+        out->out_of_memory = true;
+    }
+    blocks_free(&blocks);
     if (in_block_quote) {
         Line line = {file, block_quote_line, NULL, NULL, 0, out};
         error(&line, "\"block quote\" has no \"end quote\".");

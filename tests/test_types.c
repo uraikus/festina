@@ -336,6 +336,74 @@ static void text_keeps_its_words(void)
     CHECK(type_of("c") == TYPE_TEXT);
 }
 
+static void branches_and_loops(void)
+{
+    /* Numbers assigned in two branches resolve together. */
+    infer("assign $c as a boolean\n"
+          "if $c equals true then start\n"
+          "    assign $x as a number\n"
+          "    set $x to 1\n"
+          "end\n"
+          "else start\n"
+          "    assign $x as a number\n"
+          "    set $x to 0.5\n"
+          "end\n"
+          "assign $y as a number\n"
+          "set $y to $x\n");
+    no_errors();
+    CHECK(table.count == 4);
+    CHECK(table.items[1].type == TYPE_DECIMAL && table.items[2].type == TYPE_DECIMAL);
+    CHECK(type_of("y") == TYPE_DECIMAL);
+
+    /* An untyped assign takes its type from the other branch's. */
+    infer("assign $c as a boolean\n"
+          "if $c equals true then assign $x\n"
+          "else assign $x as text\n"
+          "print $x\n");
+    no_errors();
+    CHECK(table.items[1].type == TYPE_TEXT);
+
+    /* The state of a slot on each line. */
+    infer("assign $c as a boolean\n" /* 1 */
+          "assign $x as text\n"      /* 2 */
+          "if $c equals true then free $x\n" /* 3 */
+          "else print $x\n"          /* 4 */
+          "print $c\n"               /* 5 */
+          "free $c\n"                /* 6 */
+          "print $c\n");             /* 7 */
+    no_errors();
+    uint32_t x = variables_find(&registry, "x", 1)->id;
+    uint32_t c = variables_find(&registry, "c", 1)->id;
+    const SlotDefinition *definition = NULL;
+    CHECK(types_state(&table, x, 2, &definition) == SLOT_NONE);
+    CHECK(types_state(&table, x, 3, &definition) == SLOT_LIVE && definition->line == 2);
+    CHECK(types_state(&table, x, 4, &definition) == SLOT_LIVE);
+    CHECK(types_state(&table, x, 5, &definition) == SLOT_MAYBE);
+    CHECK(types_live(&table, x, 5) == NULL);
+    CHECK(types_state(&table, c, 6, &definition) == SLOT_LIVE);
+    CHECK(types_state(&table, c, 7, &definition) == SLOT_NONE);
+
+    one_error("assign $c as a boolean\nif $c equals true then assign $x as text\n"
+              "else assign $x as a number\nprint $c\n",
+              3, "$x is text in one branch but an integer in the other.");
+    one_error("assign $x as text\nassign $x as a number\n", 2, "$x is already assigned.");
+    one_error("assign $c as a boolean\nif $c equals true then assign $x as text\n"
+              "assign $x as text\n",
+              3, "$x might already be assigned here.");
+    one_error("assign $c as a boolean\nwhile $c equals true do start\nassign $x as text\nend\n",
+              4, "$x is assigned inside the loop but not freed before it repeats.");
+    one_error("assign $c as a boolean\nassign $x as text\n"
+              "while $c equals true do free $x\n",
+              3, "$x is freed inside the loop, so it is missing when the loop repeats.");
+    one_error("assign $c as a boolean\nwhile $c equals true do start\n"
+              "if $c equals true then assign $x as text\nend\n",
+              4, "$x might not be assigned when the loop repeats.");
+    /* Freed and assigned again in a loop: it keeps its type. */
+    one_error("assign $c as a boolean\nassign $x as text\n"
+              "while $c equals true do start\nfree $x\nassign $x as a boolean\nend\n",
+              6, "$x is text in one branch but a boolean in the other.");
+}
+
 void test_types(void)
 {
     variables_init(&registry);
@@ -352,6 +420,7 @@ void test_types(void)
     untyped_and_unknown();
     statement_errors();
     text_keeps_its_words();
+    branches_and_loops();
     diagnostics_free(&diagnostics);
     types_free(&table);
     variables_free(&registry);

@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "blocks.h"
 #include "first_word.h"
 #include "lexer.h"
 #include "lines.h"
@@ -82,6 +83,15 @@ static void put_text(Buffer *buffer, const char *text)
     put(buffer, text, strlen(text));
 }
 
+/* .festl indents the statements of a block by 4 spaces for each `start`
+ * they are inside (specification.md 3 and 8). */
+static void put_indent(Buffer *buffer, size_t depth)
+{
+    for (size_t i = 0; i < depth; i++) {
+        put_text(buffer, "    ");
+    }
+}
+
 static void put_slot(Buffer *buffer, uint32_t slot)
 {
     char text[32];
@@ -140,9 +150,11 @@ static bool slot_at(const Phase1 *p, size_t at, uint32_t *slot, size_t *used)
 static bool live_type(Phase1 *p, uint32_t slot, SlotType *type)
 {
     char name[128];
-    const SlotDefinition *definition = types_live(p->types, slot, p->line_number);
-    if (definition == NULL) {
-        error(p, "%s isn't assigned.", slot_text(p, slot, name, sizeof name));
+    const SlotDefinition *definition = NULL;
+    SlotStatus status = types_state(p->types, slot, p->line_number, &definition);
+    if (status != SLOT_LIVE) {
+        error(p, status == SLOT_MAYBE ? "%s might not be assigned here." : "%s isn't assigned.",
+              slot_text(p, slot, name, sizeof name));
         return false;
     }
     if (definition->type == TYPE_NONE) {
@@ -207,7 +219,7 @@ static bool put_value(Phase1 *p, ValueShape shape, uint32_t slot, size_t from, s
 /* Copies a block quote's lines, up to its `end quote`, into .festl form:
  * indentation removed, values in braces, literal braces doubled
  * (specification.md 3.4). The first-word pass has checked it is closed. */
-static void put_block_quote(Phase1 *p, LineReader *reader, TokenList *scratch)
+static void put_block_quote(Phase1 *p, LineReader *reader, TokenList *scratch, size_t depth)
 {
     LineReader body = *reader;
     const char *text;
@@ -225,6 +237,7 @@ static void put_block_quote(Phase1 *p, LineReader *reader, TokenList *scratch)
     while (next_line(&body, &text, &length) && body.number < reader->number) {
         size_t i = 0;
         p->buffer.source_line = body.number;
+        put_indent(&p->buffer, depth);
         while (i < indentation && i < length && (text[i] == ' ' || text[i] == '\t')) {
             i++;
         }
@@ -266,12 +279,21 @@ static void put_block_quote(Phase1 *p, LineReader *reader, TokenList *scratch)
         put_text(&p->buffer, "\n");
     }
     p->buffer.source_line = reader->number;
+    put_indent(&p->buffer, depth);
     put_text(&p->buffer, "end quote\n");
 }
 
 static void not_yet(Phase1 *p, const char *what)
 {
     error(p, "\"%s\" can't be transpiled yet.", what);
+}
+
+/* The words of the keyword that starts the line. */
+static const char *text_of_first(const Phase1 *p)
+{
+    KeywordMatch match;
+    return registry_match(p->line, p->tokens, p->count, 0, &match) ? keyword_text(match.keyword)
+                                                                    : "this";
 }
 
 static void statement_assign(Phase1 *p)
@@ -457,10 +479,98 @@ static void statement_release(Phase1 *p, Keyword verb)
         error(p, "\"%s\" needs one slot, such as $name or memory 1.", keyword_text(verb));
         return;
     }
+    SlotType type;
+    if (!live_type(p, slot, &type)) {
+        return;
+    }
     put_text(&p->buffer, keyword_text(verb));
     put_text(&p->buffer, " ");
     put_slot(&p->buffer, slot);
     put_text(&p->buffer, "\n");
+}
+
+/* Writes one side of a comparison, and gives its type. */
+static bool put_compared(Phase1 *p, size_t from, size_t to, SlotType *type)
+{
+    uint32_t slot = 0;
+    switch (value_shape(p->registry, p->line, p->tokens, from, to, false, &slot)) {
+    case SHAPE_SLOT:
+        if (!live_type(p, slot, type)) {
+            return false;
+        }
+        put_read(&p->buffer, slot, *type);
+        return true;
+    case SHAPE_INTEGER:
+        *type = TYPE_INTEGER;
+        break;
+    case SHAPE_DECIMAL:
+        *type = TYPE_DECIMAL;
+        break;
+    case SHAPE_BOOLEAN:
+        *type = TYPE_BOOLEAN;
+        put_text(&p->buffer, word_at(p, from, "true") ? "true" : "false");
+        return true;
+    case SHAPE_TEXT:
+        if (to - from != 1 || p->tokens[from].kind != TOKEN_QUOTED) {
+            error(p, "text in a condition needs single quotes, as in 'Bob'.");
+            return false;
+        }
+        *type = TYPE_TEXT;
+        break;
+    default:
+        error(p, "this value can't be transpiled yet.");
+        return false;
+    }
+    put(&p->buffer, p->line + p->tokens[from].start, p->tokens[from].length);
+    return true;
+}
+
+/* Writes the condition in tokens[from..to): comparisons joined by `and`. */
+static void put_condition(Phase1 *p, size_t from, size_t to)
+{
+    size_t at = from;
+    ConditionTerm term;
+    do {
+        switch (next_condition(p->line, p->tokens, &at, to, &term)) {
+        case CONDITION_MISSING:
+            error(p, "a condition is missing.");
+            return;
+        case CONDITION_NO_COMPARISON:
+            error(p, "this condition needs a comparison, such as \"equals\".");
+            return;
+        case CONDITION_ONE_SIDED:
+            error(p, "\"%s\" needs a value on each side.", keyword_text(term.comparison));
+            return;
+        case CONDITION_LATER:
+            error(p, "this condition can't be transpiled yet.");
+            return;
+        case CONDITION_OK:
+            break;
+        }
+        SlotType left, right;
+        if (!put_compared(p, term.left_from, term.left_to, &left)) {
+            return;
+        }
+        put_text(&p->buffer, " ");
+        put_text(&p->buffer, keyword_text(term.comparison));
+        put_text(&p->buffer, " ");
+        if (!put_compared(p, term.right_from, term.right_to, &right)) {
+            return;
+        }
+        switch (check_comparison(left, right, term.comparison)) {
+        case COMPARE_TYPES:
+            error(p, "can't compare %s with %s.", type_name(left), type_name(right));
+            return;
+        case COMPARE_BOOLEAN_ORDER:
+            error(p, "booleans can only be compared with \"equals\" or \"does not equal\".");
+            return;
+        case COMPARE_OK:
+            break;
+        }
+        if (term.more) {
+            put_text(&p->buffer, " and ");
+        }
+    } while (term.more);
 }
 
 /* Writes one statement line. Returns true when it opened a block quote. */
@@ -541,20 +651,71 @@ bool transpile_phase1_mapped(const char *file, const char *source, size_t length
         const char *text;
         size_t text_length;
         put(&p.buffer, "", 0);
+        BlockTracker blocks;
+        blocks_init(&blocks, file, NULL);
+        size_t depth = 0; /* how many `start` blocks are open */
         while (!diagnostics_full(out) && next_line(&reader, &text, &text_length)) {
             if (lex_line(text, text_length, &tokens) != LEX_OK || tokens.count == 0 ||
                 token_is(text, &tokens.items[0], "comment")) {
                 continue;
             }
             p.line = text;
-            p.tokens = tokens.items;
-            p.count = tokens.count;
             p.line_number = reader.number;
             p.buffer.source_line = reader.number;
-            if (write_line(&p)) {
-                put_block_quote(&p, &reader, &scratch);
+            blocks_line(&blocks, reader.number, text, tokens.items, tokens.count);
+            bool indented = false;
+            for (size_t i = 0; i < blocks.event_count; i++) {
+                const BlockEvent *event = &blocks.events[i];
+                p.tokens = tokens.items;
+                p.count = tokens.count;
+                if (event->kind == BLOCK_END_LINE && depth > 0) {
+                    depth--;
+                }
+                /* Closes write nothing, so the first event that writes
+                 * starts the line. */
+                if (!indented && event->kind <= BLOCK_END_LINE) {
+                    put_indent(&p.buffer, depth);
+                    indented = true;
+                }
+                if (event->starts) {
+                    depth++;
+                }
+                switch (event->kind) {
+                case BLOCK_IF:
+                case BLOCK_WHILE:
+                    put_text(&p.buffer, event->kind == BLOCK_IF ? "if " : "while ");
+                    put_condition(&p, event->from, event->to);
+                    put_text(&p.buffer, event->kind == BLOCK_IF ? " then " : " do ");
+                    if (event->starts) {
+                        put_text(&p.buffer, "start\n");
+                    }
+                    break;
+                case BLOCK_ELSE:
+                    put_text(&p.buffer, event->starts ? "else start\n" : "else ");
+                    break;
+                case BLOCK_END_LINE:
+                    put_text(&p.buffer, "end\n");
+                    break;
+                case BLOCK_OTHER:
+                    not_yet(&p, text_of_first(&p));
+                    break;
+                case BLOCK_STATEMENT:
+                    p.tokens = tokens.items + event->from;
+                    p.count = tokens.count - event->from;
+                    if (write_line(&p)) {
+                        /* The quote's lines come before anything the line closes. */
+                        put_block_quote(&p, &reader, &scratch, depth);
+                    }
+                    break;
+                default:
+                    break;
+                }
             }
         }
+        if (blocks.out_of_memory) {
+            out->out_of_memory = true;
+        }
+        blocks_free(&blocks);
         token_list_free(&tokens);
         token_list_free(&scratch);
     }

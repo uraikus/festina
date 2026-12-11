@@ -7,6 +7,8 @@ int main(void)
 {
     test_lexer();
     test_registry();
+    test_blocks();
+    test_flow();
     test_first_word();
     test_variables();
     test_types();

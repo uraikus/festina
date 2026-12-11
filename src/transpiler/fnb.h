@@ -28,6 +28,25 @@ typedef enum {
     FNB_GROUP = 7
 } FnbType;
 
+/* Comparison codes, the high four bits of a comparison opcode's low byte. */
+typedef enum {
+    FNB_EQUALS = 1,
+    FNB_DOES_NOT_EQUAL = 2,
+    FNB_GREATER_THAN = 3,
+    FNB_LESS_THAN = 4,
+    FNB_GREATER_EQUAL = 5,
+    FNB_LESS_EQUAL = 6
+} FnbComparison;
+
+/* A condition's first operand: a comparison opcode in the low 16 bits,
+ * and these bits (specification.md 5.4). */
+#define FNB_LEFT_CONSTANT (UINT64_C(1) << 16)
+#define FNB_RIGHT_CONSTANT (UINT64_C(1) << 17)
+#define FNB_LEFT_WIDEN (UINT64_C(1) << 18)
+#define FNB_RIGHT_WIDEN (UINT64_C(1) << 19)
+#define FNB_CONDITION_OPERANDS 3
+#define FNB_MAX_CONDITIONS 21845 /* three operands each, in a 16-bit count */
+
 #define FNB_PART_CONSTANT 0 /* a text part that is a constant, not a slot */
 
 typedef enum {
@@ -49,6 +68,11 @@ typedef enum {
     OP_PRINT_GROUP = 0x0408,
     OP_MEMORY_FREE = 0x0601,
     OP_MEMORY_CLEAR = 0x0602,
+    OP_IF = 0x0701,
+    OP_WHILE = 0x0702,
+    OP_ELSE = 0x0704,
+    OP_END = 0x0705,
+    OP_COMPARE = 0x0800, /* plus comparison code * 16 + type code */
     OP_ADD_INTEGER = 0x0901,
     OP_ADD_DECIMAL = 0x0902,
     OP_SUBTRACT_INTEGER = 0x0903,
@@ -62,6 +86,7 @@ typedef enum {
 } Opcode;
 
 #define OP_CONVERT_PAIR(source, target) (OP_CONVERT + (source) * 16 + (target))
+#define OP_COMPARE_AS(comparison, type) (OP_COMPARE + (comparison) * 16 + (type))
 
 typedef struct {
     uint8_t *instructions;

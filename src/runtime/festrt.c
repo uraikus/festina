@@ -142,6 +142,16 @@ void festrt_append_boolean(FestText *text, bool value)
 
 /* ---- Printing ---- */
 
+int32_t festrt_text_compare(const char *a, uint64_t a_length, const char *b, uint64_t b_length)
+{
+    uint64_t shared = a_length < b_length ? a_length : b_length;
+    int order = shared > 0 ? memcmp(a, b, (size_t)shared) : 0;
+    if (order != 0) {
+        return order < 0 ? -1 : 1;
+    }
+    return a_length < b_length ? -1 : a_length > b_length ? 1 : 0;
+}
+
 void festrt_print_text(const char *data, uint64_t length)
 {
     if (length > 0) {

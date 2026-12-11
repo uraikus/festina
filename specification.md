@@ -261,9 +261,9 @@ free memory 1
 clear memory 1
 ```
 
-`free` releases the slot without zeroing it. `clear` zeroes the slot's memory and then releases it, using a mechanism that compiler optimization cannot remove. After either, the slot must be assigned again before use, and may be assigned a different type.
+Assigning a slot that is already assigned is a compile error; free or clear it first. `free` releases the slot without zeroing it. `clear` zeroes the slot's memory and then releases it, using a mechanism that compiler optimization cannot remove. After either, the slot must be assigned again before use, and may be assigned a different type.
 
-**Definite assignment.** `assign`, `free` and `clear` may appear anywhere, including after `then`, after `else` and inside blocks. The transpiler tracks each slot's state through the program: after an `if`/`else`, a slot counts as assigned only if every branch leaves it assigned, and as freed only if every branch frees it. Using a slot that might be freed or unassigned is a compile error, and so is freeing, clearing or assigning a slot whose state is uncertain. A slot that every branch leaves assigned must have the same type in each: an `if` that assigns it as text and an `else` that assigns it as a number is a compile error.
+**Definite assignment.** `assign`, `free` and `clear` may appear anywhere, including after `then`, after `else` and inside blocks. The transpiler tracks each slot's state through the program: after an `if`/`else`, a slot counts as assigned only if every branch leaves it assigned, and as freed only if every branch frees it. Using a slot that might be freed or unassigned is a compile error, and so is freeing, clearing or assigning a slot whose state is uncertain. A slot that every branch leaves assigned must have the same type in each: an `if` that assigns it as text and an `else` that assigns it as a number is a compile error. When both branches assign it as `a number`, it is an integer in both or a decimal in both (3.5).
 
 ```
 if $done equals true then clear $secret
@@ -299,7 +299,7 @@ end
 
 `end` closes the nearest open `start`, and a single-statement `if` has no `end`. A line holds at most one `if` or `while`: neither `then` nor `do` can be followed by `if` or `while`, so a nested one goes inside a block, and several conditions on one line are joined with `and`. `else if` is an `else` whose statement is a new `if`, so each `start` needs only its own `end`, however long the chain.
 
-**Block labels.** A `start` may carry a one-word label, and its `end` must then repeat it. Labels are optional, so a bare `start` … `end` still works. A label uses letters, digits and underscores and ignores case; it cannot be a keyword such as `quote`, and cannot repeat the label of a block it sits inside, though reusing a label after its block has closed is fine. Phase 1 checks labels and drops them, so FNB never stores them.
+**Block labels.** A `start` may carry a one-word label, and its `end` must then repeat it. Labels are optional, so a bare `start` … `end` still works. A label is one word of letters, digits and underscores, starting with a letter or an underscore, and ignores case; it cannot be a keyword or a connector word such as `quote`, and cannot repeat the label of a block it sits inside, though reusing a label after its block has closed is fine. Phase 1 checks labels and drops them, so FNB never stores them.
 
 ```
 if $count greater than 10 then start report
@@ -323,7 +323,7 @@ A mismatched `end` is a compile error: `report.fest, line 9: "end thing" doesn't
 | \<thing> has \<name> | HAS\_PROPERTY |
 | \<thing or group> is empty | IS\_EMPTY |
 
-Each multiword phrase is one opcode, matched as the longest phrase that fits. `and` short-circuits: the second condition is evaluated only when the first is true, and the backend emits branches rather than an eager AND. Text in a condition must be in single quotes, as in `if $name equals 'Bob' then print $name`; any other unquoted word that is not a slot, a number, `true` or `false` is a compile error. Parentheses and more logical operators can come in later versions.
+Each multiword phrase is one opcode, matched as the longest phrase that fits. `and` short-circuits: the second condition is evaluated only when the first is true, and the backend emits branches rather than an eager AND. Each side of a comparison is a slot, a number, `true`, `false` or text in single quotes, as in `if $name equals 'Bob' then print $name`; any other unquoted word is a compile error. A number written in a condition is an integer when it is whole and a decimal otherwise. Parentheses and more logical operators can come in later versions.
 
 **Comparing types.** An integer and a decimal can be compared; the integer becomes a decimal for the comparison. Text compares exactly, including case: `equals` needs the same characters, and `greater than` and `less than` follow Unicode order, so `'apple'` comes before `'banana'` and capital letters come before lowercase ones. Booleans allow only `equals` and `does not equal`. Comparing text with a number, or comparing a file at all, is a compile error; convert with `set … from` first.
 
@@ -348,7 +348,7 @@ while $count less than 5 do start counting
 end counting
 ```
 
-Definite assignment covers loops: a slot's state at the end of the loop body must match its state at the start, so the transpiler never has to guess how many times the body ran.
+Definite assignment covers loops: a slot's state at the end of the loop body must match its state at the start, so the transpiler never has to guess how many times the body ran. A slot assigned inside the body must be freed or cleared before the body ends, and a slot assigned before the loop can't be left freed by it. A slot the body frees and assigns again keeps its type.
 
 ### 3.13 Arithmetic
 
@@ -1146,6 +1146,8 @@ The compiler emits one compare and one branch per condition, and the first false
 
 WHILE uses the same condition list, and its END jumps back to test the conditions again.
 
+A comparison of an integer with a decimal uses the decimal opcode. An integer slot sets its widening bit; a whole number written in the source is stored as a decimal constant, so a constant never sets one. A text constant is packed as in MEMORY\_SET\_TEXT.
+
 `input remains` is a condition with no values: its comparison operand holds INPUT\_REMAINS, and its two value operands are zero.
 
 ### 5.5 Verification
@@ -1161,6 +1163,7 @@ The loader checks every .fnb file in one pass before generating any code. A file
 - That every path through an ON\_REQUEST block responds exactly once.
 - That each typed opcode matches its slot's assigned type.
 - That every text constant lies inside the constant-data section and is valid UTF-8, every boolean constant is 0 or 1, every decimal constant is finite, and every text part has a known kind.
+- That each condition of an IF or WHILE holds a comparison opcode, sets only the four bits of 5.4, and compares values of the opcode's type.
 - That IF, WHILE, FOR\_EACH, NONBLOCKING, ON\_REQUEST, ATTEMPT, ON\_ERROR, ELSE and END nest correctly, with at most one ELSE per IF, none in a WHILE, and no RESPOND inside an ATTEMPT.
 
 ### 5.6 Typed opcodes
@@ -1199,10 +1202,12 @@ This is the master list of FNB opcodes; the dispatch table and every example fol
 | Convert | 0x03 | The source's type code in the high four bits and the target's in the low four: CONVERT\_TEXT\_TO\_INTEGER is 0x0312 |
 | Output | 0x04 | PRINT\_TEXT 1, PRINT\_TEXT\_CONSTANT 2, PRINT\_TEXT\_PARTS 3, PRINT\_INTEGER 4, PRINT\_DECIMAL 5, PRINT\_BOOLEAN 6, PRINT\_THING 7, PRINT\_GROUP 8 |
 | Memory | 0x06 | MEMORY\_FREE 1, MEMORY\_CLEAR 2 |
+| Control | 0x07 | IF 1, WHILE 2, FOR\_EACH 3, ELSE 4, END 5, STOP\_LOOP 6, LOOP\_INDEX 7 |
+| Comparison | 0x08 | The comparison in the high four bits (EQUALS 1, DOES\_NOT\_EQUAL 2, GREATER\_THAN 3, LESS\_THAN 4, GREATER\_EQUAL 5, LESS\_EQUAL 6) and the type code in the low four: GREATER\_THAN\_INTEGER is 0x0832. Booleans have only EQUALS and DOES\_NOT\_EQUAL |
 | Arithmetic | 0x09 | ADD\_INTEGER 1, ADD\_DECIMAL 2, SUBTRACT\_INTEGER 3, SUBTRACT\_DECIMAL 4, MULTIPLY\_INTEGER 5, MULTIPLY\_DECIMAL 6, DIVIDE\_INTEGER 7, DIVIDE\_DECIMAL 8 |
 | Input | 0x0A | READ\_INPUT\_TEXT 1, READ\_INPUT\_INTEGER 2, READ\_INPUT\_DECIMAL 3, READ\_INPUT\_BOOLEAN 4, PRINT\_INPUT\_LINE 5 |
 
-Files take 0x05, Control 0x07 and Comparison 0x08; the other families get their numbers when they are built.
+Files take 0x05; the other families get their numbers when they are built.
 
 **Operands.** Each of these instructions takes the operands listed, in order:
 
@@ -1214,12 +1219,14 @@ Files take 0x05, Control 0x07 and Comparison 0x08; the other families get their 
 | PRINT\_TEXT\_CONSTANT | A text constant |
 | MEMORY\_SET\_TEXT\_PARTS | The target slot, then two operands per part |
 | PRINT\_TEXT\_PARTS | Two operands per part |
+| IF, WHILE | Three operands per condition (5.4) |
+| ELSE, END | None |
 
 A part's first operand is its kind: 0 for a text constant, or the type code of a slot whose value is converted to text. Its second is the constant or the slot. A `set … to` that puts an integer slot into a decimal slot is CONVERT\_INTEGER\_TO\_DECIMAL, and a `set … from` between slots of one type is a MEMORY\_SET. A decimal arithmetic opcode whose value is an integer slot sets flag bit 1.
 
 **Literals.** Phase 2 reads each literal as its target's type (3.5). Quotes are removed, and `''` becomes one apostrophe, only when the whole value is one quoted text; any other value is kept as written. A whole number must fit 64 bits, and a decimal must be finite. `print` with a literal always prints it as text.
 
-**Blocks.** `start` and block labels exist only in source. In FNB, IF holds its condition, an optional ELSE separates the two branches, and END closes every IF; WHILE holds its condition the same way, and its END jumps back to test it again. One-line and block forms encode the same way, and the compiler opens and closes LLVM basic blocks with a simple stack as it meets these opcodes.
+**Blocks.** `start` and block labels exist only in source. In FNB, IF holds its condition, an optional ELSE separates the two branches, and END closes every IF; WHILE holds its condition the same way, and its END jumps back to test it again. One-line and block forms encode the same way, and the compiler opens and closes LLVM basic blocks with a simple stack as it meets these opcodes. `else if` is an ELSE that holds an IF, so a chain ends with one END for each IF.
 
 **Interpolated text.** MEMORY\_SET\_TEXT\_PARTS takes the target slot, then a list of parts. Each part is two operands: its kind, then a packed text constant or a slot ID whose value is converted to text. The compiler adds up the lengths, allocates once and copies the parts in order.
 
@@ -1284,6 +1291,31 @@ report.fest, line 12: can't convert 'abc' to an integer.
 | Nothing after `to` or `from` | `"set" needs a value after "to".` |
 | Arithmetic on a slot that holds no number | `"add" needs a number slot, but $greeting is text.` |
 | Arithmetic with a value that is no number | `"add" needs a number, but received text.` |
+| A slot assigned while it is already assigned | `$total is already assigned.` |
+| A slot used, freed or cleared where only some paths leave it assigned | `$total might not be assigned here.` |
+| A slot assigned where only some paths leave it freed | `$total might already be assigned here.` |
+| A slot that the branches of an `if` leave with different types, reported where the branches meet | `$value is text in one branch but an integer in the other.` |
+| A slot assigned inside a loop and still assigned where the body ends | `$line is assigned inside the loop but not freed before it repeats.` |
+| A slot assigned before a loop and freed where the body ends | `$line is freed inside the loop, so it is missing when the loop repeats.` |
+| A slot whose state where a loop's body ends is uncertain | `$line might not be assigned when the loop repeats.` |
+
+**Block and condition errors.**
+
+| Problem | Message |
+|---|---|
+| `else` that doesn't follow an `if` or its block's `end` | `"else" has no "if" before it.` |
+| `end` with no open block | `"end" has no "start" to close.` |
+| An `end` whose label differs from its `start`'s | `"end thing" doesn't match "start counting" on line 3.` |
+| A `start` whose block is never closed, reported at the `start` | `"start" has no "end".` |
+| More than one word after `start` | `"start" takes one label at most.` |
+| A label that isn't a word, or is a keyword or a connector word | `"quote" can't be a block label.` |
+| A label that a block around it already uses | `the label "counting" is already used by the block on line 3.` |
+| Nothing between `if` and `then`, or `while` and `do`, or beside an `and` | `a condition is missing.` |
+| A condition with no comparison | `this condition needs a comparison, such as "equals".` |
+| A comparison with nothing on one side | `"equals" needs a value on each side.` |
+| An unquoted word in a condition that is no slot, number, `true` or `false` | `text in a condition needs single quotes, as in 'Bob'.` |
+| Values of types that can't be compared | `can't compare text with an integer.` |
+| A boolean compared by size | `booleans can only be compared with "equals" or "does not equal".` |
 
 **.festl errors.** Phase 2 reports type errors in the words of the table above, naming slots as `memory N`, and these of its own:
 
@@ -1294,6 +1326,7 @@ report.fest, line 12: can't convert 'abc' to an integer.
 | An arithmetic line that doesn't fit its pattern | `"add" needs a value, "to" and a slot.` |
 | A slot written as a value without `get` | `.festl reads a slot with "get memory 1 as <type>".` |
 | A `get … as <type>` that names the wrong type | `memory 1 is an integer, but this line reads it as text.` |
+| A condition with more than 21845 comparisons | `this condition has too many comparisons.` |
 | A whole number past 64 bits, or a decimal past what a decimal holds | `"99999999999999999999" is too large for an integer.` or `… for a decimal.` |
 | A `{` or `}` in a block quote that is neither doubled nor part of `{get memory N as <type>}` | `a brace in a block quote must be doubled, or hold "get memory N as <type>".` |
 | A file too large for the format's 32-bit offsets, or text with more than 32767 parts | `this program is too large for one .fnb file.` |
@@ -1314,6 +1347,11 @@ report.fest, line 12: can't convert 'abc' to an integer.
 | A slot of the wrong type for the opcode | `memory 2 is text, but MEMORY_SET_INTEGER needs an integer.` |
 | A text constant outside the constant data, or not UTF-8 | `its text lies outside the file.` or `its text isn't valid UTF-8.` |
 | A boolean constant other than 0 or 1, a decimal constant that isn't finite, or an unknown kind of text part | `its constant is damaged.` |
+| A condition whose comparison is no comparison opcode, or sets bits it shouldn't | `its condition is damaged.` |
+| An ELSE outside an IF, a second ELSE, or an END with nothing to close | `ELSE has no IF to belong to.` or `END has nothing to close.` |
+| A block still open where the file ends, reported without an instruction | `a block is never closed.` |
+| A slot assigned while assigned, or assigned or used where only some paths assign it | `memory 2 is already assigned.`, `memory 2 might already be assigned here.` or `memory 2 might not be assigned here.` |
+| A slot that branches leave with different types, or whose state changes across a loop body | `memory 2 has a different state on each path.` |
 
 **Run-time failures.** These stop the program (7), each after `program.fest, line N: `, or after `program.fnb, instruction N: ` when the file carries no source lines:
 

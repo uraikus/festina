@@ -92,3 +92,62 @@ ValueShape value_shape(const VariableRegistry *registry, const char *line, const
     }
     return SHAPE_TEXT;
 }
+
+static bool is_comparison(Keyword keyword)
+{
+    return keyword >= KW_EQUALS && keyword <= KW_LESS_EQUAL;
+}
+
+ConditionResult next_condition(const char *line, const Token *tokens, size_t *at, size_t to,
+                               ConditionTerm *term)
+{
+    size_t start = *at;
+    size_t end = to;
+    KeywordMatch match;
+    term->more = false;
+    for (size_t i = start; i < to; i++) {
+        if (registry_match(line, tokens, to, i, &match) && match.keyword == KW_AND) {
+            end = i;
+            term->more = true;
+            break;
+        }
+    }
+    *at = term->more ? end + 1 : to;
+    if (start == end) {
+        return CONDITION_MISSING;
+    }
+    for (size_t i = start; i < end; i++) {
+        if (registry_match(line, tokens, end, i, &match) && is_comparison(match.keyword)) {
+            term->comparison = match.keyword;
+            term->left_from = start;
+            term->left_to = i;
+            term->right_from = i + match.word_count;
+            term->right_to = end;
+            return term->left_from == term->left_to || term->right_from >= term->right_to
+                       ? CONDITION_ONE_SIDED
+                       : CONDITION_OK;
+        }
+    }
+    for (size_t i = start; i < end; i++) {
+        if (token_is(line, &tokens[i], "has") || token_is(line, &tokens[i], "empty") ||
+            token_is(line, &tokens[i], "remains") || token_is(line, &tokens[i], "failed")) {
+            return CONDITION_LATER;
+        }
+    }
+    return CONDITION_NO_COMPARISON;
+}
+
+CompareCheck check_comparison(SlotType left, SlotType right, Keyword comparison)
+{
+    bool left_number = left == TYPE_NUMBER || left == TYPE_INTEGER || left == TYPE_DECIMAL;
+    bool right_number = right == TYPE_NUMBER || right == TYPE_INTEGER || right == TYPE_DECIMAL;
+    if ((left_number && right_number) || (left == TYPE_TEXT && right == TYPE_TEXT)) {
+        return COMPARE_OK;
+    }
+    if (left == TYPE_BOOLEAN && right == TYPE_BOOLEAN) {
+        return comparison == KW_EQUALS || comparison == KW_DOES_NOT_EQUAL
+                   ? COMPARE_OK
+                   : COMPARE_BOOLEAN_ORDER;
+    }
+    return COMPARE_TYPES;
+}

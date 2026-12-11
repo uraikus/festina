@@ -14,6 +14,8 @@ All notable changes to Festina are tracked here. Dates are in
   decisions behind it are entries 289 onward of
   [decisions.md](decisions.md). Source files are `.fest`, literal
   source `.festl`, and compiled FNB files `.fnb`.
+- **Assigning a slot that is already assigned is an error**
+  (decisions.md #410): free or clear it first.
 
 ### Added
 
@@ -54,6 +56,13 @@ All notable changes to Festina are tracked here. Dates are in
   .fnb files run the same way, and `--save-fnb` keeps the .fnb file as
   well. Run-time failures such as `can't divide by zero.` name the
   source line, stop the program and exit with 1.
+- **Conditions, blocks and loops** (decisions.md #410): `if … then`,
+  `else`, `else if`, `while … do`, `start` … `end` blocks with
+  optional labels, the six comparisons and `and`, on numbers, text and
+  booleans. A slot's state is followed through every branch and loop,
+  so a program that might use a freed or unassigned slot is rejected
+  before it runs, with messages such as
+  `$total might not be assigned here.`
 - **`festina doctor`** (decisions.md #409) checks that this machine can
   run Festina programs (the LLVM version, native code generation, a
   test program through the JIT, and a linker) and says how to fix

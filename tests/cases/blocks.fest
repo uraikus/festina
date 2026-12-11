@@ -1,0 +1,17 @@
+else print 1
+end
+if 1 equals 1 then start one
+end two
+if 1 equals 1 then start then
+end then
+if 1 equals 1 then start a b
+end
+while 1 equals 1 do start outer
+if 1 equals 1 then start outer
+end outer
+end outer
+if 1 equals 1 then start named
+end
+if 1 equals 1 then start
+end named
+if 1 equals 1 then start

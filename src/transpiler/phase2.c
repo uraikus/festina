@@ -6,20 +6,16 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "blocks.h"
 #include "first_word.h"
+#include "flow.h"
 #include "fnb.h"
 #include "lexer.h"
 #include "lines.h"
 #include "registry.h"
 #include "types.h"
+#include "values.h"
 #include "variables.h"
-
-/* A slot's type while it is assigned. */
-typedef struct {
-    uint32_t slot;
-    SlotType type;
-    bool live;
-} SlotState;
 
 typedef enum { VALUE_BAD, VALUE_READ, VALUE_LITERAL, VALUE_BLOCK_QUOTE, VALUE_INPUT } ValueKind;
 
@@ -45,8 +41,7 @@ typedef struct {
     size_t line_count;
     Diagnostics *out;
     FnbWriter writer;
-    SlotState *slots;
-    size_t slot_count, slot_capacity;
+    Flow flow; /* each slot's state; an assigned slot's tag is its SlotType */
     bool out_of_memory;
     /* The line being read. */
     const char *line;
@@ -102,47 +97,18 @@ static bool slot_at(const Phase2 *p, size_t at, uint32_t *slot)
     return slot_in(p->line, p->tokens, p->count, at, slot);
 }
 
-static SlotState *state_of(Phase2 *p, uint32_t slot)
-{
-    for (size_t i = 0; i < p->slot_count; i++) {
-        if (p->slots[i].slot == slot) {
-            return &p->slots[i];
-        }
-    }
-    return NULL;
-}
-
-/* The slot's type, or an error and false when it has no assign. */
+/* The slot's type, or an error and false when it isn't surely assigned. */
 static bool live_type(Phase2 *p, uint32_t slot, SlotType *type)
 {
-    SlotState *state = state_of(p, slot);
-    if (state == NULL || !state->live) {
-        error(p, "memory %lu isn't assigned.", (unsigned long)slot);
+    FlowState state = flow_get(&p->flow, slot);
+    if (state.status != FLOW_LIVE) {
+        error(p, state.status == FLOW_MAYBE ? "memory %lu might not be assigned here."
+                                            : "memory %lu isn't assigned.",
+              (unsigned long)slot);
         return false;
     }
-    *type = state->type;
+    *type = (SlotType)state.tag;
     return true;
-}
-
-static void set_state(Phase2 *p, uint32_t slot, SlotType type, bool live)
-{
-    SlotState *state = state_of(p, slot);
-    if (state == NULL) {
-        if (p->slot_count == p->slot_capacity) {
-            size_t capacity = p->slot_capacity ? p->slot_capacity * 2 : 16;
-            SlotState *slots = realloc(p->slots, capacity * sizeof *slots);
-            if (slots == NULL) {
-                p->out_of_memory = true;
-                return;
-            }
-            p->slots = slots;
-            p->slot_capacity = capacity;
-        }
-        state = &p->slots[p->slot_count++];
-        state->slot = slot;
-    }
-    state->type = type;
-    state->live = live;
 }
 
 static unsigned code_of(SlotType type)
@@ -557,8 +523,15 @@ static void statement_assign(Phase2 *p)
         not_yet(p, type_name(type));
         return;
     }
+    FlowState state = flow_get(&p->flow, slot);
+    if (state.status != FLOW_NONE) {
+        error(p, state.status == FLOW_LIVE ? "memory %lu is already assigned."
+                                           : "memory %lu might already be assigned here.",
+              (unsigned long)slot);
+        return;
+    }
     fnb_use_slot(&p->writer, slot);
-    set_state(p, slot, type, true);
+    flow_set(&p->flow, slot, FLOW_LIVE, (uint32_t)type);
     emit1(p, OP_MEMORY_ASSIGN + code_of(type), 0, slot);
 }
 
@@ -729,8 +702,254 @@ static void statement_release(Phase2 *p, Keyword verb)
     if (!live_type(p, slot, &type)) {
         return;
     }
-    set_state(p, slot, type, false);
+    flow_set(&p->flow, slot, FLOW_NONE, 0);
     emit1(p, verb == KW_FREE ? OP_MEMORY_FREE : OP_MEMORY_CLEAR, 0, slot);
+}
+
+/* Reads one side of a comparison: its type, and whether it is a constant. */
+static bool read_compared(Phase2 *p, size_t from, size_t to, Value *value, SlotType *type)
+{
+    *value = read_value(p, from, to, false);
+    switch (value->kind) {
+    case VALUE_READ:
+        *type = value->type;
+        return true;
+    case VALUE_LITERAL:
+        if (value->shape == LITERAL_TEXT &&
+            (to - from != 1 || p->tokens[from].kind != TOKEN_QUOTED)) {
+            error(p, "text in a condition needs single quotes, as in 'Bob'.");
+            return false;
+        }
+        *type = shape_type(value->shape);
+        return true;
+    case VALUE_BAD:
+        return false; /* already reported */
+    default:
+        error(p, "text in a condition needs single quotes, as in 'Bob'.");
+        return false;
+    }
+}
+
+/* One side's operand in a comparison of `type`: a slot, or a constant. */
+static bool compared_operand(Phase2 *p, const Value *value, SlotType type, uint64_t *operand)
+{
+    if (value->kind == VALUE_READ) {
+        *operand = value->slot;
+        return true;
+    }
+    switch (type) {
+    case TYPE_TEXT:
+        *operand = literal_text(p, value);
+        return true;
+    case TYPE_BOOLEAN:
+        *operand = word_at(p, value->from, "true") ? 1 : 0;
+        return true;
+    default:
+        return literal_number(p, value, type == TYPE_DECIMAL, operand);
+    }
+}
+
+/* Emits IF or WHILE with the condition in tokens[from..to) (5.4). */
+static void emit_condition(Phase2 *p, unsigned opcode, size_t from, size_t to)
+{
+    Operands operands = {NULL, 0, 0};
+    size_t at = from;
+    size_t terms = 0;
+    ConditionTerm term;
+    bool ok = true;
+    do {
+        switch (next_condition(p->line, p->tokens, &at, to, &term)) {
+        case CONDITION_MISSING:
+            error(p, "a condition is missing.");
+            ok = false;
+            break;
+        case CONDITION_NO_COMPARISON:
+            error(p, "this condition needs a comparison, such as \"equals\".");
+            ok = false;
+            break;
+        case CONDITION_ONE_SIDED:
+            error(p, "\"%s\" needs a value on each side.", keyword_text(term.comparison));
+            ok = false;
+            break;
+        case CONDITION_LATER:
+            error(p, "this condition can't be compiled yet.");
+            ok = false;
+            break;
+        case CONDITION_OK:
+            break;
+        }
+        Value left, right;
+        SlotType left_type = TYPE_NONE, right_type = TYPE_NONE;
+        ok = ok && read_compared(p, term.left_from, term.left_to, &left, &left_type) &&
+             read_compared(p, term.right_from, term.right_to, &right, &right_type);
+        if (!ok) {
+            break;
+        }
+        switch (check_comparison(left_type, right_type, term.comparison)) {
+        case COMPARE_TYPES:
+            error(p, "can't compare %s with %s.", type_name(left_type), type_name(right_type));
+            ok = false;
+            break;
+        case COMPARE_BOOLEAN_ORDER:
+            error(p, "booleans can only be compared with \"equals\" or \"does not equal\".");
+            ok = false;
+            break;
+        case COMPARE_OK:
+            break;
+        }
+        if (!ok) {
+            break;
+        }
+        if (++terms > FNB_MAX_CONDITIONS) {
+            error(p, "this condition has too many comparisons.");
+            ok = false;
+            break;
+        }
+        /* An integer beside a decimal is compared as a decimal. */
+        SlotType type = left_type;
+        if (left_type == TYPE_DECIMAL || right_type == TYPE_DECIMAL) {
+            type = TYPE_DECIMAL;
+        }
+        uint64_t comparison =
+            OP_COMPARE_AS((uint64_t)(term.comparison - KW_EQUALS + FNB_EQUALS), code_of(type));
+        uint64_t left_operand = 0, right_operand = 0;
+        ok = compared_operand(p, &left, type, &left_operand) &&
+             compared_operand(p, &right, type, &right_operand);
+        if (left.kind != VALUE_READ) {
+            comparison |= FNB_LEFT_CONSTANT;
+        } else if (left_type != type) {
+            comparison |= FNB_LEFT_WIDEN;
+        }
+        if (right.kind != VALUE_READ) {
+            comparison |= FNB_RIGHT_CONSTANT;
+        } else if (right_type != type) {
+            comparison |= FNB_RIGHT_WIDEN;
+        }
+        ok = ok && push(p, &operands, comparison) && push(p, &operands, left_operand) &&
+             push(p, &operands, right_operand);
+    } while (ok && term.more);
+    if (ok) {
+        fnb_emit(&p->writer, (uint16_t)opcode, 0, operands.items, operands.count);
+    }
+    free(operands.items);
+}
+
+/* A problem where the paths of an `if` or a loop meet. */
+static void state_problem(void *context, FlowProblem problem, uint32_t slot, uint32_t first,
+                          uint32_t second)
+{
+    Phase2 *p = context;
+    unsigned long number = slot;
+    switch (problem) {
+    case FLOW_CONFLICT:
+        error(p, "memory %lu is %s in one branch but %s in the other.", number,
+              type_name((SlotType)first), type_name((SlotType)second));
+        break;
+    case FLOW_LOOP_ASSIGNED:
+        error(p, "memory %lu is assigned inside the loop but not freed before it repeats.",
+              number);
+        break;
+    case FLOW_LOOP_FREED:
+        error(p, "memory %lu is freed inside the loop, so it is missing when the loop repeats.",
+              number);
+        break;
+    case FLOW_LOOP_MAYBE:
+        error(p, "memory %lu might not be assigned when the loop repeats.", number);
+        break;
+    }
+}
+
+/* Compiles one statement, whose tokens the line now holds. Reads its block
+ * quote, if it opens one, from `reader`. */
+static void compile_statement(Phase2 *p, LineReader *reader, TokenList *scratch)
+{
+    KeywordMatch match;
+    if (p->count == 0 || !registry_match(p->line, p->tokens, p->count, 0, &match)) {
+        return;
+    }
+    uint32_t target = 0;
+    bool block_quote = false;
+    switch (match.keyword) {
+    case KW_ASSIGN:
+        statement_assign(p);
+        break;
+    case KW_SET:
+        block_quote = statement_set(p, &target);
+        break;
+    case KW_PRINT:
+        block_quote = statement_print(p);
+        break;
+    case KW_ADD:
+    case KW_SUBTRACT:
+    case KW_MULTIPLY:
+    case KW_DIVIDE:
+        statement_arithmetic(p, match.keyword);
+        break;
+    case KW_FREE:
+    case KW_CLEAR:
+        statement_release(p, match.keyword);
+        break;
+    default:
+        not_yet(p, keyword_text(match.keyword));
+        block_quote = tokens_open_block_quote(p->line, p->tokens, p->count);
+        target = UINT32_MAX; /* read past the block, emit nothing */
+        break;
+    }
+    if (block_quote) {
+        Operands parts = {NULL, 0, 0};
+        size_t errors = p->out->count;
+        if (read_block_quote(p, reader, scratch, &parts) && p->out->count == errors &&
+            target != UINT32_MAX) {
+            emit_block_quote(p, target, &parts);
+        }
+        free(parts.items);
+    }
+}
+
+/* Follows the blocks a line opens and closes, in the order FNB stores
+ * them, and compiles its statement. */
+static void compile_events(Phase2 *p, const BlockTracker *blocks, const Token *tokens,
+                           size_t count, LineReader *reader, TokenList *scratch)
+{
+    FlowHandler handler = {p, state_problem, NULL};
+    size_t line_number = p->line_number;
+    for (size_t i = 0; i < blocks->event_count && !p->out_of_memory; i++) {
+        const BlockEvent *event = &blocks->events[i];
+        p->tokens = tokens;
+        p->count = count;
+        switch (event->kind) {
+        case BLOCK_IF:
+            emit_condition(p, OP_IF, event->from, event->to);
+            flow_if(&p->flow);
+            break;
+        case BLOCK_WHILE:
+            emit_condition(p, OP_WHILE, event->from, event->to);
+            flow_while(&p->flow);
+            break;
+        case BLOCK_ELSE:
+            fnb_emit(&p->writer, OP_ELSE, 0, NULL, 0);
+            flow_else(&p->flow, &handler);
+            break;
+        case BLOCK_CLOSE_IF:
+        case BLOCK_CLOSE_WHILE:
+            fnb_emit(&p->writer, OP_END, 0, NULL, 0);
+            p->line_number = event->line; /* where the block ended */
+            flow_end(&p->flow, &handler);
+            p->line_number = line_number;
+            break;
+        case BLOCK_OTHER:
+            p->count = 1;
+            compile_statement(p, reader, scratch);
+            break;
+        case BLOCK_STATEMENT:
+            p->tokens = tokens + event->from;
+            p->count = count - event->from;
+            compile_statement(p, reader, scratch);
+            break;
+        default:
+            break;
+        }
+    }
 }
 
 bool transpile_phase2(const char *file, const char *festl, size_t length,
@@ -761,6 +980,7 @@ bool transpile_phase2_located(const char *file, const char *festl, size_t length
     p.line_count = line_count;
     p.out = out;
     fnb_writer_init(&p.writer);
+    flow_init(&p.flow);
 
     /* Text that phase 1 wrote already passed these checks, in its own
      * line numbers. */
@@ -772,62 +992,31 @@ bool transpile_phase2_located(const char *file, const char *festl, size_t length
         TokenList tokens, scratch;
         token_list_init(&tokens);
         token_list_init(&scratch);
+        BlockTracker blocks;
+        blocks_init(&blocks, file, NULL);
         LineReader reader;
         line_reader_init(&reader, festl, length);
         const char *text;
         size_t text_length;
         while (!diagnostics_full(out) && !p.out_of_memory &&
                next_line(&reader, &text, &text_length)) {
-            KeywordMatch match;
-            if (lex_line(text, text_length, &tokens) != LEX_OK || tokens.count == 0 ||
-                !registry_match(text, tokens.items, tokens.count, 0, &match)) {
+            if (lex_line(text, text_length, &tokens) != LEX_OK || tokens.count == 0) {
                 continue;
             }
             p.line = text;
-            p.tokens = tokens.items;
-            p.count = tokens.count;
             p.line_number = reader.number;
             p.writer.current_line =
                 line_map != NULL && reader.number <= line_count ? line_map[reader.number - 1]
                                                                 : reader.number;
-            uint32_t target = 0;
-            bool block_quote = false;
-            switch (match.keyword) {
-            case KW_ASSIGN:
-                statement_assign(&p);
-                break;
-            case KW_SET:
-                block_quote = statement_set(&p, &target);
-                break;
-            case KW_PRINT:
-                block_quote = statement_print(&p);
-                break;
-            case KW_ADD:
-            case KW_SUBTRACT:
-            case KW_MULTIPLY:
-            case KW_DIVIDE:
-                statement_arithmetic(&p, match.keyword);
-                break;
-            case KW_FREE:
-            case KW_CLEAR:
-                statement_release(&p, match.keyword);
-                break;
-            default:
-                not_yet(&p, keyword_text(match.keyword));
-                block_quote = tokens_open_block_quote(text, tokens.items, tokens.count);
-                target = UINT32_MAX; /* read past the block, emit nothing */
-                break;
-            }
-            if (block_quote) {
-                Operands parts = {NULL, 0, 0};
-                size_t errors = out->count;
-                if (read_block_quote(&p, &reader, &scratch, &parts) && out->count == errors &&
-                    target != UINT32_MAX) {
-                    emit_block_quote(&p, target, &parts);
-                }
-                free(parts.items);
-            }
+            blocks_line(&blocks, reader.number, text, tokens.items, tokens.count);
+            compile_events(&p, &blocks, tokens.items, tokens.count, &reader, &scratch);
         }
+        blocks_finish(&blocks);
+        compile_events(&p, &blocks, NULL, 0, &reader, &scratch);
+        if (blocks.out_of_memory || p.flow.out_of_memory) {
+            p.out_of_memory = true;
+        }
+        blocks_free(&blocks);
         token_list_free(&tokens);
         token_list_free(&scratch);
     }
@@ -849,6 +1038,6 @@ bool transpile_phase2_located(const char *file, const char *festl, size_t length
         p.writer.lines = NULL;
     }
     fnb_writer_free(&p.writer);
-    free(p.slots);
+    flow_free(&p.flow);
     return ok;
 }

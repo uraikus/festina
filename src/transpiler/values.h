@@ -8,6 +8,8 @@
 #include <stdint.h>
 
 #include "lexer.h"
+#include "registry.h"
+#include "types.h"
 #include "variables.h"
 
 typedef enum {
@@ -29,5 +31,32 @@ bool read_slot(const VariableRegistry *registry, const char *line, const Token *
  * token. Sets `slot` for SHAPE_SLOT. */
 ValueShape value_shape(const VariableRegistry *registry, const char *line, const Token *tokens,
                        size_t from, size_t to, bool after_from, uint32_t *slot);
+
+/* One comparison of a condition: tokens[left_from..left_to), a comparison
+ * keyword, and tokens[right_from..right_to). */
+typedef struct {
+    size_t left_from, left_to;
+    Keyword comparison;
+    size_t right_from, right_to;
+    bool more; /* an `and` follows, and so another comparison must */
+} ConditionTerm;
+
+typedef enum {
+    CONDITION_OK,
+    CONDITION_MISSING,       /* nothing where a comparison should be */
+    CONDITION_NO_COMPARISON, /* values with no comparison between them */
+    CONDITION_ONE_SIDED,     /* a comparison with nothing on one side */
+    CONDITION_LATER          /* a condition later build steps add */
+} ConditionResult;
+
+/* Reads the comparison that starts at tokens[*at], inside a condition that
+ * ends at tokens[to], and moves *at past it and the `and` that follows. */
+ConditionResult next_condition(const char *line, const Token *tokens, size_t *at, size_t to,
+                               ConditionTerm *term);
+
+typedef enum { COMPARE_OK, COMPARE_TYPES, COMPARE_BOOLEAN_ORDER } CompareCheck;
+
+/* Whether values of these types can be compared this way (3.10). */
+CompareCheck check_comparison(SlotType left, SlotType right, Keyword comparison);
 
 #endif

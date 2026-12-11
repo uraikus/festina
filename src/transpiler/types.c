@@ -6,7 +6,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "first_word.h"
+#include "blocks.h"
+#include "flow.h"
 #include "lexer.h"
 #include "lines.h"
 #include "registry.h"
@@ -34,11 +35,13 @@ typedef struct {
     bool strict;
 } Edge;
 
+/* Two assigns of one slot that meet where branches join, so they must
+ * give it one type. */
 typedef struct {
-    uint32_t slot;
-    size_t definition;
-    bool live;
-} Current;
+    size_t first;
+    size_t second;
+    size_t line;
+} Pair;
 
 typedef enum { VALUE_UNKNOWN, VALUE_LITERAL, VALUE_SLOT, VALUE_INPUT } ValueKind;
 
@@ -56,8 +59,13 @@ typedef struct {
     size_t definition_count, definition_capacity;
     Edge *edges;
     size_t edge_count, edge_capacity;
-    Current *current;
-    size_t current_count, current_capacity;
+    Pair *pairs;
+    size_t pair_count, pair_capacity;
+    Flow flow; /* each slot's state; a live slot's tag is its definition */
+    SlotEvent *events; /* handed to the table at the end */
+    size_t event_count, event_capacity;
+    size_t after;      /* the line after which a change of state applies */
+    size_t close_line; /* the line where the block being closed ended */
     bool out_of_memory;
     /* The line being read. */
     const char *line;
@@ -68,14 +76,13 @@ typedef struct {
 
 void types_init(TypeTable *table)
 {
-    table->items = NULL;
-    table->count = 0;
-    table->capacity = 0;
+    memset(table, 0, sizeof *table);
 }
 
 void types_free(TypeTable *table)
 {
     free(table->items);
+    free(table->events);
     types_init(table);
 }
 
@@ -89,16 +96,35 @@ const SlotDefinition *types_find(const TypeTable *table, uint32_t slot, size_t l
     return NULL;
 }
 
-const SlotDefinition *types_live(const TypeTable *table, uint32_t slot, size_t line)
+SlotStatus types_state(const TypeTable *table, uint32_t slot, size_t line,
+                       const SlotDefinition **definition)
 {
-    const SlotDefinition *found = NULL;
-    for (size_t i = 0; i < table->count; i++) {
-        const SlotDefinition *d = &table->items[i];
-        if (d->slot == slot && d->line < line) {
-            found = (d->end == 0 || line <= d->end) ? d : NULL;
+    /* Events are in order of `after`: find the last one that applies. */
+    size_t low = 0, high = table->event_count;
+    while (low < high) {
+        size_t middle = low + (high - low) / 2;
+        if (table->events[middle].after < line) {
+            low = middle + 1;
+        } else {
+            high = middle;
         }
     }
-    return found;
+    for (size_t i = low; i > 0; i--) {
+        const SlotEvent *event = &table->events[i - 1];
+        if (event->slot == slot) {
+            if (event->status == SLOT_LIVE && definition != NULL) {
+                *definition = &table->items[event->definition];
+            }
+            return (SlotStatus)event->status;
+        }
+    }
+    return SLOT_NONE;
+}
+
+const SlotDefinition *types_live(const TypeTable *table, uint32_t slot, size_t line)
+{
+    const SlotDefinition *definition = NULL;
+    return types_state(table, slot, line, &definition) == SLOT_LIVE ? definition : NULL;
 }
 
 SlotType type_from_words(const char *line, const Token *tokens, size_t from, size_t to)
@@ -210,24 +236,22 @@ static bool slot_at(const State *s, size_t at, uint32_t *slot, size_t *used)
     return read_slot(s->registry, s->line, s->tokens, s->count, at, slot, used);
 }
 
-static Current *current_of(State *s, uint32_t slot)
+/* Notes that `slot` has this state after line `after`. */
+static void note(State *s, size_t after, uint32_t slot, FlowState state)
 {
-    for (size_t i = 0; i < s->current_count; i++) {
-        if (s->current[i].slot == slot) {
-            return &s->current[i];
-        }
+    if (grow(s, (void **)&s->events, s->event_count, &s->event_capacity, sizeof *s->events)) {
+        s->events[s->event_count++] = (SlotEvent){after, slot, (uint8_t)state.status, state.tag};
     }
-    return NULL;
 }
 
-/* The slot's live definition, or false when it has none. */
+/* The slot's live definition, or false when it isn't surely assigned. */
 static bool live_definition(State *s, uint32_t slot, size_t *definition)
 {
-    Current *current = current_of(s, slot);
-    if (current == NULL || !current->live) {
+    FlowState state = flow_get(&s->flow, slot);
+    if (state.status != FLOW_LIVE) {
         return false;
     }
-    *definition = current->definition;
+    *definition = state.tag;
     return true;
 }
 
@@ -237,19 +261,65 @@ static void define(State *s, uint32_t slot, SlotType declared)
               sizeof *s->definitions)) {
         return;
     }
-    Current *current = current_of(s, slot);
-    if (current == NULL) {
-        if (!grow(s, (void **)&s->current, s->current_count, &s->current_capacity,
-                  sizeof *s->current)) {
-            return;
-        }
-        current = &s->current[s->current_count++];
-        current->slot = slot;
+    char name[128];
+    FlowState state = flow_get(&s->flow, slot);
+    if (state.status == FLOW_LIVE) {
+        error(s, s->line_number, "%s is already assigned.",
+              slot_text(s, slot, name, sizeof name));
+    } else if (state.status == FLOW_MAYBE) {
+        error(s, s->line_number, "%s might already be assigned here.",
+              slot_text(s, slot, name, sizeof name));
     }
-    current->definition = s->definition_count;
-    current->live = true;
+    flow_set(&s->flow, slot, FLOW_LIVE, (uint32_t)s->definition_count);
+    note(s, s->line_number, slot, flow_get(&s->flow, slot));
     s->definitions[s->definition_count++] =
         (Definition){slot, s->line_number, 0, declared, declared, false, false};
+}
+
+static void release(State *s, uint32_t slot)
+{
+    FlowState state = flow_get(&s->flow, slot);
+    if (state.status == FLOW_NONE) {
+        return;
+    }
+    if (state.status == FLOW_LIVE && s->definitions[state.tag].end == 0) {
+        s->definitions[state.tag].end = s->line_number;
+    }
+    flow_set(&s->flow, slot, FLOW_NONE, 0);
+    note(s, s->line_number, slot, flow_get(&s->flow, slot));
+}
+
+/* Where paths part or meet. */
+static void state_changed(void *context, uint32_t slot, FlowState state)
+{
+    State *s = context;
+    note(s, s->after, slot, state);
+}
+
+static void state_problem(void *context, FlowProblem problem, uint32_t slot, uint32_t first,
+                          uint32_t second)
+{
+    State *s = context;
+    char name[128];
+    slot_text(s, slot, name, sizeof name);
+    switch (problem) {
+    case FLOW_CONFLICT:
+        if (grow(s, (void **)&s->pairs, s->pair_count, &s->pair_capacity, sizeof *s->pairs)) {
+            s->pairs[s->pair_count++] = (Pair){first, second, s->close_line};
+        }
+        break;
+    case FLOW_LOOP_ASSIGNED:
+        error(s, s->close_line, "%s is assigned inside the loop but not freed before it repeats.",
+              name);
+        break;
+    case FLOW_LOOP_FREED:
+        error(s, s->close_line,
+              "%s is freed inside the loop, so it is missing when the loop repeats.", name);
+        break;
+    case FLOW_LOOP_MAYBE:
+        error(s, s->close_line, "%s might not be assigned when the loop repeats.", name);
+        break;
+    }
 }
 
 static void add_edge(State *s, size_t source, size_t destination, bool strict)
@@ -575,40 +645,107 @@ static void statement_arithmetic(State *s, size_t at, Keyword verb)
     }
 }
 
-static void read_line(State *s)
+/* Reads the statement the line's tokens hold. */
+static void read_statement(State *s)
 {
     KeywordMatch match;
-    size_t at = statement_start(s->line, s->tokens, s->count, &match);
-    if (at == s->count) {
+    if (s->count == 0 || !registry_match(s->line, s->tokens, s->count, 0, &match)) {
         return;
     }
     uint32_t slot;
     size_t used;
     switch (match.keyword) {
     case KW_ASSIGN:
-        statement_assign(s, at);
+        statement_assign(s, 0);
         break;
     case KW_SET:
-        statement_set(s, at);
+        statement_set(s, 0);
         break;
     case KW_ADD:
     case KW_SUBTRACT:
     case KW_MULTIPLY:
     case KW_DIVIDE:
-        statement_arithmetic(s, at, match.keyword);
+        statement_arithmetic(s, 0, match.keyword);
         break;
     case KW_FREE:
     case KW_CLEAR:
-        if (slot_at(s, at + 1, &slot, &used)) {
-            Current *current = current_of(s, slot);
-            if (current != NULL && current->live) {
-                current->live = false;
-                s->definitions[current->definition].end = s->line_number;
-            }
+        if (slot_at(s, 1, &slot, &used)) {
+            release(s, slot);
         }
         break;
     default:
         break;
+    }
+}
+
+/* Follows the blocks one line opens and closes, and reads its statement. */
+static void read_events(State *s, const BlockTracker *blocks, const Token *tokens, size_t count)
+{
+    FlowHandler handler = {s, state_problem, state_changed};
+    for (size_t i = 0; i < blocks->event_count; i++) {
+        const BlockEvent *event = &blocks->events[i];
+        switch (event->kind) {
+        case BLOCK_IF:
+            flow_if(&s->flow);
+            break;
+        case BLOCK_WHILE:
+            flow_while(&s->flow);
+            break;
+        case BLOCK_ELSE:
+            s->after = event->line - 1;
+            flow_else(&s->flow, &handler);
+            break;
+        case BLOCK_CLOSE_IF:
+        case BLOCK_CLOSE_WHILE:
+            s->after = event->line;
+            s->close_line = event->line;
+            flow_end(&s->flow, &handler);
+            break;
+        case BLOCK_STATEMENT:
+            s->tokens = tokens + event->from;
+            s->count = count - event->from;
+            read_statement(s);
+            break;
+        default:
+            break;
+        }
+    }
+}
+
+/* Gives the assigns that meet where branches join one type: an untyped one
+ * takes the other's, and numbers become integers or decimals together. */
+static void join_pairs(State *s)
+{
+    bool changed = true;
+    while (changed) {
+        changed = false;
+        for (size_t i = 0; i < s->pair_count; i++) {
+            Definition *a = &s->definitions[s->pairs[i].first];
+            Definition *b = &s->definitions[s->pairs[i].second];
+            if (a->kind == TYPE_NONE && b->kind != TYPE_NONE) {
+                a->kind = b->kind;
+                a->unknown = b->unknown;
+                changed = true;
+            } else if (b->kind == TYPE_NONE && a->kind != TYPE_NONE) {
+                b->kind = a->kind;
+                b->unknown = a->unknown;
+                changed = true;
+            }
+        }
+    }
+    for (size_t i = 0; i < s->pair_count; i++) {
+        size_t first = s->pairs[i].first, second = s->pairs[i].second;
+        Definition *a = &s->definitions[first];
+        Definition *b = &s->definitions[second];
+        if (a->kind == TYPE_NUMBER && b->kind == TYPE_NUMBER) {
+            s->line_number = s->pairs[i].line;
+            add_edge(s, first, second, false);
+            add_edge(s, second, first, false);
+        } else if (a->kind == TYPE_NUMBER && b->kind == TYPE_DECIMAL) {
+            a->decimal = true;
+        } else if (b->kind == TYPE_NUMBER && a->kind == TYPE_DECIMAL) {
+            b->decimal = true;
+        }
     }
 }
 
@@ -649,6 +786,9 @@ size_t infer_types(const char *file, const char *source, size_t length,
     s.file = file;
     s.registry = registry;
     s.out = out;
+    flow_init(&s.flow);
+    BlockTracker blocks;
+    blocks_init(&blocks, file, NULL);
 
     TokenList tokens;
     token_list_init(&tokens);
@@ -673,13 +813,20 @@ size_t infer_types(const char *file, const char *source, size_t length,
             continue;
         }
         s.line = text;
-        s.tokens = tokens.items;
-        s.count = tokens.count;
         s.line_number = reader.number;
-        read_line(&s);
+        blocks_line(&blocks, reader.number, text, tokens.items, tokens.count);
+        read_events(&s, &blocks, tokens.items, tokens.count);
         in_block_quote = tokens_open_block_quote(text, tokens.items, tokens.count);
     }
+    blocks_finish(&blocks);
+    read_events(&s, &blocks, NULL, 0);
+    if (blocks.out_of_memory || s.flow.out_of_memory) {
+        s.out_of_memory = true;
+    }
+    blocks_free(&blocks);
+    flow_free(&s.flow);
 
+    join_pairs(&s);
     resolve_numbers(&s);
 
     table->items = s.definition_count ? malloc(s.definition_count * sizeof *table->items) : NULL;
@@ -704,9 +851,23 @@ size_t infer_types(const char *file, const char *source, size_t length,
     if (s.out_of_memory) {
         out->out_of_memory = true;
     }
+    /* Assigns that meet where branches join must have ended with one type. */
+    for (size_t i = 0; i < s.pair_count && table->count == s.definition_count; i++) {
+        SlotType first = table->items[s.pairs[i].first].type;
+        SlotType second = table->items[s.pairs[i].second].type;
+        if (first != second && first != TYPE_NONE && second != TYPE_NONE) {
+            char name[128];
+            error(&s, s.pairs[i].line, "%s is %s in one branch but %s in the other.",
+                  slot_text(&s, table->items[s.pairs[i].first].slot, name, sizeof name),
+                  type_name(first), type_name(second));
+        }
+    }
+    table->events = s.events;
+    table->event_count = s.event_count;
+    table->event_capacity = s.event_capacity;
     free(s.definitions);
     free(s.edges);
-    free(s.current);
+    free(s.pairs);
     token_list_free(&tokens);
     return out->count - before;
 }

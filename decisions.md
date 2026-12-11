@@ -697,6 +697,38 @@ Asked for: go ahead with the backend, and have `festina doctor` help during diff
 
 **Not covered.** The out-of-memory failure has no test. `--compile`, `--to-festl` from .fnb, and everything past arithmetic and input are not built.
 
+410. BUILD STEPS 10 TO 12: COMPARISONS, IF AND ELSE, BLOCKS, AND WHILE LOOPS
+
+Asked for: continue with the build order.
+
+**Specification first.** Added before any code: the Control and Comparison opcode numbers and operands (5.6); how a condition that mixes an integer with a decimal is stored (5.4); what the loader checks in a condition (5.5); and every new message (5.7). Three rules were written down that the text implied but didn't say:
+
+- **Assigning a slot that is already assigned is a compile error** (3.9). Section 3.5 already said a slot's type is fixed until it is freed. Before this, a second `assign` was accepted and leaked the slot's text.
+- **A loop body must leave every slot as it found it** (3.12), spelled out as two cases: a slot assigned in the body must be freed before the body ends, and a slot from before the loop can't be left freed.
+- **Each side of a comparison** is a slot, a number, `true`, `false` or quoted text, and two literals may be compared.
+
+**One set of rules for slot states, used four times.** `flow.c` holds definite assignment: a slot is not assigned, assigned, or assigned on some paths only. Type inference, phase 2 and the loader all use it, so .fest, .festl and .fnb files are judged alike. It keeps a log of changes and undoes or merges them where paths part and meet, so its cost follows the number of changes, not the number of slots times the number of blocks; a hostile .fnb file with thousands of nested IFs costs memory in proportion and nothing more.
+
+**One reader for block structure.** `blocks.c` turns lines into events in the order FNB stores them: IF, ELSE, WHILE, a statement, and a close for each. An `if` stays open until the next statement line shows whether `else` follows, which is how a one-line `if` gets its END. `else if` is an ELSE holding an IF, so a chain closes with one END for each IF. The line checker uses it to report block errors; type inference, phase 1 and phase 2 use it to follow the same blocks.
+
+**Type inference follows branches.** It records each change of a slot's state with the line after which it applies, so phase 1 can ask for a slot's state on any line. Assigns of one slot that meet where branches join are paired: an untyped one takes the other's type, two `a number` assigns become integers or decimals together, and any other difference is the error `$value is text in one branch but an integer in the other.`
+
+**Conditions.** A comparison's operand holds a typed comparison opcode, with the comparison in the high four bits of its low byte and the type in the low four: GREATER\_THAN\_INTEGER is 0x0832. An integer slot beside a decimal sets its widening bit; a whole number written beside a decimal is stored as a decimal constant.
+
+**Code generation.** IF and WHILE test their conditions in order, and the first false one branches away, so `and` short-circuits with no extra work. A stack of open blocks holds each one's basic blocks. Text is compared by `festrt_text_compare`, byte by byte, which is Unicode order for UTF-8.
+
+**Slot storage no longer needs the slot's state.** Every opcode is typed, so the compiler takes each slot's type from the instruction that uses it. A slot has one stack allocation for each type it is ever assigned. Text storage starts empty and is empty whenever the slot isn't assigned, so `free`, `clear` and the end of the program release it without knowing which branch ran.
+
+**.festl indents blocks by 4 spaces**, as decided on 2026-12-08, whatever the source used, and a block quote's lines move with the statement that opens it.
+
+**Messages.** A use where only some paths assign reads `$total might not be assigned here.`; the loader's shorter form for paths that disagree is `memory 2 has a different state on each path.`
+
+**Verified.** Cases first: 15 of 26 failed before the code existed. 2,931 checks and 27 cases pass under gcc 13 with AddressSanitizer and UBSan and under clang 18; every run case runs from .fest and again from its .fnb. Two deliberate faults, one in the merge rule and one in text comparison, each made tests fail. valgrind reports no memory errors on the new programs or error cases. gcc's `-fanalyzer` reports nothing at -O1 and -O2, after guards were added where it flagged four pointers and a false leak. Every byte past the header of three compiled programs was changed two ways and each file run through the loader and the JIT, 9,260 files in all: none crashed and none failed LLVM's verifier; 35 ran past a 3-second limit, which is what a changed loop bound does.
+
+**Found on the way.** An `else start` inherited the label of its `if` block, so a bare `end` failed to close it; fixed, with a test. Two roadmap lines left from the previous step said `--save-fnb` and `festina program.fnb` waited for the backend; removed.
+
+**Not covered.** `input remains`, `env has`, `has`, `is empty` and `attempt … failed` conditions report "can't be transpiled yet" until their features are built, and so do `for each` and `stop loop`. A condition with more than 21,845 comparisons has a message but no test.
+
 ## Questions settled while the specification was drafted
 
 Every question raised during drafting, by topic, with where its answer lives in specification.md.

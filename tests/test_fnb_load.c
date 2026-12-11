@@ -383,13 +383,211 @@ static void constants(void)
 /* No damage may crash the loader or make it read outside the file: every
  * byte is changed two ways, and the file is cut at every length. The
  * sanitizers do the checking. */
+#define GREATER_INTEGER OP_COMPARE_AS(FNB_GREATER_THAN, FNB_INTEGER)
+
+/* Two integer slots and a text slot, assigned. */
+static void three_slots(void)
+{
+    begin();
+    EMIT(OP_MEMORY_ASSIGN + FNB_INTEGER, 0, 1);
+    EMIT(OP_MEMORY_ASSIGN + FNB_INTEGER, 0, 2);
+    EMIT(OP_MEMORY_ASSIGN + FNB_TEXT, 0, 3);
+}
+
+static void none(unsigned opcode)
+{
+    emit(opcode, 0, 0, NULL);
+}
+
+static void blocks(void)
+{
+    three_slots();
+    EMIT(OP_IF, 0, GREATER_INTEGER, 1, 2, GREATER_INTEGER | FNB_RIGHT_CONSTANT, 2, 7);
+    EMIT(OP_PRINT_INTEGER, 0, 1);
+    none(OP_ELSE);
+    EMIT(OP_WHILE, 0, OP_COMPARE_AS(FNB_LESS_THAN, FNB_DECIMAL) | FNB_LEFT_WIDEN |
+                          FNB_RIGHT_CONSTANT,
+         1, bits(2.5));
+    EMIT(OP_ADD_INTEGER, FNB_VALUE_CONSTANT, 1, 1);
+    none(OP_END);
+    none(OP_END);
+    finish(3);
+    loads();
+
+    three_slots();
+    none(OP_ELSE);
+    finish(3);
+    rejected("app.fnb, instruction 3: ELSE has no IF to belong to.");
+
+    three_slots();
+    EMIT(OP_IF, 0, GREATER_INTEGER, 1, 2);
+    none(OP_ELSE);
+    none(OP_ELSE);
+    finish(3);
+    rejected("app.fnb, instruction 5: ELSE has no IF to belong to.");
+
+    three_slots();
+    EMIT(OP_WHILE, 0, GREATER_INTEGER, 1, 2);
+    none(OP_ELSE);
+    finish(3);
+    rejected("app.fnb, instruction 4: ELSE has no IF to belong to.");
+
+    three_slots();
+    none(OP_END);
+    finish(3);
+    rejected("app.fnb, instruction 3: END has nothing to close.");
+
+    three_slots();
+    EMIT(OP_IF, 0, GREATER_INTEGER, 1, 2);
+    finish(3);
+    rejected("app.fnb: a block is never closed.");
+
+    three_slots();
+    EMIT(OP_IF, 0, GREATER_INTEGER, 1);
+    finish(3);
+    rejected("app.fnb, instruction 3: IF has the wrong number of operands.");
+
+    three_slots();
+    EMIT(OP_END, 0, 1);
+    finish(3);
+    rejected("app.fnb, instruction 3: END has the wrong number of operands.");
+}
+
+static void damaged_condition(uint64_t comparison, uint64_t left, uint64_t right,
+                              const char *reason)
+{
+    char message[160];
+    three_slots();
+    EMIT(OP_IF, 0, comparison, left, right);
+    none(OP_END);
+    finish(3);
+    snprintf(message, sizeof message, "app.fnb, instruction 3: %s", reason);
+    rejected(message);
+}
+
+static void conditions(void)
+{
+    const char *damaged = "its condition is damaged.";
+    damaged_condition(OP_ADD_INTEGER, 1, 2, damaged);          /* no comparison opcode */
+    damaged_condition(OP_COMPARE_AS(0, FNB_INTEGER), 1, 2, damaged);
+    damaged_condition(OP_COMPARE_AS(7, FNB_INTEGER), 1, 2, damaged);
+    damaged_condition(OP_COMPARE_AS(FNB_EQUALS, 0), 1, 2, damaged);
+    damaged_condition(OP_COMPARE_AS(FNB_EQUALS, FNB_FILE), 1, 2, damaged);
+    damaged_condition(OP_COMPARE_AS(FNB_LESS_THAN, FNB_BOOLEAN), 1, 2, damaged);
+    damaged_condition(GREATER_INTEGER | (UINT64_C(1) << 20), 1, 2, damaged);
+    damaged_condition(GREATER_INTEGER | (UINT64_C(1) << 40), 1, 2, damaged);
+    damaged_condition(GREATER_INTEGER | FNB_LEFT_WIDEN, 1, 2, damaged); /* nothing to widen to */
+    damaged_condition(OP_COMPARE_AS(FNB_EQUALS, FNB_DECIMAL) | FNB_RIGHT_WIDEN |
+                          FNB_RIGHT_CONSTANT | FNB_LEFT_WIDEN,
+                      1, 2, damaged);
+    damaged_condition(GREATER_INTEGER, 1, 3,
+                      "memory 3 is text, but IF needs an integer.");
+    damaged_condition(GREATER_INTEGER, 1, 9, "memory 9 is no slot of this file.");
+    damaged_condition(OP_COMPARE_AS(FNB_EQUALS, FNB_DECIMAL) | FNB_LEFT_WIDEN, 3, 1,
+                      "memory 3 is text, but IF needs an integer.");
+    damaged_condition(OP_COMPARE_AS(FNB_EQUALS, FNB_TEXT) | FNB_RIGHT_CONSTANT, 3,
+                      (uint64_t)9999 << 32, "its text lies outside the file.");
+    damaged_condition(OP_COMPARE_AS(FNB_EQUALS, FNB_BOOLEAN) | FNB_LEFT_CONSTANT |
+                          FNB_RIGHT_CONSTANT,
+                      1, 2, "its constant is damaged.");
+    damaged_condition(OP_COMPARE_AS(FNB_EQUALS, FNB_DECIMAL) | FNB_LEFT_CONSTANT |
+                          FNB_RIGHT_CONSTANT,
+                      bits(1.0), bits(NAN), "its constant is damaged.");
+}
+
+static void states_across_blocks(void)
+{
+    /* Assigned in one branch only, then used. */
+    three_slots();
+    EMIT(OP_IF, 0, GREATER_INTEGER, 1, 2);
+    EMIT(OP_MEMORY_ASSIGN + FNB_TEXT, 0, 4);
+    none(OP_END);
+    EMIT(OP_PRINT_TEXT, 0, 4);
+    finish(4);
+    rejected("app.fnb, instruction 6: memory 4 might not be assigned here.");
+
+    three_slots();
+    EMIT(OP_IF, 0, GREATER_INTEGER, 1, 2);
+    EMIT(OP_MEMORY_ASSIGN + FNB_TEXT, 0, 4);
+    none(OP_END);
+    EMIT(OP_MEMORY_ASSIGN + FNB_TEXT, 0, 4);
+    finish(4);
+    rejected("app.fnb, instruction 6: memory 4 might already be assigned here.");
+
+    three_slots();
+    EMIT(OP_MEMORY_ASSIGN + FNB_TEXT, 0, 3);
+    finish(3);
+    rejected("app.fnb, instruction 3: memory 3 is already assigned.");
+
+    /* Assigned in both branches, with one type: fine. With two: not. */
+    three_slots();
+    EMIT(OP_IF, 0, GREATER_INTEGER, 1, 2);
+    EMIT(OP_MEMORY_ASSIGN + FNB_TEXT, 0, 4);
+    none(OP_ELSE);
+    EMIT(OP_MEMORY_ASSIGN + FNB_TEXT, 0, 4);
+    none(OP_END);
+    EMIT(OP_PRINT_TEXT, 0, 4);
+    finish(4);
+    loads();
+
+    three_slots();
+    EMIT(OP_IF, 0, GREATER_INTEGER, 1, 2);
+    EMIT(OP_MEMORY_ASSIGN + FNB_TEXT, 0, 4);
+    none(OP_ELSE);
+    EMIT(OP_MEMORY_ASSIGN + FNB_BOOLEAN, 0, 4);
+    none(OP_END);
+    finish(4);
+    rejected("app.fnb, instruction 7: memory 4 has a different state on each path.");
+
+    /* A loop body must leave each slot as it found it. */
+    three_slots();
+    EMIT(OP_WHILE, 0, GREATER_INTEGER, 1, 2);
+    EMIT(OP_MEMORY_ASSIGN + FNB_TEXT, 0, 4);
+    none(OP_END);
+    finish(4);
+    rejected("app.fnb, instruction 5: memory 4 has a different state on each path.");
+
+    three_slots();
+    EMIT(OP_WHILE, 0, GREATER_INTEGER, 1, 2);
+    EMIT(OP_MEMORY_FREE, 0, 3);
+    none(OP_END);
+    finish(3);
+    rejected("app.fnb, instruction 5: memory 3 has a different state on each path.");
+
+    three_slots();
+    EMIT(OP_WHILE, 0, GREATER_INTEGER, 1, 2);
+    EMIT(OP_MEMORY_ASSIGN + FNB_TEXT, 0, 4);
+    EMIT(OP_MEMORY_FREE, 0, 4);
+    none(OP_END);
+    finish(4);
+    loads();
+
+    /* Deep nesting costs memory in proportion, and nothing more. */
+    three_slots();
+    for (int i = 0; i < 5000; i++) {
+        EMIT(OP_IF, 0, GREATER_INTEGER, 1, 2);
+    }
+    EMIT(OP_MEMORY_FREE, 0, 3);
+    for (int i = 0; i < 5000; i++) {
+        none(OP_END);
+    }
+    finish(3);
+    loads();
+}
+
 static void damage_everywhere(void)
 {
     const char *festl = "assign memory 1 as an integer\nassign memory 2 as text\n"
                         "set memory 1 to 32\nset memory 2 to block quote\n"
                         "n = {get memory 1 as an integer}\nend quote\n"
                         "add get memory 1 as an integer to memory 1\n"
-                        "print get memory 2 as text\nfree memory 2\n";
+                        "print get memory 2 as text\n"
+                        "if get memory 1 as an integer greater than 3 and get memory 2 as text "
+                        "equals 'n = 32' then start\n"
+                        "while get memory 1 as an integer less than 99.5 do add 7 to memory 1\n"
+                        "end\n"
+                        "else print no\n"
+                        "free memory 2\n";
     uint8_t *good = NULL;
     size_t good_length = 0;
     diagnostics_free(&diagnostics);
@@ -435,6 +633,9 @@ void test_fnb_load(void)
     instructions();
     slots();
     constants();
+    blocks();
+    conditions();
+    states_across_blocks();
     damage_everywhere();
     fnb_writer_free(&writer);
     diagnostics_free(&diagnostics);

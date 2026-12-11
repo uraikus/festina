@@ -43,6 +43,11 @@ void festrt_append_boolean(FestText *text, bool value);
 
 /* ---- Printing: each ends with a line break (specification.md 3.7). ---- */
 
+/* Compares two texts byte by byte, which is Unicode order for UTF-8
+ * (specification.md 3.10): negative, zero or positive as the first comes
+ * before, equals or comes after the second. */
+int32_t festrt_text_compare(const char *a, uint64_t a_length, const char *b, uint64_t b_length);
+
 void festrt_print_text(const char *data, uint64_t length);
 void festrt_print_integer(int64_t value);
 void festrt_print_decimal(double value);
