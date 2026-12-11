@@ -13,6 +13,7 @@ void fnb_writer_free(FnbWriter *writer)
     free(writer->instructions);
     free(writer->operands);
     free(writer->constants);
+    free(writer->lines);
     fnb_writer_init(writer);
 }
 
@@ -82,6 +83,17 @@ void fnb_emit(FnbWriter *writer, uint16_t opcode, uint16_t flags, const uint64_t
                  count * FNB_OPERAND_SIZE)) {
         return;
     }
+    if (writer->line_count == writer->line_capacity) {
+        size_t capacity = writer->line_capacity ? writer->line_capacity * 2 : 64;
+        size_t *lines = realloc(writer->lines, capacity * sizeof *lines);
+        if (lines == NULL) {
+            writer->out_of_memory = true;
+            return;
+        }
+        writer->lines = lines;
+        writer->line_capacity = capacity;
+    }
+    writer->lines[writer->line_count++] = writer->current_line;
     uint8_t *at = writer->instructions + writer->instruction_bytes;
     store(at, opcode, 2);
     store(at + 2, flags, 2);

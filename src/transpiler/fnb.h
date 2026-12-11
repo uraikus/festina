@@ -71,6 +71,10 @@ typedef struct {
     uint8_t *constants;
     size_t constant_bytes, constant_capacity;
     uint32_t highest_id;
+    /* The source line of each instruction, for run-time failure messages. */
+    size_t current_line;
+    size_t *lines;
+    size_t line_count, line_capacity;
     bool out_of_memory;
     bool too_large; /* past what the format's 32-bit fields hold */
 } FnbWriter;

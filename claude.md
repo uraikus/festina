@@ -158,9 +158,11 @@ the section that answers it.
 | `todo.md` | The build order and open work |
 | `CHANGELOG.md` | Changes by version |
 | `src/transpiler/` | The transpiler in C11: `lexer.c` (tokens, 3.4 and 3.5), `registry.c` (the keyword trie and categories, 4), `first_word.c` (the first-word and quote rules, 4), `variables.c` (names to memory IDs, 3.1 and 5.2), `types.c` (`assign` and type inference, 3.2 to 3.5), `values.c` (reading slots and values, 3.4 and 3.7), `phase1.c` (.fest to .festl, 5.1), `phase2.c` (.festl to FNB, 5.1), `fnb.c` (opcode numbers and the file writer, 5.3 and 5.6), `fnb_load.c` (the loader and verifier, 5.5), `lines.c` (the line reader and block quote rules the passes share), `diag.c` (error collection, 5.7) |
+| `src/runtime/` | libfestrt in C11: `festrt.c` (text slots, printing, conversions, input and run-time failures, 3.5, 3.7 and 5.7) |
+| `src/compiler/` | The backend on LLVM's C API: `codegen.c` (the opcode-indexed handler table and LLVM IR, 6.1 to 6.4), `run.c` (ORC LLJIT, O2, and the checks of `festina doctor`, 6.5 and 7) |
 | `src/main.c` | The `festina` command (7) |
-| `tests/` | The test suite: `check.h` (the harness), `test_lexer.c`, `test_registry.c`, `test_first_word.c`, `test_variables.c`, `test_types.c`, `test_phase1.c`, `test_phase2.c`, `test_fnb_load.c`; `cases/` holds end-to-end programs, each `name.fest` with the `name.festl` (and, as `name.fnbhex`, the .fnb bytes) or the `name.errors` it must give |
-| `scripts/test.sh` | Builds `build/festina` and the tests, and runs the unit tests and the cases |
+| `tests/` | The test suite: `check.h` (the harness), `test_lexer.c`, `test_registry.c`, `test_first_word.c`, `test_variables.c`, `test_types.c`, `test_phase1.c`, `test_phase2.c`, `test_fnb_load.c`, `test_runtime.c`; `cases/` holds end-to-end programs, each `name.fest` with the `name.festl` (and, as `name.fnbhex`, the .fnb bytes) or the `name.errors` it must give; `cases/run/` holds programs that are run, each `name.fest` with the `name.out` it must print, its input in `name.in`, and the failure it must end with in `name.err` (`name.fnberr` when run from .fnb) |
+| `scripts/test.sh` | Finds LLVM, builds `build/festina` and the tests, and runs the unit tests, `festina doctor` and the cases |
 | `.github/workflows/ci.yml` | Runs the tests with gcc and sanitizers, and with clang |
 | `docs/` | The documentation site's domain setting (festina.archtelos.com) |
 

@@ -46,9 +46,18 @@ All notable changes to Festina are tracked here. Dates are in
   before use, byte by byte, and a damaged file is rejected with the
   instruction and the reason.
 - **A test suite and CI.** `scripts/test.sh` builds `festina`, runs the unit
-  tests and the end-to-end cases in `tests/cases` with any C11 compiler, with AddressSanitizer and
+  tests and the end-to-end cases in `tests/cases` with any C11 compiler and LLVM 18 or newer, with AddressSanitizer and
   UndefinedBehaviorSanitizer on by default; CI runs it with gcc and
   clang.
+- **Programs run** (decisions.md #409). `festina program.fest` checks,
+  compiles through LLVM at O2 and runs a program in memory; .festl and
+  .fnb files run the same way, and `--save-fnb` keeps the .fnb file as
+  well. Run-time failures such as `can't divide by zero.` name the
+  source line, stop the program and exit with 1.
+- **`festina doctor`** (decisions.md #409) checks that this machine can
+  run Festina programs (the LLVM version, native code generation, a
+  test program through the JIT, and a linker) and says how to fix
+  whatever fails.
 
 ### Removed
 

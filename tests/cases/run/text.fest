@@ -1,0 +1,30 @@
+assign $name as text
+set $name to Ann
+assign $count as a number
+set $count to 3
+assign $note
+set $note to block quote
+    Dear $name,
+      you have $count {new} items for $$5.
+    end quote
+print $note
+print block quote
+$name has $count
+end quote
+assign $copy as text
+set $copy to $note
+set $note to 'It''s   fine'
+print $note
+print $copy
+set $copy to $name
+print $copy
+set $name to block quote
+$name and $name
+end quote
+print $name
+clear $name
+free $copy
+assign $copy as a boolean
+set $copy to true
+print $copy
+print done

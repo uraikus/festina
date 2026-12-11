@@ -1,0 +1,4 @@
+assign $n as an integer
+set $n to 9223372036854775807
+add 1 to $n
+print $n

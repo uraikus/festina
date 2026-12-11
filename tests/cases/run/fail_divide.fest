@@ -1,0 +1,5 @@
+assign $d as a decimal
+set $d to 1
+assign $z as a number
+divide $d by $z
+print $d

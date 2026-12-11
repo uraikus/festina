@@ -58,18 +58,20 @@ them, and compiles any of them into a native executable.
 
 ## Status
 
-The transpiler works for `assign`, `set`, `print`, arithmetic, `free`
-and `clear`, on text, numbers and booleans: it checks a program, works
-out every type, and writes the literal .festl form and the compiled
-.fnb file, which the loader verifies byte by byte. Nothing runs yet;
-the LLVM backend comes next. The language is defined in
+Programs run. `festina` checks a program, works out every type,
+compiles it through LLVM and runs it, for `assign`, `set`, `print`,
+arithmetic, input, `free` and `clear`, on text, numbers and booleans.
+Conditions, loops, files, servers and databases are not built yet. The language is defined in
 [specification.md](specification.md), and the build order is in
 [todo.md](todo.md).
 
-Building needs only a C11 compiler:
+Building needs a C11 compiler and LLVM 18 or newer (on Debian or
+Ubuntu: `apt install llvm-18-dev`):
 
 ```bash
 scripts/test.sh                        # builds, then runs every test
+build/festina doctor                   # checks this machine can run programs
+build/festina hello.fest               # runs hello.fest
 build/festina hello.fest --to-festl    # writes hello.festl
 build/festina hello.fest --save-fnb --no-run    # writes hello.fnb
 ```

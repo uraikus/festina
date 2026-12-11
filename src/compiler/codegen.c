@@ -1,0 +1,570 @@
+#include "codegen.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+/* One assigned slot: where it lives and what it holds. */
+typedef struct {
+    uint32_t id; /* 0 marks an empty entry */
+    uint8_t type; /* an FnbType; 0 while not assigned */
+    LLVMValueRef storage;
+} Slot;
+
+typedef struct {
+    LLVMContextRef context;
+    LLVMModuleRef module;
+    LLVMBuilderRef builder;  /* where instructions go */
+    LLVMBuilderRef allocas;  /* the entry block, which holds every slot */
+    LLVMValueRef function;
+    const FnbProgram *program;
+    const size_t *lines;
+    size_t index; /* the instruction being compiled */
+
+    LLVMTypeRef i1, i8, i32, i64, f64, ptr, text;
+
+    Slot *slots;
+    size_t slot_capacity; /* a power of two */
+    uint32_t *cleared;    /* slots some instruction clears (6.4) */
+    size_t cleared_count;
+} CompilerContext;
+
+typedef void (*InstructionHandler)(CompilerContext *ctx, const FnbInstruction *instruction);
+
+/* ---- Slots ---- */
+
+static Slot *slot_of(CompilerContext *ctx, uint64_t id)
+{
+    size_t at = ((size_t)id * 2654435761u) & (ctx->slot_capacity - 1);
+    while (ctx->slots[at].id != 0 && ctx->slots[at].id != id) {
+        at = (at + 1) & (ctx->slot_capacity - 1);
+    }
+    ctx->slots[at].id = (uint32_t)id;
+    return &ctx->slots[at];
+}
+
+/* A slot that is ever cleared stays in memory: its loads and stores are
+ * volatile, so the optimizer can't keep copies in registers. */
+static bool is_cleared(const CompilerContext *ctx, uint64_t id)
+{
+    for (size_t i = 0; i < ctx->cleared_count; i++) {
+        if (ctx->cleared[i] == id) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static LLVMTypeRef type_of(const CompilerContext *ctx, unsigned type)
+{
+    switch (type) {
+    case FNB_INTEGER:
+        return ctx->i64;
+    case FNB_DECIMAL:
+        return ctx->f64;
+    case FNB_BOOLEAN:
+        return ctx->i1;
+    default:
+        return ctx->text;
+    }
+}
+
+static LLVMValueRef load(CompilerContext *ctx, const Slot *slot)
+{
+    LLVMValueRef value = LLVMBuildLoad2(ctx->builder, type_of(ctx, slot->type), slot->storage, "");
+    LLVMSetVolatile(value, is_cleared(ctx, slot->id));
+    return value;
+}
+
+static void store(CompilerContext *ctx, const Slot *slot, LLVMValueRef value)
+{
+    LLVMValueRef instruction = LLVMBuildStore(ctx->builder, value, slot->storage);
+    LLVMSetVolatile(instruction, is_cleared(ctx, slot->id));
+}
+
+/* ---- Small builders ---- */
+
+static LLVMValueRef integer(const CompilerContext *ctx, uint64_t value)
+{
+    return LLVMConstInt(ctx->i64, value, 0);
+}
+
+/* Where the instruction came from, for failure messages. */
+static LLVMValueRef location(const CompilerContext *ctx)
+{
+    size_t where = ctx->lines != NULL ? ctx->lines[ctx->index] : ctx->index;
+    return LLVMConstInt(ctx->i32, where, 0);
+}
+
+/* Calls a libfestrt function, declaring it on first use. */
+static LLVMValueRef call(CompilerContext *ctx, const char *name, LLVMTypeRef result,
+                         LLVMValueRef *arguments, unsigned count)
+{
+    LLVMTypeRef parameters[4];
+    for (unsigned i = 0; i < count; i++) {
+        parameters[i] = LLVMTypeOf(arguments[i]);
+    }
+    LLVMTypeRef type = LLVMFunctionType(result, parameters, count, 0);
+    LLVMValueRef function = LLVMGetNamedFunction(ctx->module, name);
+    if (function == NULL) {
+        function = LLVMAddFunction(ctx->module, name, type);
+    }
+    return LLVMBuildCall2(ctx->builder, type, function, arguments, count, "");
+}
+
+#define CALL(ctx, name, result, ...)                                                     \
+    call(ctx, name, result, (LLVMValueRef[]){__VA_ARGS__},                               \
+         sizeof((LLVMValueRef[]){__VA_ARGS__}) / sizeof(LLVMValueRef))
+
+static LLVMTypeRef nothing(const CompilerContext *ctx)
+{
+    return LLVMVoidTypeInContext(ctx->context);
+}
+
+/* A text constant as a private global, and its length. */
+static LLVMValueRef constant_text(CompilerContext *ctx, uint64_t packed, LLVMValueRef *length)
+{
+    size_t bytes;
+    const char *text = fnb_constant_text(ctx->program, packed, &bytes);
+    *length = integer(ctx, bytes);
+    LLVMValueRef value = LLVMConstStringInContext(ctx->context, text, (unsigned)bytes, 1);
+    LLVMValueRef global = LLVMAddGlobal(ctx->module, LLVMTypeOf(value), "text");
+    LLVMSetInitializer(global, value);
+    LLVMSetGlobalConstant(global, 1);
+    LLVMSetLinkage(global, LLVMPrivateLinkage);
+    LLVMSetUnnamedAddress(global, LLVMGlobalUnnamedAddr);
+    return global;
+}
+
+/* The buffer and length of a text slot. */
+static LLVMValueRef text_data(CompilerContext *ctx, const Slot *slot, LLVMValueRef *length)
+{
+    bool is_volatile = is_cleared(ctx, slot->id);
+    LLVMValueRef data_at = LLVMBuildStructGEP2(ctx->builder, ctx->text, slot->storage, 0, "");
+    LLVMValueRef length_at = LLVMBuildStructGEP2(ctx->builder, ctx->text, slot->storage, 1, "");
+    LLVMValueRef data = LLVMBuildLoad2(ctx->builder, ctx->ptr, data_at, "");
+    *length = LLVMBuildLoad2(ctx->builder, ctx->i64, length_at, "");
+    LLVMSetVolatile(data, is_volatile);
+    LLVMSetVolatile(*length, is_volatile);
+    return data;
+}
+
+/* An empty text record on the stack, for building text before it is used. */
+static LLVMValueRef temporary_text(CompilerContext *ctx)
+{
+    LLVMValueRef storage = LLVMBuildAlloca(ctx->allocas, ctx->text, "parts");
+    LLVMBuildStore(ctx->builder, LLVMConstNull(ctx->text), storage);
+    return storage;
+}
+
+/* Appends a value to text, as `print` would show it. */
+static void append(CompilerContext *ctx, LLVMValueRef text, unsigned type, LLVMValueRef value,
+                   LLVMValueRef length)
+{
+    switch (type) {
+    case FNB_INTEGER:
+        CALL(ctx, "festrt_append_integer", nothing(ctx), text, value);
+        break;
+    case FNB_DECIMAL:
+        CALL(ctx, "festrt_append_decimal", nothing(ctx), text, value);
+        break;
+    case FNB_BOOLEAN:
+        CALL(ctx, "festrt_append_boolean", nothing(ctx), text, value);
+        break;
+    default:
+        CALL(ctx, "festrt_append_text", nothing(ctx), text, value, length);
+        break;
+    }
+}
+
+/* Builds the text of the parts in operands[first..] into a temporary. */
+static LLVMValueRef build_parts(CompilerContext *ctx, const FnbInstruction *instruction,
+                                size_t first)
+{
+    LLVMValueRef text = temporary_text(ctx);
+    for (size_t i = first; i + 1 < instruction->operand_count; i += 2) {
+        uint64_t kind = fnb_operand(instruction, i);
+        uint64_t value = fnb_operand(instruction, i + 1);
+        LLVMValueRef length = NULL;
+        if (kind == FNB_PART_CONSTANT) {
+            LLVMValueRef data = constant_text(ctx, value, &length);
+            append(ctx, text, FNB_TEXT, data, length);
+        } else if (kind == FNB_TEXT) {
+            LLVMValueRef data = text_data(ctx, slot_of(ctx, value), &length);
+            append(ctx, text, FNB_TEXT, data, length);
+        } else {
+            append(ctx, text, (unsigned)kind, load(ctx, slot_of(ctx, value)), NULL);
+        }
+    }
+    return text;
+}
+
+/* The instruction's value operand: a constant of `type`, or a slot's value.
+ * Text comes back as its buffer, with its length in `*length`. */
+static LLVMValueRef value_operand(CompilerContext *ctx, const FnbInstruction *instruction,
+                                  unsigned type, LLVMValueRef *length)
+{
+    uint64_t operand = fnb_operand(instruction, 1);
+    if (!(instruction->flags & FNB_VALUE_CONSTANT)) {
+        const Slot *slot = slot_of(ctx, operand);
+        return type == FNB_TEXT ? text_data(ctx, slot, length) : load(ctx, slot);
+    }
+    double decimal;
+    switch (type) {
+    case FNB_TEXT:
+        return constant_text(ctx, operand, length);
+    case FNB_DECIMAL:
+        memcpy(&decimal, &operand, sizeof decimal);
+        return LLVMConstReal(ctx->f64, decimal);
+    case FNB_BOOLEAN:
+        return LLVMConstInt(ctx->i1, operand, 0);
+    default:
+        return integer(ctx, operand);
+    }
+}
+
+/* Branches to a call of `fail_function`, which never returns, when
+ * `failed` is true, and carries on otherwise. */
+static void fail_if(CompilerContext *ctx, LLVMValueRef failed, const char *fail_function)
+{
+    LLVMBasicBlockRef fail = LLVMAppendBasicBlockInContext(ctx->context, ctx->function, "fail");
+    LLVMBasicBlockRef next = LLVMAppendBasicBlockInContext(ctx->context, ctx->function, "next");
+    LLVMBuildCondBr(ctx->builder, failed, fail, next);
+    LLVMPositionBuilderAtEnd(ctx->builder, fail);
+    CALL(ctx, fail_function, nothing(ctx), location(ctx));
+    LLVMBuildUnreachable(ctx->builder);
+    LLVMPositionBuilderAtEnd(ctx->builder, next);
+}
+
+/* ---- Handlers, one per opcode (specification.md 5.6) ---- */
+
+static void compile_assign(CompilerContext *ctx, const FnbInstruction *instruction)
+{
+    Slot *slot = slot_of(ctx, fnb_operand(instruction, 0));
+    slot->type = (uint8_t)(instruction->opcode - OP_MEMORY_ASSIGN);
+    LLVMTypeRef type = type_of(ctx, slot->type);
+    slot->storage = LLVMBuildAlloca(ctx->allocas, type, "slot");
+    store(ctx, slot, LLVMConstNull(type)); /* the default value (3.3) */
+}
+
+static void compile_set(CompilerContext *ctx, const FnbInstruction *instruction)
+{
+    Slot *slot = slot_of(ctx, fnb_operand(instruction, 0));
+    LLVMValueRef length = NULL;
+    LLVMValueRef value = value_operand(ctx, instruction, slot->type, &length);
+    if (slot->type == FNB_TEXT) {
+        CALL(ctx, "festrt_text_set", nothing(ctx), slot->storage, value, length);
+    } else {
+        store(ctx, slot, value);
+    }
+}
+
+static void compile_set_text_parts(CompilerContext *ctx, const FnbInstruction *instruction)
+{
+    /* The text is built apart from the slot, which may be one of its parts. */
+    Slot *slot = slot_of(ctx, fnb_operand(instruction, 0));
+    LLVMValueRef text = build_parts(ctx, instruction, 1);
+    CALL(ctx, "festrt_text_move", nothing(ctx), slot->storage, text);
+}
+
+static void compile_convert(CompilerContext *ctx, const FnbInstruction *instruction)
+{
+    unsigned source = (instruction->opcode >> 4) & 0xF;
+    unsigned target = instruction->opcode & 0xF;
+    Slot *slot = slot_of(ctx, fnb_operand(instruction, 0));
+    LLVMValueRef length = NULL;
+    LLVMValueRef value = value_operand(ctx, instruction, source, &length);
+
+    if (target == FNB_TEXT) {
+        LLVMValueRef text = temporary_text(ctx);
+        append(ctx, text, source, value, NULL);
+        CALL(ctx, "festrt_text_move", nothing(ctx), slot->storage, text);
+    } else if (source == FNB_TEXT) {
+        const char *function = target == FNB_INTEGER   ? "festrt_text_to_integer"
+                               : target == FNB_DECIMAL ? "festrt_text_to_decimal"
+                                                       : "festrt_text_to_boolean";
+        store(ctx, slot, CALL(ctx, function, type_of(ctx, target), value, length, location(ctx)));
+    } else if (target == FNB_DECIMAL) {
+        store(ctx, slot, LLVMBuildSIToFP(ctx->builder, value, ctx->f64, ""));
+    } else {
+        store(ctx, slot,
+              CALL(ctx, "festrt_decimal_to_integer", ctx->i64, value, location(ctx)));
+    }
+}
+
+static void compile_print(CompilerContext *ctx, const FnbInstruction *instruction)
+{
+    Slot *slot = slot_of(ctx, fnb_operand(instruction, 0));
+    LLVMValueRef length = NULL;
+    switch (slot->type) {
+    case FNB_INTEGER:
+        CALL(ctx, "festrt_print_integer", nothing(ctx), load(ctx, slot));
+        break;
+    case FNB_DECIMAL:
+        CALL(ctx, "festrt_print_decimal", nothing(ctx), load(ctx, slot));
+        break;
+    case FNB_BOOLEAN:
+        CALL(ctx, "festrt_print_boolean", nothing(ctx), load(ctx, slot));
+        break;
+    default: {
+        LLVMValueRef data = text_data(ctx, slot, &length);
+        CALL(ctx, "festrt_print_text", nothing(ctx), data, length);
+        break;
+    }
+    }
+}
+
+static void compile_print_text_constant(CompilerContext *ctx, const FnbInstruction *instruction)
+{
+    LLVMValueRef length = NULL;
+    LLVMValueRef data = constant_text(ctx, fnb_operand(instruction, 0), &length);
+    CALL(ctx, "festrt_print_text", nothing(ctx), data, length);
+}
+
+static void compile_print_text_parts(CompilerContext *ctx, const FnbInstruction *instruction)
+{
+    LLVMValueRef text = build_parts(ctx, instruction, 0);
+    LLVMValueRef data_at = LLVMBuildStructGEP2(ctx->builder, ctx->text, text, 0, "");
+    LLVMValueRef length_at = LLVMBuildStructGEP2(ctx->builder, ctx->text, text, 1, "");
+    CALL(ctx, "festrt_print_text", nothing(ctx),
+         LLVMBuildLoad2(ctx->builder, ctx->ptr, data_at, ""),
+         LLVMBuildLoad2(ctx->builder, ctx->i64, length_at, ""));
+    CALL(ctx, "festrt_text_free", nothing(ctx), text);
+}
+
+static void compile_free(CompilerContext *ctx, const FnbInstruction *instruction)
+{
+    Slot *slot = slot_of(ctx, fnb_operand(instruction, 0));
+    if (slot->type == FNB_TEXT) {
+        CALL(ctx, "festrt_text_free", nothing(ctx), slot->storage);
+    }
+    slot->type = 0;
+}
+
+static void compile_clear(CompilerContext *ctx, const FnbInstruction *instruction)
+{
+    Slot *slot = slot_of(ctx, fnb_operand(instruction, 0));
+    LLVMTypeRef type = type_of(ctx, slot->type);
+    if (slot->type == FNB_TEXT) {
+        CALL(ctx, "festrt_text_clear", nothing(ctx), slot->storage);
+    }
+    /* A volatile memset, which optimization can never remove (6.4). */
+    LLVMTypeRef overloads[2] = {ctx->ptr, ctx->i64};
+    unsigned id = LLVMLookupIntrinsicID("llvm.memset", 11);
+    LLVMValueRef memset_function = LLVMGetIntrinsicDeclaration(ctx->module, id, overloads, 2);
+    LLVMValueRef arguments[4] = {slot->storage, LLVMConstInt(ctx->i8, 0, 0), LLVMSizeOf(type),
+                                 LLVMConstInt(ctx->i1, 1, 0)};
+    LLVMBuildCall2(ctx->builder, LLVMIntrinsicGetType(ctx->context, id, overloads, 2),
+                   memset_function, arguments, 4, "");
+    slot->type = 0;
+}
+
+static void compile_arithmetic(CompilerContext *ctx, const FnbInstruction *instruction)
+{
+    /* Odd opcodes are the integer forms: ADD, SUBTRACT, MULTIPLY, DIVIDE. */
+    unsigned operation = (unsigned)(instruction->opcode - OP_ADD_INTEGER) / 2;
+    Slot *slot = slot_of(ctx, fnb_operand(instruction, 0));
+    LLVMValueRef length = NULL;
+    LLVMValueRef left = load(ctx, slot);
+    LLVMValueRef right = value_operand(
+        ctx, instruction, (instruction->flags & FNB_VALUE_WIDEN) ? FNB_INTEGER : slot->type,
+        &length);
+
+    if (slot->type == FNB_DECIMAL) {
+        if (instruction->flags & FNB_VALUE_WIDEN) {
+            right = LLVMBuildSIToFP(ctx->builder, right, ctx->f64, "");
+        }
+        LLVMValueRef result;
+        switch (operation) {
+        case 0:
+            result = LLVMBuildFAdd(ctx->builder, left, right, "");
+            break;
+        case 1:
+            result = LLVMBuildFSub(ctx->builder, left, right, "");
+            break;
+        case 2:
+            result = LLVMBuildFMul(ctx->builder, left, right, "");
+            break;
+        default:
+            fail_if(ctx,
+                    LLVMBuildFCmp(ctx->builder, LLVMRealOEQ, right, LLVMConstReal(ctx->f64, 0), ""),
+                    "festrt_fail_divide");
+            result = LLVMBuildFDiv(ctx->builder, left, right, "");
+            break;
+        }
+        store(ctx, slot, result);
+        return;
+    }
+
+    if (operation == 3) {
+        fail_if(ctx, LLVMBuildICmp(ctx->builder, LLVMIntEQ, right, integer(ctx, 0), ""),
+                "festrt_fail_divide");
+        /* The one quotient that doesn't fit: the lowest integer over -1. */
+        LLVMValueRef lowest =
+            LLVMBuildICmp(ctx->builder, LLVMIntEQ, left, integer(ctx, UINT64_C(1) << 63), "");
+        LLVMValueRef minus_one =
+            LLVMBuildICmp(ctx->builder, LLVMIntEQ, right, integer(ctx, UINT64_MAX), "");
+        fail_if(ctx, LLVMBuildAnd(ctx->builder, lowest, minus_one, ""), "festrt_fail_overflow");
+        store(ctx, slot, LLVMBuildSDiv(ctx->builder, left, right, ""));
+        return;
+    }
+
+    /* The overflow-checking intrinsics give the result and a flag. */
+    static const char *const names[] = {"llvm.sadd.with.overflow", "llvm.ssub.with.overflow",
+                                        "llvm.smul.with.overflow"};
+    unsigned id = LLVMLookupIntrinsicID(names[operation], strlen(names[operation]));
+    LLVMValueRef function = LLVMGetIntrinsicDeclaration(ctx->module, id, &ctx->i64, 1);
+    LLVMValueRef arguments[2] = {left, right};
+    LLVMValueRef pair =
+        LLVMBuildCall2(ctx->builder, LLVMIntrinsicGetType(ctx->context, id, &ctx->i64, 1),
+                       function, arguments, 2, "");
+    LLVMValueRef result = LLVMBuildExtractValue(ctx->builder, pair, 0, "");
+    fail_if(ctx, LLVMBuildExtractValue(ctx->builder, pair, 1, ""), "festrt_fail_overflow");
+    store(ctx, slot, result);
+}
+
+static void compile_read_input(CompilerContext *ctx, const FnbInstruction *instruction)
+{
+    Slot *slot = slot_of(ctx, fnb_operand(instruction, 0));
+    switch (slot->type) {
+    case FNB_INTEGER:
+        store(ctx, slot, CALL(ctx, "festrt_read_input_integer", ctx->i64, location(ctx)));
+        break;
+    case FNB_DECIMAL:
+        store(ctx, slot, CALL(ctx, "festrt_read_input_decimal", ctx->f64, location(ctx)));
+        break;
+    case FNB_BOOLEAN:
+        store(ctx, slot, CALL(ctx, "festrt_read_input_boolean", ctx->i1, location(ctx)));
+        break;
+    default:
+        CALL(ctx, "festrt_read_input_text", nothing(ctx), slot->storage, location(ctx));
+        break;
+    }
+}
+
+/* The dispatch table: indexed by opcode, as specification.md 6.1 asks. */
+#define TABLE_SIZE 0x0A06
+
+static const InstructionHandler instruction_table[TABLE_SIZE] = {
+    [OP_MEMORY_ASSIGN + FNB_TEXT] = compile_assign,
+    [OP_MEMORY_ASSIGN + FNB_INTEGER] = compile_assign,
+    [OP_MEMORY_ASSIGN + FNB_DECIMAL] = compile_assign,
+    [OP_MEMORY_ASSIGN + FNB_BOOLEAN] = compile_assign,
+    [OP_MEMORY_SET_TEXT] = compile_set,
+    [OP_MEMORY_SET_TEXT_PARTS] = compile_set_text_parts,
+    [OP_MEMORY_SET_INTEGER] = compile_set,
+    [OP_MEMORY_SET_DECIMAL] = compile_set,
+    [OP_MEMORY_SET_BOOLEAN] = compile_set,
+    [OP_CONVERT_PAIR(FNB_TEXT, FNB_INTEGER)] = compile_convert,
+    [OP_CONVERT_PAIR(FNB_TEXT, FNB_DECIMAL)] = compile_convert,
+    [OP_CONVERT_PAIR(FNB_TEXT, FNB_BOOLEAN)] = compile_convert,
+    [OP_CONVERT_PAIR(FNB_INTEGER, FNB_TEXT)] = compile_convert,
+    [OP_CONVERT_PAIR(FNB_INTEGER, FNB_DECIMAL)] = compile_convert,
+    [OP_CONVERT_PAIR(FNB_DECIMAL, FNB_TEXT)] = compile_convert,
+    [OP_CONVERT_PAIR(FNB_DECIMAL, FNB_INTEGER)] = compile_convert,
+    [OP_CONVERT_PAIR(FNB_BOOLEAN, FNB_TEXT)] = compile_convert,
+    [OP_PRINT_TEXT] = compile_print,
+    [OP_PRINT_TEXT_CONSTANT] = compile_print_text_constant,
+    [OP_PRINT_TEXT_PARTS] = compile_print_text_parts,
+    [OP_PRINT_INTEGER] = compile_print,
+    [OP_PRINT_DECIMAL] = compile_print,
+    [OP_PRINT_BOOLEAN] = compile_print,
+    [OP_MEMORY_FREE] = compile_free,
+    [OP_MEMORY_CLEAR] = compile_clear,
+    [OP_ADD_INTEGER] = compile_arithmetic,
+    [OP_ADD_DECIMAL] = compile_arithmetic,
+    [OP_SUBTRACT_INTEGER] = compile_arithmetic,
+    [OP_SUBTRACT_DECIMAL] = compile_arithmetic,
+    [OP_MULTIPLY_INTEGER] = compile_arithmetic,
+    [OP_MULTIPLY_DECIMAL] = compile_arithmetic,
+    [OP_DIVIDE_INTEGER] = compile_arithmetic,
+    [OP_DIVIDE_DECIMAL] = compile_arithmetic,
+    [OP_READ_INPUT + FNB_TEXT] = compile_read_input,
+    [OP_READ_INPUT + FNB_INTEGER] = compile_read_input,
+    [OP_READ_INPUT + FNB_DECIMAL] = compile_read_input,
+    [OP_READ_INPUT + FNB_BOOLEAN] = compile_read_input,
+};
+
+/* Marks the failure functions as never returning, once they are declared. */
+static void mark_noreturn(CompilerContext *ctx, const char *name)
+{
+    LLVMValueRef function = LLVMGetNamedFunction(ctx->module, name);
+    if (function != NULL) {
+        unsigned kind = LLVMGetEnumAttributeKindForName("noreturn", 8);
+        LLVMAddAttributeAtIndex(function, (LLVMAttributeIndex)LLVMAttributeFunctionIndex,
+                                LLVMCreateEnumAttribute(ctx->context, kind, 0));
+    }
+}
+
+LLVMModuleRef compile_program(LLVMContextRef context, const FnbProgram *program,
+                              const size_t *lines)
+{
+    CompilerContext ctx;
+    memset(&ctx, 0, sizeof ctx);
+    ctx.context = context;
+    ctx.program = program;
+    ctx.lines = lines;
+    ctx.i1 = LLVMInt1TypeInContext(context);
+    ctx.i8 = LLVMInt8TypeInContext(context);
+    ctx.i32 = LLVMInt32TypeInContext(context);
+    ctx.i64 = LLVMInt64TypeInContext(context);
+    ctx.f64 = LLVMDoubleTypeInContext(context);
+    ctx.ptr = LLVMPointerTypeInContext(context, 0);
+    LLVMTypeRef fields[3] = {ctx.ptr, ctx.i64, ctx.i64};
+    ctx.text = LLVMStructTypeInContext(context, fields, 3, 0);
+
+    /* The loader has checked every slot, so the table only needs room for
+     * as many slots as there are operands. */
+    ctx.slot_capacity = 16;
+    while (ctx.slot_capacity < 2 * (program->operand_count + 1)) {
+        ctx.slot_capacity *= 2;
+    }
+    ctx.slots = calloc(ctx.slot_capacity, sizeof *ctx.slots);
+    ctx.cleared = calloc(program->instruction_count + 1, sizeof *ctx.cleared);
+    if (ctx.slots == NULL || ctx.cleared == NULL) {
+        free(ctx.slots);
+        free(ctx.cleared);
+        return NULL;
+    }
+    for (size_t i = 0; i < program->instruction_count; i++) {
+        FnbInstruction instruction = fnb_instruction(program, i);
+        if (instruction.opcode == OP_MEMORY_CLEAR) {
+            ctx.cleared[ctx.cleared_count++] = (uint32_t)fnb_operand(&instruction, 0);
+        }
+    }
+
+    ctx.module = LLVMModuleCreateWithNameInContext("festina", context);
+    ctx.function = LLVMAddFunction(ctx.module, FESTINA_MAIN,
+                                   LLVMFunctionType(LLVMVoidTypeInContext(context), NULL, 0, 0));
+    LLVMBasicBlockRef entry = LLVMAppendBasicBlockInContext(context, ctx.function, "entry");
+    LLVMBasicBlockRef body = LLVMAppendBasicBlockInContext(context, ctx.function, "body");
+    ctx.allocas = LLVMCreateBuilderInContext(context);
+    ctx.builder = LLVMCreateBuilderInContext(context);
+    LLVMPositionBuilderAtEnd(ctx.allocas, entry);
+    LLVMPositionBuilderAtEnd(ctx.builder, body);
+
+    for (ctx.index = 0; ctx.index < program->instruction_count; ctx.index++) {
+        FnbInstruction instruction = fnb_instruction(program, ctx.index);
+        /* The loader accepts only opcodes it knows; a missing handler here
+         * would be a fault in this table, and the instruction is skipped. */
+        if (instruction.opcode < TABLE_SIZE && instruction_table[instruction.opcode] != NULL) {
+            instruction_table[instruction.opcode](&ctx, &instruction);
+        }
+    }
+
+    /* Text still assigned when the program ends is released (6.3). */
+    for (size_t i = 0; i < ctx.slot_capacity; i++) {
+        if (ctx.slots[i].id != 0 && ctx.slots[i].type == FNB_TEXT) {
+            CALL(&ctx, "festrt_text_free", nothing(&ctx), ctx.slots[i].storage);
+        }
+    }
+    LLVMBuildRetVoid(ctx.builder);
+    LLVMBuildBr(ctx.allocas, body);
+    mark_noreturn(&ctx, "festrt_fail_overflow");
+    mark_noreturn(&ctx, "festrt_fail_divide");
+
+    LLVMDisposeBuilder(ctx.builder);
+    LLVMDisposeBuilder(ctx.allocas);
+    free(ctx.slots);
+    free(ctx.cleared);
+    return ctx.module;
+}

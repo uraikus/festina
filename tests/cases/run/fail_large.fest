@@ -1,0 +1,4 @@
+assign $d as a decimal
+assign $i as an integer
+set $d to 15000000000000000000000000
+set $i from $d

@@ -8,6 +8,7 @@
 #include "fnb.h"
 #include "phase1.h"
 #include "phase2.h"
+#include "run.h"
 
 static char *read_file(const char *path, size_t *length)
 {
@@ -75,9 +76,45 @@ static int write_file(const char *path, const void *data, size_t length)
     return written;
 }
 
-/* Transpiles `path` and writes the .festl or .fnb file beside it. */
-static int transpile(const char *path, int to_fnb)
+enum { MODE_TO_FESTL, MODE_SAVE_FNB, MODE_RUN, MODE_SAVE_AND_RUN };
+
+/* Loads and runs an .fnb file; its failures name the instruction. */
+static int run_fnb(const char *path)
 {
+    size_t length = 0;
+    char *bytes = read_file(path, &length);
+    if (bytes == NULL) {
+        fprintf(stderr, "festina: can't read %s.\n", path);
+        return 1;
+    }
+    Diagnostics diagnostics;
+    diagnostics_init(&diagnostics);
+    FnbProgram program;
+    int ok = fnb_load(path, (const uint8_t *)bytes, length, &program, &diagnostics);
+    for (size_t i = 0; i < diagnostics.count; i++) {
+        fprintf(stderr, "%s\n", diagnostics.items[i]);
+    }
+    if (diagnostics.out_of_memory) {
+        fprintf(stderr, "festina: out of memory.\n");
+    }
+    diagnostics_free(&diagnostics);
+    if (ok) {
+        char *error = NULL;
+        ok = run_program(&program, NULL, path, &error);
+        if (!ok) {
+            fprintf(stderr, "festina: can't run %s: %s.\n", path, error ? error : "unknown");
+        }
+        free(error);
+    }
+    free(bytes);
+    return ok ? 0 : 1;
+}
+
+/* Transpiles `path`, then writes the .festl or .fnb file beside it, runs
+ * the program, or both, as `mode` asks. */
+static int transpile(const char *path, int mode)
+{
+    int to_fnb = mode != MODE_TO_FESTL;
     size_t length = 0;
     char *source = read_file(path, &length);
     if (source == NULL) {
@@ -93,6 +130,8 @@ static int transpile(const char *path, int to_fnb)
     size_t line_count = 0;
     uint8_t *fnb = NULL;
     size_t fnb_length = 0;
+    size_t *instruction_lines = NULL;
+    FnbProgram program;
     int ok = 1;
 
     if (ends_with(path, ".fest")) {
@@ -102,15 +141,14 @@ static int transpile(const char *path, int to_fnb)
     if (ok && to_fnb) {
         const char *text = festl != NULL ? festl : source;
         size_t text_length = festl != NULL ? festl_length : length;
-        ok = transpile_phase2(path, text, text_length, line_map, line_count, &fnb, &fnb_length,
-                              &diagnostics);
+        ok = transpile_phase2_located(path, text, text_length, line_map, line_count, &fnb,
+                                      &fnb_length, &instruction_lines, &diagnostics);
     }
     if (ok && to_fnb) {
         /* What phase 2 writes must pass the loader's own checks. */
-        FnbProgram program;
         ok = fnb_load(path, fnb, fnb_length, &program, &diagnostics);
     }
-    if (ok) {
+    if (ok && mode != MODE_RUN) {
         char *output = with_ending(path, to_fnb ? ".fnb" : ".festl");
         ok = to_fnb ? write_file(output, fnb, fnb_length)
                     : write_file(output, festl, festl_length);
@@ -124,6 +162,16 @@ static int transpile(const char *path, int to_fnb)
         fprintf(stderr, "festina: out of memory.\n");
     }
     diagnostics_free(&diagnostics);
+
+    if (ok && (mode == MODE_RUN || mode == MODE_SAVE_AND_RUN)) {
+        char *error = NULL;
+        ok = run_program(&program, instruction_lines, path, &error);
+        if (!ok) {
+            fprintf(stderr, "festina: can't run %s: %s.\n", path, error ? error : "unknown");
+        }
+        free(error);
+    }
+    free(instruction_lines);
     free(festl);
     free(line_map);
     free(fnb);
@@ -133,15 +181,29 @@ static int transpile(const char *path, int to_fnb)
 
 int main(int argc, char **argv)
 {
+    int source = argc >= 2 && (ends_with(argv[1], ".fest") || ends_with(argv[1], ".festl"));
+    if (argc == 2 && strcmp(argv[1], "doctor") == 0) {
+        return run_doctor() ? 0 : 1;
+    }
+    if (argc == 2 && source) {
+        return transpile(argv[1], MODE_RUN);
+    }
+    if (argc == 2 && ends_with(argv[1], ".fnb")) {
+        return run_fnb(argv[1]);
+    }
     if (argc == 3 && strcmp(argv[2], "--to-festl") == 0 && ends_with(argv[1], ".fest")) {
-        return transpile(argv[1], 0);
+        return transpile(argv[1], MODE_TO_FESTL);
+    }
+    if (argc == 3 && strcmp(argv[2], "--save-fnb") == 0 && source) {
+        return transpile(argv[1], MODE_SAVE_AND_RUN);
     }
     if (argc == 4 && strcmp(argv[2], "--save-fnb") == 0 && strcmp(argv[3], "--no-run") == 0 &&
-        (ends_with(argv[1], ".fest") || ends_with(argv[1], ".festl"))) {
-        return transpile(argv[1], 1);
+        source) {
+        return transpile(argv[1], MODE_SAVE_FNB);
     }
-    fprintf(stderr, "usage: festina <program>.fest --to-festl\n"
-                    "       festina <program>.fest --save-fnb --no-run\n"
-                    "       festina <program>.festl --save-fnb --no-run\n");
+    fprintf(stderr, "usage: festina <program>.fest | .festl | .fnb    run a program\n"
+                    "       festina <program>.fest --to-festl\n"
+                    "       festina <program>.fest | .festl --save-fnb [--no-run]\n"
+                    "       festina doctor                           check this machine\n");
     return 2;
 }

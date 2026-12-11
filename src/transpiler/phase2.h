@@ -17,4 +17,11 @@ bool transpile_phase2(const char *file, const char *festl, size_t length,
                       const size_t *line_map, size_t line_count, uint8_t **fnb,
                       size_t *fnb_length, Diagnostics *out);
 
+/* The same, and also gives each instruction's source line (through
+ * `line_map` when there is one), in a new array the caller frees. */
+bool transpile_phase2_located(const char *file, const char *festl, size_t length,
+                              const size_t *line_map, size_t line_count, uint8_t **fnb,
+                              size_t *fnb_length, size_t **instruction_lines,
+                              Diagnostics *out);
+
 #endif

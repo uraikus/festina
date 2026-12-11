@@ -6,31 +6,32 @@ Open work only. The reasoning behind every closed item is in [decisions.md](deci
 
 Each step is written specification first, tests second and implementation last.
 
-1. Opcode-indexed dispatch.
-2. LLVM IR for assign, set and print.
-3. ORC JIT execution.
-4. Comparisons and `and`.
-5. `if … then`, `else`, and `start` … `end` blocks with labels.
-6. `while` loops.
-7. Arithmetic: `add`, `subtract`, `multiply` and `divide`.
-8. Input with `set … from input`.
-9. `free` and secure `clear`.
-10. Files: handles, `write`, `append`, `set … from` and conversions.
-11. Reverse FNB-to-.festl transpilation.
-12. AOT native compilation.
-13. Benchmarks against equivalent C programs.
-14. Environment variables with `get … from env`.
-15. Non-blocking blocks, wait for, lock and unlock.
-16. Ports and `on request`.
-17. Databases: `connect` and `query` for SQLite and PostgreSQL, with things, groups and for each loops.
-18. Random values with `get random`, from the system's secure source.
-19. TLS with Mbed TLS: HTTP and HTTPS requests, HTTPS serving and encrypted PostgreSQL.
-20. Error handling with `attempt` and `on error`.
-21. Tasks with `define task` and `run`.
-22. Patterns with `define pattern` and `search for`.
-23. Splitting and joining text with `split … by` and `join … by`.
+1. Comparisons and `and`.
+2. `if … then`, `else`, and `start` … `end` blocks with labels.
+3. `while` loops.
+4. Files: handles, `write`, `append`, `set … from` and conversions.
+5. Reverse FNB-to-.festl transpilation.
+6. AOT native compilation.
+7. Benchmarks against equivalent C programs.
+8. Environment variables with `get … from env`.
+9. Non-blocking blocks, wait for, lock and unlock.
+10. Ports and `on request`.
+11. Databases: `connect` and `query` for SQLite and PostgreSQL, with things, groups and for each loops.
+12. Random values with `get random`, from the system's secure source.
+13. TLS with Mbed TLS: HTTP and HTTPS requests, HTTPS serving and encrypted PostgreSQL.
+14. Error handling with `attempt` and `on error`.
+15. Tasks with `define task` and `run`.
+16. Patterns with `define pattern` and `search for`.
+17. Splitting and joining text with `split … by` and `join … by`.
 
 Milestone 1 covers text, numbers, assign, set and print. Milestone 2 adds comparisons, conditionals, loops, arithmetic and input. Milestone 3 runs both JIT and AOT, ahead of the benchmarks. Milestone 4 adds environment variables, non-blocking blocks and request handling. Milestone 5 adds SQLite and PostgreSQL databases, and random values. Milestone 6 adds Mbed TLS, for HTTP requests, HTTPS serving and encrypted PostgreSQL. Milestone 7 adds error handling with attempt and on error.
+
+## Backend
+
+Open work in `src/compiler/` and `src/runtime/`:
+
+- **Out of memory.** The `out of memory.` failure has no test; it needs an allocator that can be made to fail.
+- **Input line length.** `set … from input` reads a whole line into memory, with no limit.
 
 ## Type inference
 

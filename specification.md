@@ -96,7 +96,7 @@ Unquoted text runs to the end of the line, without the spaces before and after i
 
 | From | To | Result |
 | --- | --- | --- |
-| text | an integer or a decimal | The digits are read; text that isn't a number, or that has a decimal point when the target is an integer, fails while running |
+| text | an integer or a decimal | The digits are read, ignoring spaces and tabs around them; text that isn't a number, or that has a decimal point when the target is an integer, fails while running. A decimal may also be in the scientific form `print` writes, such as `1.5e+25` |
 | text | a boolean | `true` or `false` in any case; anything else fails while running |
 | text | a file | The handle points at the path the text holds |
 | an integer, a decimal or a boolean | text | Written as `print` shows it |
@@ -210,7 +210,7 @@ A slot is printed only when the slot reference is the whole value, and single qu
 | --- | --- |
 | text | As it is, without quotes |
 | an integer | Plain digits, with a leading minus when negative: `-42` |
-| a decimal | The shortest form that reads back as the same number: `0.1`, `3.5`, and `32` for a whole value; very large or very small values use scientific notation, such as `1.5e+25` |
+| a decimal | The shortest form that reads back as the same number: `0.1`, `3.5`, and `32` for a whole value; values of 1e21 and above, and values below 0.000001, use scientific notation, such as `1.5e+25` and `2.5e-7` |
 | a boolean | `true` or `false` |
 | a thing | Compact JSON on one line, properties in the order they were first set: `{"id":1,"name":"Ann"}` |
 | a group | A compact JSON array on one line: `[{"id":1},{"id":2}]` |
@@ -359,7 +359,7 @@ Definite assignment covers loops: a slot's state at the end of the loop body mus
 | `multiply <slot> by <value>` | The slot is multiplied by the value |
 | `divide <slot> by <value>` | The slot is divided by the value |
 
-Each statement is one typed opcode. The value is a number literal or a number slot; as with `write`, `$` or `memory` marks a slot. Dividing an `a number` slot makes phase 1 store it as a decimal, and dividing `an integer` drops the fraction, like C. Dividing by zero, or an integer result too large for 64 bits, fails while running.
+Each statement is one typed opcode. The value is a number literal or a number slot; as with `write`, `$` or `memory` marks a slot. Dividing an `a number` slot makes phase 1 store it as a decimal, and dividing `an integer` drops the fraction, like C. Dividing by zero, for integers and decimals alike, or an integer result too large for 64 bits, fails while running.
 
 `add` to a group appends an item instead of adding numbers (3.19).
 
@@ -1315,6 +1315,17 @@ report.fest, line 12: can't convert 'abc' to an integer.
 | A text constant outside the constant data, or not UTF-8 | `its text lies outside the file.` or `its text isn't valid UTF-8.` |
 | A boolean constant other than 0 or 1, a decimal constant that isn't finite, or an unknown kind of text part | `its constant is damaged.` |
 
+**Run-time failures.** These stop the program (7), each after `program.fest, line N: `, or after `program.fnb, instruction N: ` when the file carries no source lines:
+
+| Problem | Message |
+|---|---|
+| Text that isn't a number or a boolean, converted to one | `can't convert 'abc' to an integer.`, `… to a decimal.` or `… to a boolean.` |
+| A decimal too large for an integer | `1.5e+25 is too large for an integer.` |
+| An integer result past 64 bits | `the result is too large for an integer.` |
+| Dividing by zero | `can't divide by zero.` |
+| Reading input when none remains | `there is no more input to read.` |
+| No memory left | `out of memory.` |
+
 ## 6. FNB compiler and LLVM backend
 
 The Festina compiler, written in C, turns FNB instructions into LLVM IR; it never parses source or resolves names. Compiled code calls the Festina runtime library, `libfestrt`, a small C library for printing, growing text, secure clear, file handles, conversions, error messages, the event loop, the SQLite library, a PostgreSQL client and the Mbed TLS library. `libfestrt` is linked into every AOT executable, so compiled programs need nothing installed; in JIT mode it is part of `festina` itself.
@@ -1372,6 +1383,8 @@ Each handler receives a context holding the LLVM context, module and IR builder;
 
 Slots are logical allocations. The implementation tracks each slot's size, current length, type, assignment state, alignment and ownership. LLVM may keep a slot's value in registers, except for slots that are ever cleared (6.4).
 
+Each `assign` gets a stack allocation in the program's function: 8 bytes for an integer or a decimal, 1 for a boolean, and for text a record of its buffer, its length in bytes and its capacity, which `libfestrt` grows as needed. A slot starts at its default value (3.3). Text still assigned when the program ends is released.
+
 ### 6.4 Secure clear
 
 `clear` zeroes memory before releasing it with LLVM's `memset` intrinsic, its volatile flag set, which optimization can never remove and which needs no C library call. Every slot that is ever cleared stays in memory: its loads and stores are volatile, so the optimizer never moves it into registers, and whenever its text grows libfestrt zeroes the old buffer before releasing it. Values may still pass briefly through CPU registers while in use; `clear` zeroes memory, not registers.
@@ -1400,9 +1413,21 @@ One executable, `festina`, picks its path from the file extension.
 | `festina program.fnb --to-festl` | Write literal .festl source |
 | `festina program.fest --to-festl` | Run phase 1 only, and write `program.festl` beside the source |
 | `festina program.fest --save-fnb --no-run` | Write `program.fnb` without running; also works on .festl |
+| `festina doctor` | Check that this machine can run Festina programs, and say how to fix what can't |
 | festina app.fest --allow-unencrypted-postgres | Run, allowing unencrypted connections to PostgreSQL servers off the local machine; compiled programs accept the same flag |
 
 A compiled executable needs no Festina compiler: `libfestrt` is linked into it, so it runs with nothing installed.
+
+**`festina doctor`** checks the things a first setup most often gets wrong, one per line, and says how to fix each one that fails:
+
+```
+ok    LLVM 18.1.3
+ok    native code for x86_64-pc-linux-gnu
+ok    a test program compiled and ran
+ok    linker found: cc (needed by --compile)
+```
+
+A check that fails starts with `FAIL` in place of `ok`, and the next line, indented, says how to fix it. The command exits with 0 when this machine can run programs and 1 when it can't. The linker is the one check that doesn't decide that: only `--compile` needs it, so a missing linker is reported and the exit code stays 0.
 
 **Run-time failures.** A failure that can only happen while running, such as a missing file, text that isn't a number, or a write into a missing folder, stops the program, unless an attempt catches it or the program has on error (3.22). The message goes to standard error in the format of 5.7, for example `report.fest, line 12: can't convert 'abc' to an integer.` A .fnb file without source locations reports the instruction number instead; JIT runs from .fest always keep source locations. Open files are flushed and closed first, and the program exits with code 1.
 

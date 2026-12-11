@@ -737,8 +737,21 @@ bool transpile_phase2(const char *file, const char *festl, size_t length,
                       const size_t *line_map, size_t line_count, uint8_t **fnb,
                       size_t *fnb_length, Diagnostics *out)
 {
+    size_t *lines = NULL;
+    bool ok = transpile_phase2_located(file, festl, length, line_map, line_count, fnb,
+                                       fnb_length, &lines, out);
+    free(lines);
+    return ok;
+}
+
+bool transpile_phase2_located(const char *file, const char *festl, size_t length,
+                              const size_t *line_map, size_t line_count, uint8_t **fnb,
+                              size_t *fnb_length, size_t **instruction_lines,
+                              Diagnostics *out)
+{
     *fnb = NULL;
     *fnb_length = 0;
+    *instruction_lines = NULL;
     size_t before = out->count;
 
     Phase2 p;
@@ -774,6 +787,9 @@ bool transpile_phase2(const char *file, const char *festl, size_t length,
             p.tokens = tokens.items;
             p.count = tokens.count;
             p.line_number = reader.number;
+            p.writer.current_line =
+                line_map != NULL && reader.number <= line_count ? line_map[reader.number - 1]
+                                                                : reader.number;
             uint32_t target = 0;
             bool block_quote = false;
             switch (match.keyword) {
@@ -827,6 +843,10 @@ bool transpile_phase2(const char *file, const char *festl, size_t length,
     }
     if (p.out_of_memory || p.writer.out_of_memory) {
         out->out_of_memory = true;
+    }
+    if (ok) {
+        *instruction_lines = p.writer.lines;
+        p.writer.lines = NULL;
     }
     fnb_writer_free(&p.writer);
     free(p.slots);

@@ -667,6 +667,36 @@ Asked for: continue with the loader, after checking whether LLVM can be installe
 
 **Verified.** Tests first: 137 of 1,088 checks failed against a stub; one expectation in the new tests miscounted the instructions of its own program and was corrected. A further test takes a valid file, changes every byte two ways and cuts the file at every length, loading each result under AddressSanitizer: no change crashes the loader or reads outside the file, and every rejected file has exactly one message. 1,847 checks and 4 cases pass under gcc 13 with sanitizers and under clang 18; valgrind and gcc's `-fanalyzer` report nothing.
 
+409. BUILD STEPS 7 TO 9: THE LLVM BACKEND, RUNNING PROGRAMS, AND FESTINA DOCTOR
+
+Asked for: go ahead with the backend, and have `festina doctor` help during difficult first setups.
+
+**Specification first.** Added before any code: the run-time failure messages as a table in 5.7; how decimals print (plain from 0.000001 up to 1e21, scientific outside that, `-0` as `0`); conversion details (spaces and tabs around a number are ignored, decimals accept scientific form); dividing a decimal by zero fails as dividing an integer does; how slots are stored (6.3); and `festina doctor` (7).
+
+**One function per program.** The whole program compiles to one LLVM function. Each `assign` is a stack allocation in the entry block: a 64-bit integer, a double, a one-bit boolean, or a text record of buffer, length and capacity. O2 turns the number slots into registers.
+
+**Dispatch is a table indexed by opcode** (6.1), sparse, with one handler per opcode family. The loader already rejects every opcode without a handler, so the compiler never meets one.
+
+**Text lives in libfestrt.** `src/runtime/festrt.c` owns text buffers, printing, conversions, input and failures. Compiled code calls it; in JIT mode the functions are given to the JIT by address, since libfestrt is part of `festina` itself. Text built from parts is built apart from its target and then moved in, so `set $name to` a block quote that reads `$name` works.
+
+**Integer arithmetic is checked.** Add, subtract and multiply use LLVM's overflow-checking intrinsics; divide checks for zero and for the one quotient that doesn't fit. A failure branches to a call that never returns.
+
+**Secure clear** zeroes the slot with a volatile memset, and a slot that is ever cleared has volatile loads and stores, so no copy of it stays in a register (6.4).
+
+**Failures name the source line.** Phase 2 now records each instruction's source line, through phase 1's line map, and the compiler puts it in the failing call. A .fnb file carries no lines, so its failures name the instruction.
+
+**The JIT** is ORC LLJIT through LLVM's C API. The module is verified, optimized with the `default<O2>` pipeline for the host processor, and run. Text still assigned at the end is freed.
+
+**`festina doctor`** reports the LLVM version, whether LLVM can make code for this machine, whether a test function compiles and runs through the same JIT path a program takes, and whether a linker is on the path. Each failure prints its fix. A missing linker doesn't fail the command, because only `--compile` needs it. `scripts/test.sh` runs doctor after building, and says how to install LLVM when it can't find it.
+
+**Commands added:** `festina program.fest`, `program.festl` and `program.fnb` run a program; `--save-fnb` without `--no-run` saves and runs.
+
+**Build.** LLVM 18 or newer is found through `llvm-config` (`LLVM_CONFIG` chooses one). CI installs `llvm-18-dev`.
+
+**Verified.** Eleven programs with their expected output were written first, under `tests/cases/run`: values and conversions, text parts, input, and seven run-time failures. Each runs from .fest and again from its saved .fnb. 1,930 checks and 15 cases pass under gcc 13 with AddressSanitizer and UBSan, and under clang 18. A deliberately wrong expected output made the script fail, so the cases do check. valgrind reports nothing on the programs tried (hello, numbers, text, input, and a failing run). gcc's `-fanalyzer` reports nothing at -O1 and -O2; at -O0 it reports one finding in `phase1.c`, a 32-byte buffer that holds at most `memory 4294967295`, which is a false alarm.
+
+**Not covered.** The out-of-memory failure has no test. `--compile`, `--to-festl` from .fnb, and everything past arithmetic and input are not built.
+
 ## Questions settled while the specification was drafted
 
 Every question raised during drafting, by topic, with where its answer lives in specification.md.
