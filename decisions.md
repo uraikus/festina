@@ -581,6 +581,18 @@ Asked: what is `this` in a task run without `with`, and inside a `for each` loop
 
 **Alternative considered.** A second word for the task's argument, such as `the argument`, would keep the two apart. The owner's `this` was kept: the copy is one line, and one word for "the value in hand" is less to learn.
 
+402. A TASK'S SLOTS, AND HOW TASKS COMPILE
+
+Asked: which slots can a task use? The owner then asked two things: whether copying a task's content into each place it runs would be faster, and whether tasks need their own slots at all, given `lock` and `unlock`.
+
+**Decided.** A slot a task assigns is its own: each run gets a fresh one that lives for that run. A slot it doesn't assign is the program's, read and changed directly, checked for assignment at every `run` line and subject to the lock rules of 3.15 (3.23). Each task compiles to one private function that LLVM's O2 pipeline is free to copy into its callers, and a task run from one line is always copied in (6).
+
+**Why own slots, when locks exist.** Locks make a shared working slot safe but slow: two requests running the same task at once would have to take turns for the whole task, so every SQL helper would run one request at a time. A slot per run needs no lock.
+
+**Why the program's slots too.** Passing every value through `this` is safe but heavy for small programs, and a task that reads a setting such as a site name should be able to. The first suggestion, own slots only, was replaced by this one after the owner's question.
+
+**Why not copy tasks in the transpiler.** LLVM already inlines small functions and skips large ones run from many places, where copying would bloat the executable. Always copying would also rule out a task running itself and blur which line a run-time error belongs to. For tasks that wrap SQL the call is a few nanoseconds beside a query.
+
 ## Questions settled while the specification was drafted
 
 Every question raised during drafting, by topic, with where its answer lives in specification.md.

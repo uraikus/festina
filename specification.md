@@ -829,7 +829,26 @@ define task 'print all' start
 end
 ```
 
-Which slots a task can use, and whether it can run itself, are still open (todo.md).
+**A task's slots.**
+
+- **A slot the task assigns is its own.** Each run of the task gets a fresh one, which lives for that run and is freed when the run ends, so two runs at the same time, such as two requests, never share it and it needs no lock. This holds for the whole task, even on lines above the `assign`, and even when the program has a slot of the same name.
+- **A slot the task doesn't assign is the program's.** The task reads and changes it directly. The transpiler checks at every `run` line that each program slot the task uses is assigned there, and the lock rules of 3.15 apply to it when it is shared between contexts that can run at the same time.
+
+```
+assign $site_name as text
+set $site_name to Archtelos
+
+define task 'load user' start
+    assign $rows as a group of things
+    set $rows from query select * from users where id = $this
+    print $site_name
+    give back $rows
+end
+```
+
+Here `$rows` belongs to each run, and `$site_name` is the program's.
+
+Whether a task can run itself, and where it can be defined and run, are still open (todo.md).
 
 ### 3.24 Patterns
 
@@ -1209,6 +1228,8 @@ The Festina compiler, written in C, turns FNB instructions into LLVM IR; it neve
 **TLS.** `libfestrt` includes Mbed TLS, statically linked like SQLite, for HTTPS requests, HTTPS serving and encrypted PostgreSQL connections. It speaks TLS 1.2 and 1.3 and checks certificates against the operating system's trusted roots: the CA bundle file on Linux, the Keychain on macOS and the certificate store on Windows. Each compiled program carries its own copy, so a security fix in Mbed TLS reaches compiled programs only when they are rebuilt. Festina stays on one Mbed TLS release line and upgrades on purpose, since its major versions change its interface.
 
 **Attempts.** ATTEMPT opens a block that ends at its END. Inside one, the compiler follows each instruction that can fail with a check that jumps past the block, and `libfestrt` hands the failure back to compiled code instead of stopping the program. There is no unwinding and no `setjmp`, and code outside attempts compiles exactly as before, so attempts cost nothing where they aren't used.
+
+**Tasks.** Each task compiles to one private function, with its own slots in that function's frame. The O2 pipeline copies a task's body into the lines that run it wherever that is faster, so a small task costs no call, and a task run from only one line is always copied in. The transpiler never copies tasks itself, which keeps executables small and lets LLVM choose.
 
 ### 6.1 Instruction dispatch
 
