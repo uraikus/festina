@@ -864,14 +864,14 @@ A pattern describes the shape of a piece of text, in words, so text can be searc
 
 ```
 define pattern 'product code' 3 digits then 3 alphanumerics then end
-set $results in search for 'product code' from $page
+set $results from search for 'product code' in $page
 ```
 
 - **Names** follow the rule for task names.
 - **Parts.** A count and a kind of character, such as `3 digits` or `3 alphanumerics`. `end` as a part means the text must stop there.
-- **Searching.** `search for <pattern> from <slot>` looks through the slot's text for the pattern.
+- **Searching.** `search for <pattern> in <slot>` looks through the slot's text for the pattern, and `set <slot> from search for …` stores what it finds, as `set … from query` stores rows. A search also works in a condition: `if search for 'product code' in $page is empty then …`.
 
-The full list of parts, what a search gives back, and the wording of the `set` line are still open (todo.md).
+The full list of parts and what a search gives back are still open (todo.md).
 
 ## 4. Opcode categories and keyword registry
 
@@ -881,7 +881,7 @@ Every opcode belongs to one of three categories, set by where it may appear in a
 | --- | --- | --- |
 | Lead | Only as a line's first word | `while`, `for each`, `else`, `end` (with an optional label), `end quote`, `comment` (.fest only), `without blocking`, `attempt`, `on`, `define` |
 | Dual | As a line's first word, or right after `then`, `do` or `else` | `assign`, `set`, `print`, `write`, `append`, `add`, `subtract`, `multiply`, `divide`, `open`, `connect`, `disconnect`, `run` (also inner, after `from`), `give back`, `query` and `unsafe query` (also inner, after `from` or `of`), `request` (also inner, after `from`), `extract`, `remove`, `respond`, `lock`, `unlock`, `wait for`, `stop loop`, `free`, `clear`, `if` (as a first word, or after `else`) |
-| Inner | Only after another opcode | `memory`, `get` (.festl, plus `get … from env` and `get random …` anywhere), `start` (with an optional label), `block quote`, `input`, `port`, `the`, `this`, `index … of`, `<name> of`, `<name> header of`, `<name> of attempt`, `attempt … failed`, `count of`, `position of … in`, `changed rows`, `search for`, `has`, `is empty`, the comparisons, `and` |
+| Inner | Only after another opcode | `memory`, `get` (.festl, plus `get … from env` and `get random …` anywhere), `start` (with an optional label), `block quote`, `input`, `port`, `the`, `this`, `index … of`, `<name> of`, `<name> header of`, `<name> of attempt`, `attempt … failed`, `count of`, `position of … in`, `changed rows`, `search for` (after `from`, or in a condition), `has`, `is empty`, the comparisons, `and` |
 
 **First-word rule.** Transpilation fails when a line's first word is not a defined lead or dual opcode, and the error names the line and the word. After `then`, `do`, `attempt` or `without blocking`, the next word must be `start` or a dual opcode other than `if`; after `else`, it must be `start` or any dual opcode. An `if` line needs `then`, and a `while` or `for each` line needs `do`; text in a condition is single-quoted (3.10), so the first unquoted `then` or `do` ends it. A line whose first word is `$name`, `memory`, a number or quoted text fails the same way, and so, in .festl, does a blank line or a `comment` line, since .festl has neither. Lines inside a block quote are text and are not checked.
 

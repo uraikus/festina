@@ -603,6 +603,12 @@ Asked: where can tasks be defined and run? Suggested and approved.
 
 **Why no respond in a task.** The transpiler checks that every path through `on request` responds exactly once. Allowing `respond` in tasks would make that check follow every task and every path inside it, the same reason `respond` is barred from attempts (3.22).
 
+404. THE SEARCH LINE READS SET … FROM SEARCH FOR … IN
+
+Asked: the owner's example read `set $results in search for 'my pattern' from $page`; was `in` meant? Suggested and approved: `set $results from search for 'my pattern' in $page`.
+
+**Why.** Every other `set` line has `to` or `from` after its slot, and `from` already means "receive the result of doing something" for `query`, `request` and `run`. `in $page` says where to look, as people say it. A search also works in a condition with `is empty`, as a query result does.
+
 ## Questions settled while the specification was drafted
 
 Every question raised during drafting, by topic, with where its answer lives in specification.md.

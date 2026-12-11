@@ -70,7 +70,6 @@ festina.archtelos.com is served from `docs/`, which holds only the domain settin
 ## Open questions
 
 - **Patterns (specification.md 3.24).**
-  - The wording of `set $results in search for …`: whether `in` is meant, or `to` or `from` as other `set` lines use.
   - The full list of parts: kinds of character, literal text, counts and ranges, optional parts, and `start` beside `end`.
   - What a search gives back: the first match or every match, as text or with positions, and how to take pieces out of a match.
   - How matching is built, so that no pattern can take unreasonably long on hostile text.
