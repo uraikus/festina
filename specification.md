@@ -919,6 +919,27 @@ for each thing in $results do print text of this
 
 Taking named pieces out of a match, choices between parts, such as `'cat' or 'dog'`, and one pattern used inside another may come later.
 
+### 3.25 Splitting and joining text
+
+`split <text> by <delimiter>` breaks text into a group of text at each delimiter, and `join <group> by <delimiter>` puts a group back together:
+
+```
+assign $parts as a group of text
+set $parts from split $line by ','
+
+for each text in $parts do print this
+
+assign $line as text
+set $line from join $parts by ', '
+```
+
+- **The text** is a text slot or quoted text.
+- **The delimiter** is quoted text or a text slot, and can be longer than one character, such as `', '`. It is never part of the pieces. An empty delimiter is a compile error when written out, and fails while running when it comes from a slot.
+- **Empty pieces are kept.** `a,,b` split by `','` gives three items, the middle one empty, so columns stay lined up. Empty text gives one empty item.
+- **No delimiter found** gives a group with one item, the whole text.
+- **A pattern as the delimiter.** `split $line by pattern <name>` splits at every match of a pattern (3.24), so `define pattern gap 1 or more spaces` and `split $line by pattern gap` split on runs of spaces.
+- **Joining** takes a group of text, integers, decimals or booleans, writes each item as `print` shows it (3.7), and puts the delimiter between items. An empty group gives empty text, and the delimiter may be empty.
+
 ## 4. Opcode categories and keyword registry
 
 Every opcode belongs to one of three categories, set by where it may appear in a line.
@@ -927,7 +948,7 @@ Every opcode belongs to one of three categories, set by where it may appear in a
 | --- | --- | --- |
 | Lead | Only as a line's first word | `while`, `for each`, `else`, `end` (with an optional label), `end quote`, `comment` (.fest only), `without blocking`, `attempt`, `on`, `define` |
 | Dual | As a line's first word, or right after `then`, `do` or `else` | `assign`, `set`, `print`, `write`, `append`, `add`, `subtract`, `multiply`, `divide`, `open`, `connect`, `disconnect`, `run` (also inner, after `from`), `give back`, `query` and `unsafe query` (also inner, after `from` or `of`), `request` (also inner, after `from`), `extract`, `remove`, `respond`, `lock`, `unlock`, `wait for`, `stop loop`, `free`, `clear`, `if` (as a first word, or after `else`) |
-| Inner | Only after another opcode | `memory`, `get` (.festl, plus `get … from env` and `get random …` anywhere), `start` (with an optional label), `block quote`, `input`, `port`, `the`, `this`, `index … of`, `<name> of`, `<name> header of`, `<name> of attempt`, `attempt … failed`, `count of`, `position of … in`, `changed rows`, `search for` (after `from`, or in a condition), `has`, `is empty`, the comparisons, `and` |
+| Inner | Only after another opcode | `memory`, `get` (.festl, plus `get … from env` and `get random …` anywhere), `start` (with an optional label), `block quote`, `input`, `port`, `the`, `this`, `index … of`, `<name> of`, `<name> header of`, `<name> of attempt`, `attempt … failed`, `count of`, `position of … in`, `changed rows`, `search for` (after `from`, or in a condition), `split` and `join` (after `from`), `has`, `is empty`, the comparisons, `and` |
 
 **First-word rule.** Transpilation fails when a line's first word is not a defined lead or dual opcode, and the error names the line and the word. After `then`, `do`, `attempt` or `without blocking`, the next word must be `start` or a dual opcode other than `if`; after `else`, it must be `start` or any dual opcode. An `if` line needs `then`, and a `while` or `for each` line needs `do`; text in a condition is single-quoted (3.10), so the first unquoted `then` or `do` ends it. A line whose first word is `$name`, `memory`, a number or quoted text fails the same way, and so, in .festl, does a blank line or a `comment` line, since .festl has neither. Lines inside a block quote are text and are not checked.
 
@@ -1166,6 +1187,7 @@ This is the master list of FNB opcodes; the dispatch table and every example fol
 | Random values | RANDOM\_TEXT, RANDOM\_UUID, RANDOM\_UUID7, RANDOM\_INTEGER, RANDOM\_DECIMAL |
 | HTTP requests | REQUEST (with a non-blocking form), REPLY\_HEADER |
 | Patterns | DEFINE\_PATTERN, with the pattern's regular expression as a text constant; SEARCH |
+| Splitting and joining | SPLIT\_TEXT, SPLIT\_PATTERN, JOIN\_TEXT and the other typed JOIN opcodes |
 | Error handling | ATTEMPT and ON\_ERROR (each closed by END); ATTEMPT\_FAILED inside an IF or WHILE; an attempt's message and line, and the message and the line, are value operands |
 
 **Opcode numbers.** An opcode's high byte is its family and its low byte its place in the family. Zero is never an opcode. Types have codes that the numbers reuse: text 1, integer 2, decimal 3, boolean 4, file 5, thing 6, group 7.

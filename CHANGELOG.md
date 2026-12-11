@@ -39,8 +39,9 @@ All notable changes to Festina are tracked here. Dates are in
   booleans. The specification now fixes opcode numbers, operands,
   flags and constants.
 - **Tasks and patterns in the specification** (decisions.md #399):
-  `define task` with `run`, and `define pattern` with `search for`.
-  Neither is built.
+  `define task` with `run` and `give back`, `define pattern` with
+  `search for`, and `split … by` with `join … by` (decisions.md #400 to
+  #407). None is built.
 - **A test suite and CI.** `scripts/test.sh` builds `festina`, runs the unit
   tests and the end-to-end cases in `tests/cases` with any C11 compiler, with AddressSanitizer and
   UndefinedBehaviorSanitizer on by default; CI runs it with gcc and

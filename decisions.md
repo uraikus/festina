@@ -634,6 +634,16 @@ Asked: what does a search give back? The owner: a group of things, with properti
 
 **Left for later.** Named pieces of a match, such as the area code of a phone number, need their own wording in `define pattern`.
 
+407. SPLITTING AND JOINING TEXT
+
+Asked for: a text delimiter. Understood, and confirmed by the owner, as a way to split text into pieces at a delimiter; the suggestions were approved as given.
+
+**Decided.** `set <group> from split <text> by <delimiter>` gives a group of text, and `set <text> from join <group> by <delimiter>` reverses it (3.25). The delimiter is quoted text or a text slot of any length; empty pieces are kept; text without the delimiter gives one item; and `split … by pattern <name>` splits at each match of a pattern.
+
+**Filled in while writing.** An empty delimiter for `split` is an error, at compile time when written out and while running when it comes from a slot, since splitting on nothing has no sensible answer. `join` accepts an empty delimiter, takes groups of text, integers, decimals or booleans, and writes each item as `print` does.
+
+**Why empty pieces are kept.** Dropping them would shift every later column of a line such as `a,,b`, and a program that wants them gone can skip empty items in its loop; the reverse can't be recovered.
+
 ## Questions settled while the specification was drafted
 
 Every question raised during drafting, by topic, with where its answer lives in specification.md.

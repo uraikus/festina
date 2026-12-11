@@ -29,6 +29,7 @@ Each step is written specification first, tests second and implementation last.
 21. Error handling with `attempt` and `on error`.
 22. Tasks with `define task` and `run`.
 23. Patterns with `define pattern` and `search for`.
+24. Splitting and joining text with `split … by` and `join … by`.
 
 Milestone 1 covers text, numbers, assign, set and print. Milestone 2 adds comparisons, conditionals, loops, arithmetic and input. Milestone 3 runs both JIT and AOT, ahead of the benchmarks. Milestone 4 adds environment variables, non-blocking blocks and request handling. Milestone 5 adds SQLite and PostgreSQL databases, and random values. Milestone 6 adds Mbed TLS, for HTTP requests, HTTPS serving and encrypted PostgreSQL. Milestone 7 adds error handling with attempt and on error.
 
