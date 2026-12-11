@@ -729,6 +729,33 @@ Asked for: continue with the build order.
 
 **Not covered.** `input remains`, `env has`, `has`, `is empty` and `attempt … failed` conditions report "can't be transpiled yet" until their features are built, and so do `for each` and `stop loop`. A condition with more than 21,845 comparisons has a message but no test.
 
+411. BUILD STEP 13: FILES
+
+Asked for: continue with the build order.
+
+**Specification first.** Section 3.8 described files; these were added before any code: the file opcode numbers and operands (5.6), the bits a file assign carries, the messages (5.7), and six points 3.8 left open. Each takes the plainest reading, and each is easy to change:
+
+- **A handle that is only appended to never empties its file.** The text named read-only, write-only and read-write handles; an append-only handle opened as write-only would have wiped a log on its first use.
+- **`set $copy to $myfile` copies the path only.** The copy is a handle of its own, not yet open, with its own position.
+- **What can be written:** text, numbers and booleans, as `print` shows them, with no line break added. A file slot can't be.
+- **A path after `file` is literal text.** A path built from values goes through a text slot and `set $myfile from $path`.
+- **An untyped slot can't take its type from a file slot**, since that could mean the path or the contents, and **input can't go straight into a file slot**.
+- **Files are written straight through**, with no buffer in Festina. That makes `clear` simple and loses nothing when a program fails; a buffer can come later if measurements ask for one.
+
+**A handle's uses are counted per assign, not per slot.** Phase 2 gives each `assign … as a file` a handle, notes every read, write and append on it, and writes the result into the assign's flags once the whole file is read. Assigns that meet where branches join become one handle, so both open the same way. A slot freed and assigned again starts a new handle, so an earlier life's reads don't change how a later one opens.
+
+**The loader checks uses.** A file slot's state carries its assign's bits, so a read through a handle not opened for reading is rejected, and so are branches whose assigns disagree.
+
+**Opcodes.** Files are family 0x05, with the operation in the high four bits of the low byte and the value's type in the low four: WRITE\_TEXT is 0x0511, APPEND\_BOOLEAN 0x0524, READ\_FILE\_TEXT 0x0531. Reading through a handle is CONVERT\_FILE\_TO\_TEXT, and pointing one at a path held in text is CONVERT\_TEXT\_TO\_FILE, so the conversion table and the opcodes stay one thing.
+
+**Runtime.** `festrt.c` uses the operating system's own open, read and write. A file opens on its first use: read-only, or read-write and created if missing, or write-only and emptied, or append-only. `~/` is the HOME folder and `\` becomes `/`. A path with a zero byte is refused rather than cut short. Failures name the file and the reason in plain words: `can't read notes.txt: it doesn't exist.`
+
+**Code generation.** A file slot is a small record on the stack, empty whenever the slot isn't assigned, like text; `free`, `clear` and the end of the program close it whichever branch ran. Numbers and booleans are written through the same text the `print` path builds.
+
+**Verified.** Cases first: 8 of 34 failed before the code existed. 3,091 checks and 34 cases pass under gcc 13 with AddressSanitizer and UBSan and under clang 18. Two deliberate faults, a write-only handle that doesn't empty its file and joined handles that don't share their uses, each made tests fail. valgrind, with descriptor tracking on, reports nothing on the file program or the three failing ones. gcc's `-fanalyzer` reports nothing at -O1 and -O2. Every byte of the file program's instructions and operands was changed two ways and each result run through the loader and the JIT, 3,280 files: none crashed and none failed LLVM's verifier.
+
+**Not covered.** Nothing tests `~/` through a running program, only through the function that resolves it; permission failures and a path that is a folder have messages but no tests. Reading a file doesn't check that it is UTF-8; text from input isn't checked either, and one rule should cover both. Windows needs its own file calls.
+
 ## Questions settled while the specification was drafted
 
 Every question raised during drafting, by topic, with where its answer lives in specification.md.

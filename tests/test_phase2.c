@@ -387,7 +387,7 @@ static void line_errors(void)
 
 static void not_built_yet(void)
 {
-    fails("assign memory 1 as a file\n", 1, "\"a file\" can't be compiled yet.");
+    fails("assign memory 1 as a thing\n", 1, "\"a thing\" can't be compiled yet.");
     fails("assign memory 1 as a group\n", 1, "\"a group\" can't be compiled yet.");
     fails("for each text in get memory 1 as a group do print this\n", 1,
           "\"for each\" can't be compiled yet.");
@@ -535,6 +535,84 @@ static void block_errors(void)
 #undef WITH
 }
 
+static unsigned flags_of(size_t index)
+{
+    return (unsigned)little((size_t)little(16, 4) + index * FNB_INSTRUCTION_SIZE + 2, 2);
+}
+
+static void files(void)
+{
+    compile("assign memory 1 as text\n"
+            "assign memory 2 as a file\n"
+            "assign memory 3 as a decimal\n"
+            "write get memory 1 as text to file /tmp/a b.txt\n"
+            "append get memory 3 as a decimal to file 'It''s.txt'\n"
+            "set memory 2 to notes.txt\n"
+            "set memory 2 from get memory 1 as text\n"
+            "set memory 1 from get memory 2 as a file\n"
+            "append get memory 3 as a decimal to memory 2\n"
+            "set memory 1 from file ~/x.txt\n"
+            "free memory 2\n"
+            "assign memory 2 as a file\n"
+            "assign memory 4 as a file\n"
+            "set memory 4 to get memory 2 as a file\n"
+            "write get memory 1 as text to memory 4\n");
+    CHECK(OP_FILE_AS(FNB_WRITE, FNB_TEXT) == 0x0511 && OP_READ_FILE_TEXT == 0x0531);
+    /* What each handle is used for travels in its assign. */
+    CHECK(IS(1, OP_MEMORY_ASSIGN + FNB_FILE, FNB_FILE_READ | FNB_FILE_APPEND, 2));
+    CHECK(IS(11, OP_MEMORY_ASSIGN + FNB_FILE, 0, 2)); /* a copied path is no use */
+    CHECK(IS(12, OP_MEMORY_ASSIGN + FNB_FILE, FNB_FILE_WRITE, 4));
+    CHECK(flags_of(3) == FNB_VALUE_CONSTANT && flags_of(8) == 0);
+    CHECK_STR(text_operand(3, 0), "/tmp/a b.txt");
+    CHECK_STR(text_operand(4, 0), "It's.txt");
+    CHECK_STR(text_operand(5, 1), "notes.txt");
+    CHECK_STR(text_operand(9, 1), "~/x.txt");
+    CHECK_STR(opcode_names(),
+              "MEMORY_ASSIGN_TEXT MEMORY_ASSIGN_FILE MEMORY_ASSIGN_DECIMAL WRITE_TEXT "
+              "APPEND_DECIMAL MEMORY_SET_FILE CONVERT_TEXT_TO_FILE CONVERT_FILE_TO_TEXT "
+              "APPEND_DECIMAL READ_FILE_TEXT MEMORY_FREE MEMORY_ASSIGN_FILE MEMORY_ASSIGN_FILE "
+              "MEMORY_SET_FILE WRITE_TEXT ");
+    CHECK(IS(8, OP_FILE_AS(FNB_APPEND, FNB_DECIMAL), 0, 2, 3));
+    CHECK(IS(13, OP_MEMORY_SET_FILE, 0, 4, 2));
+
+    /* Assigns that meet where branches join are one handle: both carry
+     * every use, whichever branch made it. */
+    compile("assign memory 1 as text\n"
+            "if get memory 1 as text equals 'a' then start\n"
+            "    assign memory 2 as a file\n"
+            "    append get memory 1 as text to memory 2\n"
+            "end\n"
+            "else assign memory 2 as a file\n"
+            "set memory 1 from get memory 2 as a file\n");
+    CHECK(flags_of(2) == (FNB_FILE_READ | FNB_FILE_APPEND));
+    CHECK(flags_of(5) == (FNB_FILE_READ | FNB_FILE_APPEND));
+
+    fails("assign memory 1 as a file\nwrite get memory 1 as a file to file x\n", 2,
+          "memory 1 is a file and can't be written. Copy its contents into a text slot first.");
+    fails("assign memory 1 as text\nwrite get memory 1 as text to memory 1\n", 2,
+          "\"write\" needs a file slot after \"to\", but memory 1 is text.");
+    fails("assign memory 1 as text\nwrite get memory 1 as text to x.txt\n", 2,
+          "\"write\" needs \"file\" and a path, or a file slot, after \"to\".");
+    fails("assign memory 1 as text\nappend get memory 1 as text to file\n", 2,
+          "\"append\" needs a path after \"file\".");
+    fails("assign memory 1 as text\nwrite memory 1 to file x\n", 2,
+          ".festl reads a slot with \"get memory 1 as <type>\".");
+    fails("assign memory 1 as text\nwrite hello to file x\n", 2,
+          "\"write\" needs a slot to write, then \"to\".");
+    fails("assign memory 1 as an integer\nset memory 1 from file x\n", 2,
+          "can't convert a file to an integer.");
+    fails("assign memory 1 as text\nset memory 1 from file\n", 2,
+          "\"set\" needs a path after \"file\".");
+    fails("assign memory 1 as a file\nset memory 1 from input\n", 2,
+          "input can't go into a file slot. Read it into text first.");
+    fails("assign memory 1 as a file\nassign memory 2 as an integer\n"
+          "set memory 2 from get memory 1 as a file\n",
+          3, "can't convert a file to an integer.");
+    fails("assign memory 1 as a file\nassign memory 2 as text\n"
+          "set memory 1 to get memory 2 as text\n",
+          3, "memory 1 is a file but received text.");
+}
+
 void test_phase2(void)
 {
     diagnostics_init(&diagnostics);
@@ -550,6 +628,7 @@ void test_phase2(void)
     conditions();
     blocks();
     block_errors();
+    files();
     not_built_yet();
     mapped_lines();
     diagnostics_free(&diagnostics);

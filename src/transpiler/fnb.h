@@ -28,6 +28,15 @@ typedef enum {
     FNB_GROUP = 7
 } FnbType;
 
+/* What a file handle is used for, in MEMORY_ASSIGN_FILE's flags (5.6). */
+#define FNB_FILE_READ 0x0100
+#define FNB_FILE_WRITE 0x0200
+#define FNB_FILE_APPEND 0x0400
+#define FNB_FILE_USES 0x0700
+
+/* File operation codes, the high four bits of a file opcode's low byte. */
+typedef enum { FNB_WRITE = 1, FNB_APPEND = 2, FNB_READ_FILE = 3 } FnbFileOperation;
+
 /* Comparison codes, the high four bits of a comparison opcode's low byte. */
 typedef enum {
     FNB_EQUALS = 1,
@@ -66,6 +75,8 @@ typedef enum {
     OP_PRINT_BOOLEAN = 0x0406,
     OP_PRINT_THING = 0x0407,
     OP_PRINT_GROUP = 0x0408,
+    OP_FILE = 0x0500, /* plus operation code * 16 + the value's type code */
+    OP_READ_FILE_TEXT = 0x0531,
     OP_MEMORY_FREE = 0x0601,
     OP_MEMORY_CLEAR = 0x0602,
     OP_IF = 0x0701,
@@ -87,6 +98,7 @@ typedef enum {
 
 #define OP_CONVERT_PAIR(source, target) (OP_CONVERT + (source) * 16 + (target))
 #define OP_COMPARE_AS(comparison, type) (OP_COMPARE + (comparison) * 16 + (type))
+#define OP_FILE_AS(operation, type) (OP_FILE + (operation) * 16 + (type))
 
 typedef struct {
     uint8_t *instructions;
@@ -116,6 +128,11 @@ uint64_t fnb_text(FnbWriter *writer, const char *text, size_t length);
 /* Adds one instruction with its operands. */
 void fnb_emit(FnbWriter *writer, uint16_t opcode, uint16_t flags, const uint64_t *operands,
               size_t count);
+
+/* How many instructions have been added, and a way to set the flags of
+ * one of them once more is known about it. */
+size_t fnb_instruction_count(const FnbWriter *writer);
+void fnb_set_flags(FnbWriter *writer, size_t instruction, uint16_t flags);
 
 /* Builds the file into a new buffer the caller frees. Returns false when
  * the writer ran out of memory or the program is too large. */

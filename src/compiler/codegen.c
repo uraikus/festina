@@ -9,7 +9,7 @@ typedef struct {
     /* Its storage for each type it is ever assigned, by type code. Which
      * one is in use at an instruction is the instruction's own type: every
      * opcode is typed, and the loader has checked each against the slot. */
-    LLVMValueRef storage[FNB_BOOLEAN + 1];
+    LLVMValueRef storage[FNB_FILE + 1];
 } Slot;
 
 /* An IF or WHILE that is still open. */
@@ -31,7 +31,7 @@ typedef struct {
     const size_t *lines;
     size_t index; /* the instruction being compiled */
 
-    LLVMTypeRef i1, i8, i32, i64, f64, ptr, text;
+    LLVMTypeRef i1, i8, i32, i64, f64, ptr, text, file;
 
     Slot *slots;
     size_t slot_capacity; /* a power of two */
@@ -77,20 +77,22 @@ static LLVMTypeRef type_of(const CompilerContext *ctx, unsigned type)
         return ctx->f64;
     case FNB_BOOLEAN:
         return ctx->i1;
+    case FNB_FILE:
+        return ctx->file;
     default:
         return ctx->text;
     }
 }
 
 /* The slot's storage for `type`, made in the entry block on first use.
- * Text starts as an empty record, and is empty whenever the slot isn't
- * assigned, so releasing it is always safe. */
+ * Text and files start as empty records, and are empty whenever the slot
+ * isn't assigned, so releasing them is always safe. */
 static LLVMValueRef storage_of(CompilerContext *ctx, Slot *slot, unsigned type)
 {
     if (slot->storage[type] == NULL) {
         LLVMTypeRef held = type_of(ctx, type);
         slot->storage[type] = LLVMBuildAlloca(ctx->allocas, held, "slot");
-        if (type == FNB_TEXT) {
+        if (type == FNB_TEXT || type == FNB_FILE) {
             LLVMBuildStore(ctx->allocas, LLVMConstNull(held), slot->storage[type]);
         }
     }
@@ -129,7 +131,7 @@ static LLVMValueRef location(const CompilerContext *ctx)
 static LLVMValueRef call(CompilerContext *ctx, const char *name, LLVMTypeRef result,
                          LLVMValueRef *arguments, unsigned count)
 {
-    LLVMTypeRef parameters[4];
+    LLVMTypeRef parameters[8];
     for (unsigned i = 0; i < count; i++) {
         parameters[i] = LLVMTypeOf(arguments[i]);
     }
@@ -274,6 +276,10 @@ static void compile_assign(CompilerContext *ctx, const FnbInstruction *instructi
     unsigned type = (unsigned)(instruction->opcode - OP_MEMORY_ASSIGN);
     if (type == FNB_TEXT) {
         storage_of(ctx, slot, type); /* empty already: a slot not assigned holds no text */
+    } else if (type == FNB_FILE) {
+        /* What the handle is used for decides how its file opens (5.6). */
+        CALL(ctx, "festrt_file_assign", nothing(ctx), storage_of(ctx, slot, type),
+             LLVMConstInt(ctx->i32, (instruction->flags & FNB_FILE_USES) >> 8, 0));
     } else {
         store(ctx, slot, type, LLVMConstNull(type_of(ctx, type))); /* the default value (3.3) */
     }
@@ -295,6 +301,72 @@ static void compile_set(CompilerContext *ctx, const FnbInstruction *instruction)
     }
 }
 
+static void compile_set_file(CompilerContext *ctx, const FnbInstruction *instruction)
+{
+    Slot *slot = slot_of(ctx, fnb_operand(instruction, 0));
+    LLVMValueRef file = storage_of(ctx, slot, FNB_FILE);
+    if (instruction->flags & FNB_VALUE_CONSTANT) {
+        LLVMValueRef length = NULL;
+        LLVMValueRef path = constant_text(ctx, fnb_operand(instruction, 1), &length);
+        CALL(ctx, "festrt_file_set_path", nothing(ctx), file, path, length);
+    } else {
+        /* A copy takes the path only: it is a handle of its own (3.8). */
+        Slot *source = slot_of(ctx, fnb_operand(instruction, 1));
+        CALL(ctx, "festrt_file_copy", nothing(ctx), file, storage_of(ctx, source, FNB_FILE));
+    }
+}
+
+/* The text of the slot in operand `index`, whose type is `type`: a text
+ * slot's own buffer, or the value written as `print` shows it. `*made` is
+ * the temporary text to free afterwards, or NULL. */
+static LLVMValueRef written_text(CompilerContext *ctx, const FnbInstruction *instruction,
+                                 size_t index, unsigned type, LLVMValueRef *length,
+                                 LLVMValueRef *made)
+{
+    Slot *slot = slot_of(ctx, fnb_operand(instruction, index));
+    *made = NULL;
+    if (type == FNB_TEXT) {
+        return text_data(ctx, slot, length);
+    }
+    *made = temporary_text(ctx);
+    append(ctx, *made, type, load(ctx, slot, type), NULL);
+    LLVMValueRef data_at = LLVMBuildStructGEP2(ctx->builder, ctx->text, *made, 0, "");
+    LLVMValueRef length_at = LLVMBuildStructGEP2(ctx->builder, ctx->text, *made, 1, "");
+    *length = LLVMBuildLoad2(ctx->builder, ctx->i64, length_at, "");
+    return LLVMBuildLoad2(ctx->builder, ctx->ptr, data_at, "");
+}
+
+static void compile_write(CompilerContext *ctx, const FnbInstruction *instruction)
+{
+    unsigned type = instruction->opcode & 0xF;
+    LLVMValueRef append_flag =
+        LLVMConstInt(ctx->i1, ((instruction->opcode >> 4) & 0xF) == FNB_APPEND, 0);
+    LLVMValueRef length = NULL, made = NULL;
+    LLVMValueRef data = written_text(ctx, instruction, 1, type, &length, &made);
+    if (instruction->flags & FNB_VALUE_CONSTANT) {
+        LLVMValueRef path_length = NULL;
+        LLVMValueRef path = constant_text(ctx, fnb_operand(instruction, 0), &path_length);
+        CALL(ctx, "festrt_path_write", nothing(ctx), path, path_length, data, length,
+             append_flag, location(ctx));
+    } else {
+        Slot *file = slot_of(ctx, fnb_operand(instruction, 0));
+        CALL(ctx, "festrt_file_write", nothing(ctx), storage_of(ctx, file, FNB_FILE), data,
+             length, append_flag, location(ctx));
+    }
+    if (made != NULL) {
+        CALL(ctx, "festrt_text_free", nothing(ctx), made);
+    }
+}
+
+static void compile_read_file(CompilerContext *ctx, const FnbInstruction *instruction)
+{
+    Slot *slot = slot_of(ctx, fnb_operand(instruction, 0));
+    LLVMValueRef length = NULL;
+    LLVMValueRef path = constant_text(ctx, fnb_operand(instruction, 1), &length);
+    CALL(ctx, "festrt_path_read", nothing(ctx), path, length, storage_of(ctx, slot, FNB_TEXT),
+         location(ctx));
+}
+
 static void compile_set_text_parts(CompilerContext *ctx, const FnbInstruction *instruction)
 {
     /* The text is built apart from the slot, which may be one of its parts. */
@@ -309,7 +381,19 @@ static void compile_convert(CompilerContext *ctx, const FnbInstruction *instruct
     unsigned target = instruction->opcode & 0xF;
     Slot *slot = slot_of(ctx, fnb_operand(instruction, 0));
     LLVMValueRef length = NULL;
+    if (source == FNB_FILE) {
+        /* Reads from the handle's position to the end of the file. */
+        Slot *file = slot_of(ctx, fnb_operand(instruction, 1));
+        CALL(ctx, "festrt_file_read", nothing(ctx), storage_of(ctx, file, FNB_FILE),
+             storage_of(ctx, slot, FNB_TEXT), location(ctx));
+        return;
+    }
     LLVMValueRef value = value_operand(ctx, instruction, source, &length);
+    if (target == FNB_FILE) {
+        CALL(ctx, "festrt_file_set_path", nothing(ctx), storage_of(ctx, slot, FNB_FILE), value,
+             length);
+        return;
+    }
 
     if (target == FNB_TEXT) {
         LLVMValueRef text = temporary_text(ctx);
@@ -377,6 +461,9 @@ static void compile_free(CompilerContext *ctx, const FnbInstruction *instruction
     if (slot->storage[FNB_TEXT] != NULL) {
         CALL(ctx, "festrt_text_free", nothing(ctx), slot->storage[FNB_TEXT]);
     }
+    if (slot->storage[FNB_FILE] != NULL) {
+        CALL(ctx, "festrt_file_free", nothing(ctx), slot->storage[FNB_FILE]);
+    }
 }
 
 static void compile_clear(CompilerContext *ctx, const FnbInstruction *instruction)
@@ -387,12 +474,14 @@ static void compile_clear(CompilerContext *ctx, const FnbInstruction *instructio
     LLVMValueRef memset_function = LLVMGetIntrinsicDeclaration(ctx->module, id, overloads, 2);
     /* Every storage the slot has is zeroed: the one in use, and any that
      * held an earlier type. */
-    for (unsigned type = FNB_TEXT; type <= FNB_BOOLEAN; type++) {
+    for (unsigned type = FNB_TEXT; type <= FNB_FILE; type++) {
         if (slot->storage[type] == NULL) {
             continue;
         }
         if (type == FNB_TEXT) {
             CALL(ctx, "festrt_text_clear", nothing(ctx), slot->storage[type]);
+        } else if (type == FNB_FILE) {
+            CALL(ctx, "festrt_file_clear", nothing(ctx), slot->storage[type]);
         }
         /* A volatile memset, which optimization can never remove (6.4). */
         LLVMValueRef arguments[4] = {slot->storage[type], LLVMConstInt(ctx->i8, 0, 0),
@@ -630,6 +719,19 @@ static const InstructionHandler instruction_table[TABLE_SIZE] = {
     [OP_MEMORY_ASSIGN + FNB_INTEGER] = compile_assign,
     [OP_MEMORY_ASSIGN + FNB_DECIMAL] = compile_assign,
     [OP_MEMORY_ASSIGN + FNB_BOOLEAN] = compile_assign,
+    [OP_MEMORY_ASSIGN + FNB_FILE] = compile_assign,
+    [OP_MEMORY_SET_FILE] = compile_set_file,
+    [OP_CONVERT_PAIR(FNB_TEXT, FNB_FILE)] = compile_convert,
+    [OP_CONVERT_PAIR(FNB_FILE, FNB_TEXT)] = compile_convert,
+    [OP_FILE_AS(FNB_WRITE, FNB_TEXT)] = compile_write,
+    [OP_FILE_AS(FNB_WRITE, FNB_INTEGER)] = compile_write,
+    [OP_FILE_AS(FNB_WRITE, FNB_DECIMAL)] = compile_write,
+    [OP_FILE_AS(FNB_WRITE, FNB_BOOLEAN)] = compile_write,
+    [OP_FILE_AS(FNB_APPEND, FNB_TEXT)] = compile_write,
+    [OP_FILE_AS(FNB_APPEND, FNB_INTEGER)] = compile_write,
+    [OP_FILE_AS(FNB_APPEND, FNB_DECIMAL)] = compile_write,
+    [OP_FILE_AS(FNB_APPEND, FNB_BOOLEAN)] = compile_write,
+    [OP_READ_FILE_TEXT] = compile_read_file,
     [OP_MEMORY_SET_TEXT] = compile_set,
     [OP_MEMORY_SET_TEXT_PARTS] = compile_set_text_parts,
     [OP_MEMORY_SET_INTEGER] = compile_set,
@@ -696,6 +798,9 @@ LLVMModuleRef compile_program(LLVMContextRef context, const FnbProgram *program,
     ctx.ptr = LLVMPointerTypeInContext(context, 0);
     LLVMTypeRef fields[3] = {ctx.ptr, ctx.i64, ctx.i64};
     ctx.text = LLVMStructTypeInContext(context, fields, 3, 0);
+    /* libfestrt's FestFile: a path, its length, a descriptor and a state. */
+    LLVMTypeRef file_fields[4] = {ctx.ptr, ctx.i64, ctx.i32, ctx.i32};
+    ctx.file = LLVMStructTypeInContext(context, file_fields, 4, 0);
 
     /* The loader has checked every slot, so the table only needs room for
      * as many slots as there are operands. */
@@ -740,6 +845,10 @@ LLVMModuleRef compile_program(LLVMContextRef context, const FnbProgram *program,
     for (size_t i = 0; i < ctx.slot_capacity; i++) {
         if (ctx.slots[i].id != 0 && ctx.slots[i].storage[FNB_TEXT] != NULL) {
             CALL(&ctx, "festrt_text_free", nothing(&ctx), ctx.slots[i].storage[FNB_TEXT]);
+        }
+        /* Files still open when the program ends are closed (3.8). */
+        if (ctx.slots[i].id != 0 && ctx.slots[i].storage[FNB_FILE] != NULL) {
+            CALL(&ctx, "festrt_file_free", nothing(&ctx), ctx.slots[i].storage[FNB_FILE]);
         }
     }
     LLVMBuildRetVoid(ctx.builder);

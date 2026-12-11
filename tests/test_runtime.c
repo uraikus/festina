@@ -187,10 +187,128 @@ static void comparing_text(void)
     CHECK(festrt_text_compare("a\0b", 3, "a\0c", 3) < 0); /* bytes after a zero count */
 }
 
+static const char *resolved(const char *path, const char *home)
+{
+    static char result[256];
+    const char *problem = NULL;
+    char *made = festrt_resolve_path(path, strlen(path), home, &problem);
+    snprintf(result, sizeof result, "%s", made != NULL ? made : problem);
+    free(made);
+    return result;
+}
+
+static void paths(void)
+{
+    CHECK_STR(resolved("notes.txt", "/home/ann"), "notes.txt");
+    CHECK_STR(resolved("/var/log/app.log", "/home/ann"), "/var/log/app.log");
+    CHECK_STR(resolved("~/reports/notes.txt", "/home/ann"), "/home/ann/reports/notes.txt");
+    CHECK_STR(resolved("~\\reports\\notes.txt", "/home/ann"), "/home/ann/reports/notes.txt");
+    CHECK_STR(resolved("..\\up\\notes.txt", NULL), "../up/notes.txt");
+    /* Only `~/` at the start means home. */
+    CHECK_STR(resolved("~notes", "/home/ann"), "~notes");
+    CHECK_STR(resolved("a/~/b", "/home/ann"), "a/~/b");
+    CHECK_STR(resolved("~", "/home/ann"), "~");
+    CHECK_STR(resolved("~/x", NULL), "can't find the home folder.");
+    CHECK_STR(resolved("~/x", ""), "can't find the home folder.");
+    CHECK_STR(resolved("", "/home/ann"), "the path is empty.");
+    const char *problem = NULL;
+    CHECK(festrt_resolve_path("a\0b", 3, "/home/ann", &problem) == NULL);
+    CHECK_STR(problem, "a path can't hold a zero byte.");
+}
+
+static const char *contents(const char *path)
+{
+    static FestText text;
+    festrt_path_read(path, strlen(path), &text, 0);
+    festrt_append_text(&text, "", 1); /* a terminator, for comparing */
+    return text.data;
+}
+
+static void files(void)
+{
+    const char *path = "build/test_runtime_file.txt";
+    size_t length = strlen(path);
+    festrt_path_write(path, length, "one", 3, false, 0);
+    CHECK_STR(contents(path), "one");
+    festrt_path_write(path, length, "two", 3, true, 0);
+    CHECK_STR(contents(path), "onetwo");
+    festrt_path_write(path, length, "new", 3, false, 0); /* a write replaces everything */
+    CHECK_STR(contents(path), "new");
+    festrt_path_write(path, length, NULL, 0, false, 0);
+    CHECK_STR(contents(path), "");
+
+    /* A handle that is only written empties the file once, when it opens. */
+    FestFile file = {NULL, 0, 0, 0};
+    festrt_path_write(path, length, "old contents", 12, false, 0);
+    festrt_file_assign(&file, FESTRT_FILE_WRITE);
+    festrt_file_set_path(&file, path, length);
+    CHECK_STR(contents(path), "old contents"); /* a path alone touches nothing */
+    festrt_file_write(&file, "ab", 2, false, 0);
+    festrt_file_write(&file, "cd", 2, false, 0);
+    CHECK_STR(contents(path), "abcd");
+    festrt_file_free(&file);
+    CHECK(file.path == NULL && file.path_length == 0 && file.state == 0);
+
+    /* A handle that is read keeps its place. */
+    FestText text = {NULL, 0, 0};
+    festrt_file_assign(&file, FESTRT_FILE_READ);
+    festrt_file_set_path(&file, path, length);
+    festrt_file_read(&file, &text, 0);
+    CHECK(text.length == 4 && memcmp(text.data, "abcd", 4) == 0);
+    festrt_file_read(&file, &text, 0);
+    CHECK(text.length == 0);
+    festrt_file_free(&file);
+
+    /* Read and written: nothing is emptied, and writes follow the reads. */
+    festrt_file_assign(&file, FESTRT_FILE_READ | FESTRT_FILE_WRITE);
+    festrt_file_set_path(&file, path, length);
+    festrt_file_read(&file, &text, 0);
+    festrt_file_write(&file, "ef", 2, false, 0);
+    festrt_file_clear(&file);
+    CHECK_STR(contents(path), "abcdef");
+
+    /* Only appended to: what is there stays. */
+    festrt_file_assign(&file, FESTRT_FILE_APPEND);
+    festrt_file_set_path(&file, path, length);
+    festrt_file_write(&file, "gh", 2, true, 0);
+    CHECK_STR(contents(path), "abcdefgh");
+
+    /* A copy is a handle of its own, and a new path closes the old file. */
+    FestFile copy = {NULL, 0, 0, 0};
+    festrt_file_assign(&copy, FESTRT_FILE_READ);
+    festrt_file_copy(&copy, &file);
+    CHECK(copy.path != file.path && copy.path_length == length);
+    festrt_file_read(&copy, &text, 0);
+    CHECK(text.length == 8);
+    festrt_file_set_path(&file, "build/test_runtime_other.txt", 28);
+    festrt_file_write(&file, "x", 1, true, 0);
+    CHECK_STR(contents(path), "abcdefgh");
+    festrt_file_free(&file);
+    festrt_file_free(&copy);
+    festrt_file_free(&copy); /* freeing an empty handle does nothing */
+    festrt_text_free(&text);
+
+    /* A file with a zero byte and bytes that aren't UTF-8 comes back whole. */
+    festrt_path_write(path, length, "a\0\xFF" "b", 4, false, 0);
+    festrt_path_read(path, length, &text, 0);
+    CHECK(text.length == 4 && memcmp(text.data, "a\0\xFF" "b", 4) == 0);
+    /* A large file, read in more than one piece. */
+    static char big[100000];
+    memset(big, 'z', sizeof big);
+    festrt_path_write(path, length, big, sizeof big, false, 0);
+    festrt_path_read(path, length, &text, 0);
+    CHECK(text.length == sizeof big && text.data[0] == 'z' && text.data[sizeof big - 1] == 'z');
+    festrt_text_free(&text);
+    remove(path);
+    remove("build/test_runtime_other.txt");
+}
+
 void test_runtime(void)
 {
     printed_decimals();
     parsing();
     text_slots();
     comparing_text();
+    paths();
+    files();
 }

@@ -14,6 +14,8 @@ typedef enum {
     FORM_TEXT_CONSTANT, /* a text constant */
     FORM_PARTS,         /* pairs of operands, one pair per text part */
     FORM_SLOT_PARTS,    /* a target text slot, then the pairs */
+    FORM_WRITE,         /* a file slot or a path constant, then the slot to write */
+    FORM_SLOT_CONSTANT, /* a slot of the opcode's type, then a text constant */
     FORM_CONDITIONS,    /* three operands per condition, and a block opens */
     FORM_NONE           /* no operands: ELSE and END */
 } OperandForm;
@@ -25,77 +27,102 @@ typedef struct {
     uint8_t target; /* the type of the slot the instruction works on */
     uint8_t value;  /* FORM_SLOT_VALUE: the type of its value */
     uint16_t flags; /* the flags it may set */
+    uint16_t use;   /* what its file slot must be opened for */
 } OpcodeInfo;
 
 #define CONSTANT FNB_VALUE_CONSTANT
 #define WIDEN FNB_VALUE_WIDEN
 
 static const OpcodeInfo opcodes[] = {
-    {OP_MEMORY_ASSIGN + FNB_TEXT, "MEMORY_ASSIGN_TEXT", FORM_ASSIGN, FNB_TEXT, 0, 0},
-    {OP_MEMORY_ASSIGN + FNB_INTEGER, "MEMORY_ASSIGN_INTEGER", FORM_ASSIGN, FNB_INTEGER, 0, 0},
-    {OP_MEMORY_ASSIGN + FNB_DECIMAL, "MEMORY_ASSIGN_DECIMAL", FORM_ASSIGN, FNB_DECIMAL, 0, 0},
-    {OP_MEMORY_ASSIGN + FNB_BOOLEAN, "MEMORY_ASSIGN_BOOLEAN", FORM_ASSIGN, FNB_BOOLEAN, 0, 0},
+    {OP_MEMORY_ASSIGN + FNB_TEXT, "MEMORY_ASSIGN_TEXT", FORM_ASSIGN, FNB_TEXT, 0, 0, 0},
+    {OP_MEMORY_ASSIGN + FNB_INTEGER, "MEMORY_ASSIGN_INTEGER", FORM_ASSIGN, FNB_INTEGER, 0, 0, 0},
+    {OP_MEMORY_ASSIGN + FNB_DECIMAL, "MEMORY_ASSIGN_DECIMAL", FORM_ASSIGN, FNB_DECIMAL, 0, 0, 0},
+    {OP_MEMORY_ASSIGN + FNB_BOOLEAN, "MEMORY_ASSIGN_BOOLEAN", FORM_ASSIGN, FNB_BOOLEAN, 0, 0, 0},
 
-    {OP_MEMORY_SET_TEXT, "MEMORY_SET_TEXT", FORM_SLOT_VALUE, FNB_TEXT, FNB_TEXT, CONSTANT},
-    {OP_MEMORY_SET_TEXT_PARTS, "MEMORY_SET_TEXT_PARTS", FORM_SLOT_PARTS, FNB_TEXT, 0, 0},
+    {OP_MEMORY_ASSIGN + FNB_FILE, "MEMORY_ASSIGN_FILE", FORM_ASSIGN, FNB_FILE, 0, FNB_FILE_USES,
+     0},
+    {OP_MEMORY_SET_FILE, "MEMORY_SET_FILE", FORM_SLOT_VALUE, FNB_FILE, FNB_FILE, CONSTANT, 0},
+    {OP_CONVERT_PAIR(FNB_TEXT, FNB_FILE), "CONVERT_TEXT_TO_FILE", FORM_SLOT_VALUE, FNB_FILE,
+     FNB_TEXT, CONSTANT, 0},
+    {OP_CONVERT_PAIR(FNB_FILE, FNB_TEXT), "CONVERT_FILE_TO_TEXT", FORM_SLOT_VALUE, FNB_TEXT,
+     FNB_FILE, 0, FNB_FILE_READ},
+    {OP_FILE_AS(FNB_WRITE, FNB_TEXT), "WRITE_TEXT", FORM_WRITE, 0, FNB_TEXT, CONSTANT,
+     FNB_FILE_WRITE},
+    {OP_FILE_AS(FNB_WRITE, FNB_INTEGER), "WRITE_INTEGER", FORM_WRITE, 0, FNB_INTEGER, CONSTANT,
+     FNB_FILE_WRITE},
+    {OP_FILE_AS(FNB_WRITE, FNB_DECIMAL), "WRITE_DECIMAL", FORM_WRITE, 0, FNB_DECIMAL, CONSTANT,
+     FNB_FILE_WRITE},
+    {OP_FILE_AS(FNB_WRITE, FNB_BOOLEAN), "WRITE_BOOLEAN", FORM_WRITE, 0, FNB_BOOLEAN, CONSTANT,
+     FNB_FILE_WRITE},
+    {OP_FILE_AS(FNB_APPEND, FNB_TEXT), "APPEND_TEXT", FORM_WRITE, 0, FNB_TEXT, CONSTANT,
+     FNB_FILE_APPEND},
+    {OP_FILE_AS(FNB_APPEND, FNB_INTEGER), "APPEND_INTEGER", FORM_WRITE, 0, FNB_INTEGER,
+     CONSTANT, FNB_FILE_APPEND},
+    {OP_FILE_AS(FNB_APPEND, FNB_DECIMAL), "APPEND_DECIMAL", FORM_WRITE, 0, FNB_DECIMAL,
+     CONSTANT, FNB_FILE_APPEND},
+    {OP_FILE_AS(FNB_APPEND, FNB_BOOLEAN), "APPEND_BOOLEAN", FORM_WRITE, 0, FNB_BOOLEAN,
+     CONSTANT, FNB_FILE_APPEND},
+    {OP_READ_FILE_TEXT, "READ_FILE_TEXT", FORM_SLOT_CONSTANT, FNB_TEXT, 0, 0, 0},
+    {OP_MEMORY_SET_TEXT, "MEMORY_SET_TEXT", FORM_SLOT_VALUE, FNB_TEXT, FNB_TEXT, CONSTANT, 0},
+    {OP_MEMORY_SET_TEXT_PARTS, "MEMORY_SET_TEXT_PARTS", FORM_SLOT_PARTS, FNB_TEXT, 0, 0, 0},
     {OP_MEMORY_SET_INTEGER, "MEMORY_SET_INTEGER", FORM_SLOT_VALUE, FNB_INTEGER, FNB_INTEGER,
-     CONSTANT},
+     CONSTANT, 0},
     {OP_MEMORY_SET_DECIMAL, "MEMORY_SET_DECIMAL", FORM_SLOT_VALUE, FNB_DECIMAL, FNB_DECIMAL,
-     CONSTANT},
+     CONSTANT, 0},
     {OP_MEMORY_SET_BOOLEAN, "MEMORY_SET_BOOLEAN", FORM_SLOT_VALUE, FNB_BOOLEAN, FNB_BOOLEAN,
-     CONSTANT},
+     CONSTANT, 0},
 
     /* The conversion table of specification.md 3.4, for the types built so far. */
     {OP_CONVERT_PAIR(FNB_TEXT, FNB_INTEGER), "CONVERT_TEXT_TO_INTEGER", FORM_SLOT_VALUE,
-     FNB_INTEGER, FNB_TEXT, CONSTANT},
+     FNB_INTEGER, FNB_TEXT, CONSTANT, 0},
     {OP_CONVERT_PAIR(FNB_TEXT, FNB_DECIMAL), "CONVERT_TEXT_TO_DECIMAL", FORM_SLOT_VALUE,
-     FNB_DECIMAL, FNB_TEXT, CONSTANT},
+     FNB_DECIMAL, FNB_TEXT, CONSTANT, 0},
     {OP_CONVERT_PAIR(FNB_TEXT, FNB_BOOLEAN), "CONVERT_TEXT_TO_BOOLEAN", FORM_SLOT_VALUE,
-     FNB_BOOLEAN, FNB_TEXT, CONSTANT},
+     FNB_BOOLEAN, FNB_TEXT, CONSTANT, 0},
     {OP_CONVERT_PAIR(FNB_INTEGER, FNB_TEXT), "CONVERT_INTEGER_TO_TEXT", FORM_SLOT_VALUE,
-     FNB_TEXT, FNB_INTEGER, CONSTANT},
+     FNB_TEXT, FNB_INTEGER, CONSTANT, 0},
     {OP_CONVERT_PAIR(FNB_INTEGER, FNB_DECIMAL), "CONVERT_INTEGER_TO_DECIMAL", FORM_SLOT_VALUE,
-     FNB_DECIMAL, FNB_INTEGER, CONSTANT},
+     FNB_DECIMAL, FNB_INTEGER, CONSTANT, 0},
     {OP_CONVERT_PAIR(FNB_DECIMAL, FNB_TEXT), "CONVERT_DECIMAL_TO_TEXT", FORM_SLOT_VALUE,
-     FNB_TEXT, FNB_DECIMAL, CONSTANT},
+     FNB_TEXT, FNB_DECIMAL, CONSTANT, 0},
     {OP_CONVERT_PAIR(FNB_DECIMAL, FNB_INTEGER), "CONVERT_DECIMAL_TO_INTEGER", FORM_SLOT_VALUE,
-     FNB_INTEGER, FNB_DECIMAL, CONSTANT},
+     FNB_INTEGER, FNB_DECIMAL, CONSTANT, 0},
     {OP_CONVERT_PAIR(FNB_BOOLEAN, FNB_TEXT), "CONVERT_BOOLEAN_TO_TEXT", FORM_SLOT_VALUE,
-     FNB_TEXT, FNB_BOOLEAN, CONSTANT},
+     FNB_TEXT, FNB_BOOLEAN, CONSTANT, 0},
 
-    {OP_PRINT_TEXT, "PRINT_TEXT", FORM_SLOT, FNB_TEXT, 0, 0},
-    {OP_PRINT_TEXT_CONSTANT, "PRINT_TEXT_CONSTANT", FORM_TEXT_CONSTANT, 0, 0, 0},
-    {OP_PRINT_TEXT_PARTS, "PRINT_TEXT_PARTS", FORM_PARTS, 0, 0, 0},
-    {OP_PRINT_INTEGER, "PRINT_INTEGER", FORM_SLOT, FNB_INTEGER, 0, 0},
-    {OP_PRINT_DECIMAL, "PRINT_DECIMAL", FORM_SLOT, FNB_DECIMAL, 0, 0},
-    {OP_PRINT_BOOLEAN, "PRINT_BOOLEAN", FORM_SLOT, FNB_BOOLEAN, 0, 0},
+    {OP_PRINT_TEXT, "PRINT_TEXT", FORM_SLOT, FNB_TEXT, 0, 0, 0},
+    {OP_PRINT_TEXT_CONSTANT, "PRINT_TEXT_CONSTANT", FORM_TEXT_CONSTANT, 0, 0, 0, 0},
+    {OP_PRINT_TEXT_PARTS, "PRINT_TEXT_PARTS", FORM_PARTS, 0, 0, 0, 0},
+    {OP_PRINT_INTEGER, "PRINT_INTEGER", FORM_SLOT, FNB_INTEGER, 0, 0, 0},
+    {OP_PRINT_DECIMAL, "PRINT_DECIMAL", FORM_SLOT, FNB_DECIMAL, 0, 0, 0},
+    {OP_PRINT_BOOLEAN, "PRINT_BOOLEAN", FORM_SLOT, FNB_BOOLEAN, 0, 0, 0},
 
-    {OP_MEMORY_FREE, "MEMORY_FREE", FORM_RELEASE, 0, 0, 0},
-    {OP_MEMORY_CLEAR, "MEMORY_CLEAR", FORM_RELEASE, 0, 0, 0},
+    {OP_MEMORY_FREE, "MEMORY_FREE", FORM_RELEASE, 0, 0, 0, 0},
+    {OP_MEMORY_CLEAR, "MEMORY_CLEAR", FORM_RELEASE, 0, 0, 0, 0},
 
-    {OP_IF, "IF", FORM_CONDITIONS, 0, 0, 0},
-    {OP_WHILE, "WHILE", FORM_CONDITIONS, 0, 0, 0},
-    {OP_ELSE, "ELSE", FORM_NONE, 0, 0, 0},
-    {OP_END, "END", FORM_NONE, 0, 0, 0},
-    {OP_ADD_INTEGER, "ADD_INTEGER", FORM_SLOT_VALUE, FNB_INTEGER, FNB_INTEGER, CONSTANT},
+    {OP_IF, "IF", FORM_CONDITIONS, 0, 0, 0, 0},
+    {OP_WHILE, "WHILE", FORM_CONDITIONS, 0, 0, 0, 0},
+    {OP_ELSE, "ELSE", FORM_NONE, 0, 0, 0, 0},
+    {OP_END, "END", FORM_NONE, 0, 0, 0, 0},
+    {OP_ADD_INTEGER, "ADD_INTEGER", FORM_SLOT_VALUE, FNB_INTEGER, FNB_INTEGER, CONSTANT, 0},
     {OP_ADD_DECIMAL, "ADD_DECIMAL", FORM_SLOT_VALUE, FNB_DECIMAL, FNB_DECIMAL,
-     CONSTANT | WIDEN},
+     CONSTANT | WIDEN, 0},
     {OP_SUBTRACT_INTEGER, "SUBTRACT_INTEGER", FORM_SLOT_VALUE, FNB_INTEGER, FNB_INTEGER,
-     CONSTANT},
+     CONSTANT, 0},
     {OP_SUBTRACT_DECIMAL, "SUBTRACT_DECIMAL", FORM_SLOT_VALUE, FNB_DECIMAL, FNB_DECIMAL,
-     CONSTANT | WIDEN},
+     CONSTANT | WIDEN, 0},
     {OP_MULTIPLY_INTEGER, "MULTIPLY_INTEGER", FORM_SLOT_VALUE, FNB_INTEGER, FNB_INTEGER,
-     CONSTANT},
+     CONSTANT, 0},
     {OP_MULTIPLY_DECIMAL, "MULTIPLY_DECIMAL", FORM_SLOT_VALUE, FNB_DECIMAL, FNB_DECIMAL,
-     CONSTANT | WIDEN},
-    {OP_DIVIDE_INTEGER, "DIVIDE_INTEGER", FORM_SLOT_VALUE, FNB_INTEGER, FNB_INTEGER, CONSTANT},
+     CONSTANT | WIDEN, 0},
+    {OP_DIVIDE_INTEGER, "DIVIDE_INTEGER", FORM_SLOT_VALUE, FNB_INTEGER, FNB_INTEGER, CONSTANT, 0},
     {OP_DIVIDE_DECIMAL, "DIVIDE_DECIMAL", FORM_SLOT_VALUE, FNB_DECIMAL, FNB_DECIMAL,
-     CONSTANT | WIDEN},
+     CONSTANT | WIDEN, 0},
 
-    {OP_READ_INPUT + FNB_TEXT, "READ_INPUT_TEXT", FORM_SLOT, FNB_TEXT, 0, 0},
-    {OP_READ_INPUT + FNB_INTEGER, "READ_INPUT_INTEGER", FORM_SLOT, FNB_INTEGER, 0, 0},
-    {OP_READ_INPUT + FNB_DECIMAL, "READ_INPUT_DECIMAL", FORM_SLOT, FNB_DECIMAL, 0, 0},
-    {OP_READ_INPUT + FNB_BOOLEAN, "READ_INPUT_BOOLEAN", FORM_SLOT, FNB_BOOLEAN, 0, 0},
+    {OP_READ_INPUT + FNB_TEXT, "READ_INPUT_TEXT", FORM_SLOT, FNB_TEXT, 0, 0, 0},
+    {OP_READ_INPUT + FNB_INTEGER, "READ_INPUT_INTEGER", FORM_SLOT, FNB_INTEGER, 0, 0, 0},
+    {OP_READ_INPUT + FNB_DECIMAL, "READ_INPUT_DECIMAL", FORM_SLOT, FNB_DECIMAL, 0, 0, 0},
+    {OP_READ_INPUT + FNB_BOOLEAN, "READ_INPUT_BOOLEAN", FORM_SLOT, FNB_BOOLEAN, 0, 0, 0},
 };
 
 static const OpcodeInfo *info_of(uint16_t opcode)
@@ -157,6 +184,8 @@ static const char *type_text(unsigned type)
         return "a decimal";
     case FNB_BOOLEAN:
         return "a boolean";
+    case FNB_FILE:
+        return "a file";
     default:
         return "no type";
     }
@@ -249,10 +278,27 @@ static bool typed_slot(Loader *l, uint64_t operand, unsigned needed, uint32_t *s
                                                : HERE "memory %lu isn't assigned.",
                     l->file, (unsigned long)l->index, (unsigned long)*slot);
     }
-    if (needed != 0 && state.tag != needed) {
+    /* A slot's tag is its type, and for a file what it is opened for. */
+    if (needed != 0 && (state.tag & 0xFF) != needed) {
         return FAIL(l, HERE "memory %lu is %s, but %s needs %s.", l->file,
-                    (unsigned long)l->index, (unsigned long)*slot, type_text(state.tag),
+                    (unsigned long)l->index, (unsigned long)*slot, type_text(state.tag & 0xFF),
                     l->info->name, type_text(needed));
+    }
+    return true;
+}
+
+/* A file slot operand whose assign opened it for this instruction's use. */
+static bool file_slot(Loader *l, uint64_t operand, uint32_t *slot)
+{
+    if (!typed_slot(l, operand, FNB_FILE, slot)) {
+        return false;
+    }
+    unsigned use = l->info->use;
+    if (use != 0 && (flow_get(&l->flow, *slot).tag & use) == 0) {
+        return FAIL(l, HERE "memory %lu isn't opened for %s.", l->file, (unsigned long)l->index,
+                    (unsigned long)*slot,
+                    use == FNB_FILE_READ ? "reading" : use == FNB_FILE_WRITE ? "writing"
+                                                                             : "appending");
     }
     return true;
 }
@@ -276,6 +322,7 @@ static bool constant(Loader *l, uint64_t value, unsigned type)
     double decimal;
     switch (type) {
     case FNB_TEXT:
+    case FNB_FILE: /* a path */
         return text_constant(l, value);
     case FNB_BOOLEAN:
         if (value <= 1) {
@@ -393,6 +440,10 @@ static bool check_instruction(Loader *l)
     case FORM_SLOT_PARTS:
         counted = count >= 3 && count % 2 == 1;
         break;
+    case FORM_WRITE:
+    case FORM_SLOT_CONSTANT:
+        counted = count == 2;
+        break;
     case FORM_CONDITIONS:
         counted = count >= FNB_CONDITION_OPERANDS && count % FNB_CONDITION_OPERANDS == 0;
         break;
@@ -456,7 +507,7 @@ static bool check_instruction(Loader *l)
                             : HERE "memory %lu might already be assigned here.",
                         l->file, (unsigned long)l->index, (unsigned long)slot);
         }
-        flow_set(&l->flow, slot, FLOW_LIVE, l->info->target);
+        flow_set(&l->flow, slot, FLOW_LIVE, l->info->target | (flags & FNB_FILE_USES));
         return true;
     case FORM_SLOT:
         return typed_slot(l, operand, l->info->target, &slot);
@@ -480,8 +531,17 @@ static bool check_instruction(Loader *l)
         if (flags & CONSTANT) {
             return constant(l, fnb_operand(&instruction, 1), l->info->value);
         }
+        if (l->info->value == FNB_FILE) {
+            return file_slot(l, fnb_operand(&instruction, 1), &slot);
+        }
         return typed_slot(l, fnb_operand(&instruction, 1),
                           (flags & WIDEN) ? (unsigned)FNB_INTEGER : l->info->value, &slot);
+    case FORM_WRITE:
+        return ((flags & CONSTANT) ? text_constant(l, operand) : file_slot(l, operand, &slot)) &&
+               typed_slot(l, fnb_operand(&instruction, 1), l->info->value, &slot);
+    case FORM_SLOT_CONSTANT:
+        return typed_slot(l, operand, l->info->target, &slot) &&
+               text_constant(l, fnb_operand(&instruction, 1));
     default:
         break;
     }

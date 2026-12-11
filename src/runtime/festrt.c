@@ -1,4 +1,11 @@
+/* open, read and write come from POSIX, not from C11 itself. */
+#define _POSIX_C_SOURCE 200809L
+
 #include "festrt.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 #include <math.h>
 #include <stdio.h>
@@ -16,7 +23,7 @@ void festrt_set_source(const char *file, bool lines)
 
 /* Stops the program: the message goes to standard error after whatever
  * the program has printed so far. Location 0 means no line is known. */
-static void fail(uint32_t location, const char *message)
+static _Noreturn void fail(uint32_t location, const char *message)
 {
     fflush(stdout);
     if (location == 0 && source_lines) {
@@ -481,4 +488,269 @@ bool festrt_read_input_boolean(uint32_t location)
     bool value = festrt_text_to_boolean(line.data, line.length, location);
     festrt_text_free(&line);
     return value;
+}
+
+/* ---- Files (specification.md 3.8) ---- */
+
+#define FILE_OPEN 0x100u
+
+char *festrt_resolve_path(const char *path, uint64_t length, const char *home,
+                          const char **problem)
+{
+    if (length == 0) {
+        *problem = "the path is empty.";
+        return NULL;
+    }
+    if (memchr(path, '\0', (size_t)length) != NULL) {
+        *problem = "a path can't hold a zero byte.";
+        return NULL;
+    }
+    bool from_home = length >= 2 && path[0] == '~' && (path[1] == '/' || path[1] == '\\');
+    if (from_home && (home == NULL || home[0] == '\0')) {
+        *problem = "can't find the home folder.";
+        return NULL;
+    }
+    size_t home_length = from_home ? strlen(home) : 0;
+    size_t skip = from_home ? 1 : 0; /* the `~`; its separator stays */
+    char *resolved = malloc(home_length + (size_t)length - skip + 1);
+    if (resolved == NULL) {
+        *problem = "out of memory.";
+        return NULL;
+    }
+    if (from_home) {
+        memcpy(resolved, home, home_length);
+    }
+    size_t used = home_length;
+    for (uint64_t i = skip; i < length; i++) {
+        resolved[used++] = path[i] == '\\' ? '/' : path[i];
+    }
+    resolved[used] = '\0';
+    return resolved;
+}
+
+/* Stops the program over a file: "can't read notes.txt: it doesn't exist." */
+static void fail_file(uint32_t location, bool writing, const char *path, uint64_t length,
+                      int error)
+{
+    const char *reason = error == ENOENT   ? (writing ? "its folder doesn't exist"
+                                                      : "it doesn't exist")
+                         : error == EACCES ? "permission was denied"
+                         : error == EISDIR ? "it is a folder"
+                                           : strerror(error);
+    size_t shown = length < 400 ? (size_t)length : 400;
+    char message[640];
+    snprintf(message, sizeof message, "can't %s %.*s: %s.", writing ? "write" : "read",
+             (int)shown, path, reason);
+    fail(location, message);
+}
+
+/* Opens `path` for the uses given; returns -1 with errno set, or stops
+ * the program when the path itself can't be used. */
+static int open_path(const char *path, uint64_t length, uint32_t uses, uint32_t location)
+{
+    const char *problem = NULL;
+    char *resolved = festrt_resolve_path(path, length, getenv("HOME"), &problem);
+    if (resolved == NULL) {
+        fail(location, problem);
+    }
+    int flags;
+    if (uses & FESTRT_FILE_READ) {
+        /* Read and written: never emptied, and made if it is missing. */
+        flags = (uses & (FESTRT_FILE_WRITE | FESTRT_FILE_APPEND)) ? O_RDWR | O_CREAT : O_RDONLY;
+    } else if (uses & FESTRT_FILE_WRITE) {
+        flags = O_WRONLY | O_CREAT | O_TRUNC;
+    } else {
+        flags = O_WRONLY | O_CREAT | O_APPEND;
+    }
+    int descriptor;
+    do {
+        descriptor = open(resolved, flags, 0666);
+    } while (descriptor < 0 && errno == EINTR);
+    int error = errno;
+    free(resolved);
+    errno = error;
+    return descriptor;
+}
+
+static void close_descriptor(int descriptor)
+{
+    /* A close is not retried: the descriptor is gone either way. */
+    (void)close(descriptor);
+}
+
+/* Reads to the end of `descriptor` into `text`, replacing what it held. */
+static bool read_all(int descriptor, FestText *text)
+{
+    FestText read_text = {NULL, 0, 0};
+    for (;;) {
+        if (read_text.capacity - read_text.length < 4096) {
+            uint64_t capacity = read_text.capacity ? read_text.capacity * 2 : 8192;
+            char *data = realloc(read_text.data, (size_t)capacity);
+            if (data == NULL) {
+                free(read_text.data);
+                fail(0, "out of memory.");
+            }
+            read_text.data = data;
+            read_text.capacity = capacity;
+        }
+        ssize_t got = read(descriptor, read_text.data + read_text.length,
+                           (size_t)(read_text.capacity - read_text.length));
+        if (got < 0 && errno == EINTR) {
+            continue;
+        }
+        if (got < 0) {
+            int error = errno;
+            free(read_text.data);
+            errno = error;
+            return false;
+        }
+        if (got == 0) {
+            break;
+        }
+        read_text.length += (uint64_t)got;
+    }
+    festrt_text_move(text, &read_text);
+    return true;
+}
+
+static bool write_all(int descriptor, const char *data, uint64_t length)
+{
+    while (length > 0) {
+        ssize_t wrote = write(descriptor, data, (size_t)length);
+        if (wrote < 0 && errno == EINTR) {
+            continue;
+        }
+        if (wrote < 0) {
+            return false;
+        }
+        data += wrote;
+        length -= (uint64_t)wrote;
+    }
+    return true;
+}
+
+void festrt_file_assign(FestFile *file, uint32_t uses)
+{
+    file->path = NULL;
+    file->path_length = 0;
+    file->descriptor = -1;
+    file->state = uses & (FESTRT_FILE_READ | FESTRT_FILE_WRITE | FESTRT_FILE_APPEND);
+}
+
+static void close_file(FestFile *file)
+{
+    if (file->state & FILE_OPEN) {
+        close_descriptor(file->descriptor);
+        file->state &= ~FILE_OPEN;
+        file->descriptor = -1;
+    }
+}
+
+void festrt_file_set_path(FestFile *file, const char *path, uint64_t length)
+{
+    char *copy = NULL;
+    if (length > 0) {
+        copy = malloc((size_t)length);
+        if (copy == NULL) {
+            fail(0, "out of memory.");
+        }
+        memcpy(copy, path, (size_t)length);
+    }
+    close_file(file);
+    free(file->path);
+    file->path = copy;
+    file->path_length = length;
+}
+
+void festrt_file_copy(FestFile *file, const FestFile *source)
+{
+    if (file != source) {
+        festrt_file_set_path(file, source->path, source->path_length);
+    }
+}
+
+void festrt_file_free(FestFile *file)
+{
+    close_file(file);
+    free(file->path);
+    file->path = NULL;
+    file->path_length = 0;
+    file->state = 0;
+    file->descriptor = 0;
+}
+
+void festrt_file_clear(FestFile *file)
+{
+    volatile char *bytes = file->path;
+    for (uint64_t i = 0; i < file->path_length; i++) {
+        bytes[i] = 0;
+    }
+    festrt_file_free(file);
+}
+
+/* Opens the handle's file on its first use. */
+static void need_open(FestFile *file, bool writing, uint32_t location)
+{
+    if (file->state & FILE_OPEN) {
+        return;
+    }
+    if (file->path == NULL) {
+        fail(location, "this file slot has no path yet.");
+    }
+    int descriptor = open_path(file->path, file->path_length, file->state, location);
+    if (descriptor < 0) {
+        fail_file(location, writing, file->path, file->path_length, errno);
+    }
+    file->descriptor = descriptor;
+    file->state |= FILE_OPEN;
+}
+
+void festrt_file_read(FestFile *file, FestText *text, uint32_t location)
+{
+    need_open(file, false, location);
+    if (!read_all(file->descriptor, text)) {
+        fail_file(location, false, file->path, file->path_length, errno);
+    }
+}
+
+void festrt_file_write(FestFile *file, const char *data, uint64_t length, bool append,
+                       uint32_t location)
+{
+    need_open(file, true, location);
+    /* An append goes to the end wherever the handle's position is. */
+    if ((append && lseek(file->descriptor, 0, SEEK_END) < 0 && errno != ESPIPE) ||
+        !write_all(file->descriptor, data, length)) {
+        fail_file(location, true, file->path, file->path_length, errno);
+    }
+}
+
+void festrt_path_read(const char *path, uint64_t path_length, FestText *text,
+                      uint32_t location)
+{
+    int descriptor = open_path(path, path_length, FESTRT_FILE_READ, location);
+    if (descriptor < 0) {
+        fail_file(location, false, path, path_length, errno);
+    }
+    bool ok = read_all(descriptor, text);
+    int error = errno;
+    close_descriptor(descriptor);
+    if (!ok) {
+        fail_file(location, false, path, path_length, error);
+    }
+}
+
+void festrt_path_write(const char *path, uint64_t path_length, const char *data,
+                       uint64_t length, bool append, uint32_t location)
+{
+    int descriptor = open_path(path, path_length, append ? FESTRT_FILE_APPEND : FESTRT_FILE_WRITE,
+                               location);
+    if (descriptor < 0) {
+        fail_file(location, true, path, path_length, errno);
+    }
+    bool ok = write_all(descriptor, data, length);
+    int error = errno;
+    close_descriptor(descriptor);
+    if (!ok) {
+        fail_file(location, true, path, path_length, error);
+    }
 }

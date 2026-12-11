@@ -43,7 +43,13 @@ typedef struct {
     size_t line;
 } Pair;
 
-typedef enum { VALUE_UNKNOWN, VALUE_LITERAL, VALUE_SLOT, VALUE_INPUT } ValueKind;
+typedef enum {
+    VALUE_UNKNOWN,
+    VALUE_LITERAL,
+    VALUE_SLOT,
+    VALUE_INPUT,
+    VALUE_FILE_CONTENTS /* `from file <path>` */
+} ValueKind;
 
 typedef struct {
     ValueKind kind;
@@ -364,6 +370,9 @@ static Value classify(State *s, size_t from, size_t to, bool after_from)
     case SHAPE_INPUT:
         value.kind = VALUE_INPUT;
         break;
+    case SHAPE_FILE_PATH:
+        value.kind = VALUE_FILE_CONTENTS;
+        break;
     case SHAPE_LATER:
         break;
     }
@@ -374,7 +383,7 @@ static Value classify(State *s, size_t from, size_t to, bool after_from)
 static void adopt(State *s, size_t destination, const Value *value)
 {
     Definition *d = &s->definitions[destination];
-    if (value->kind == VALUE_INPUT) {
+    if (value->kind == VALUE_INPUT || value->kind == VALUE_FILE_CONTENTS) {
         d->kind = TYPE_TEXT;
     } else if (value->kind == VALUE_LITERAL) {
         if (is_numeric(value->type)) {
@@ -386,6 +395,14 @@ static void adopt(State *s, size_t destination, const Value *value)
     } else {
         const Definition *source = &s->definitions[value->definition];
         if (source->kind == TYPE_NONE) {
+            d->unknown = true;
+        } else if (source->kind == TYPE_FILE) {
+            /* A file is never inferred: it could mean its path or its contents. */
+            char name[128];
+            error(s, s->line_number,
+                  "%s needs a type first: \"as text\" takes the file's contents, and \"as a "
+                  "file\" its path.",
+                  slot_text(s, d->slot, name, sizeof name));
             d->unknown = true;
         } else {
             d->kind = source->kind;
@@ -482,7 +499,9 @@ static void set_from(State *s, size_t destination, const Value *value)
     }
 
     SlotType source = TYPE_TEXT; /* a line of input is text */
-    if (value->kind == VALUE_LITERAL) {
+    if (value->kind == VALUE_FILE_CONTENTS) {
+        source = TYPE_FILE; /* only text can take a file's contents */
+    } else if (value->kind == VALUE_LITERAL) {
         source = value->type;
     } else if (value->kind == VALUE_SLOT) {
         source = s->definitions[value->definition].kind;

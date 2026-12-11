@@ -43,6 +43,46 @@ void festrt_append_boolean(FestText *text, bool value);
 
 /* ---- Printing: each ends with a line break (specification.md 3.7). ---- */
 
+/* ---- Files (specification.md 3.8) ---- */
+
+/* What a handle is used for, from its assign's flags (5.6). */
+#define FESTRT_FILE_READ 1u
+#define FESTRT_FILE_WRITE 2u
+#define FESTRT_FILE_APPEND 4u
+
+/* A file slot: a path, and the open file once it has been used. All zero
+ * is a slot with no path. */
+typedef struct {
+    char *path; /* as the program gave it; not zero-terminated */
+    uint64_t path_length;
+    int32_t descriptor; /* valid while `state` says the file is open */
+    uint32_t state;     /* the FESTRT_FILE_ uses, and whether it is open */
+} FestFile;
+
+void festrt_file_assign(FestFile *file, uint32_t uses);
+/* Points the handle at a path, closing the file it had open. */
+void festrt_file_set_path(FestFile *file, const char *path, uint64_t length);
+void festrt_file_copy(FestFile *file, const FestFile *source);
+void festrt_file_free(FestFile *file);
+void festrt_file_clear(FestFile *file);
+
+/* Reads from the handle's position to the end, into `text`. */
+void festrt_file_read(FestFile *file, FestText *text, uint32_t location);
+/* Writes at the handle's position, or at the end when `append` is set. */
+void festrt_file_write(FestFile *file, const char *data, uint64_t length, bool append,
+                       uint32_t location);
+/* The same, on a path, opening and closing the file. */
+void festrt_path_read(const char *path, uint64_t path_length, FestText *text,
+                      uint32_t location);
+void festrt_path_write(const char *path, uint64_t path_length, const char *data,
+                       uint64_t length, bool append, uint32_t location);
+
+/* Turns a path as written into one for this system: `\` becomes `/`, and
+ * `~/` the home folder `home`. Returns a new zero-terminated string the
+ * caller frees, or NULL with the reason in `*problem`. */
+char *festrt_resolve_path(const char *path, uint64_t length, const char *home,
+                          const char **problem);
+
 /* Compares two texts byte by byte, which is Unicode order for UTF-8
  * (specification.md 3.10): negative, zero or positive as the first comes
  * before, equals or comes after the second. */

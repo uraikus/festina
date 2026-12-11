@@ -62,6 +62,9 @@ ValueShape value_shape(const VariableRegistry *registry, const char *line, const
             return SHAPE_INPUT;
         }
     }
+    if (after_from && token_is(line, first, "file")) {
+        return SHAPE_FILE_PATH;
+    }
     if (n == 2 && token_is(line, first, "block") && token_is(line, &tokens[from + 1], "quote")) {
         return SHAPE_BLOCK_QUOTE;
     }
@@ -86,8 +89,7 @@ ValueShape value_shape(const VariableRegistry *registry, const char *line, const
     }
     if ((n >= 3 && word_at(line, tokens, to, from + 1, "of")) ||
         (n >= 4 && word_at(line, tokens, to, from + 1, "header") &&
-         word_at(line, tokens, to, from + 2, "of")) ||
-        (after_from && token_is(line, first, "file"))) {
+         word_at(line, tokens, to, from + 2, "of"))) {
         return SHAPE_LATER;
     }
     return SHAPE_TEXT;

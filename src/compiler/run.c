@@ -24,7 +24,9 @@
     F(festrt_text_set) F(festrt_text_copy) F(festrt_text_free) F(festrt_text_clear)      \
     F(festrt_text_move) F(festrt_append_text) F(festrt_append_integer)                   \
     F(festrt_append_decimal) F(festrt_append_boolean) F(festrt_print_text)             \
-    F(festrt_text_compare)               \
+    F(festrt_text_compare) F(festrt_file_assign) F(festrt_file_set_path)                 \
+    F(festrt_file_copy) F(festrt_file_free) F(festrt_file_clear) F(festrt_file_read)     \
+    F(festrt_file_write) F(festrt_path_read) F(festrt_path_write)               \
     F(festrt_print_integer) F(festrt_print_decimal) F(festrt_print_boolean)              \
     F(festrt_text_to_integer) F(festrt_text_to_decimal) F(festrt_text_to_boolean)        \
     F(festrt_decimal_to_integer) F(festrt_read_input_text) F(festrt_read_input_integer)  \

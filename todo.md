@@ -6,7 +6,6 @@ Open work only. The reasoning behind every closed item is in [decisions.md](deci
 
 Each step is written specification first, tests second and implementation last.
 
-1. Files: handles, `write`, `append`, `set … from` and conversions.
 2. Reverse FNB-to-.festl transpilation.
 3. AOT native compilation.
 4. Benchmarks against equivalent C programs.
@@ -28,7 +27,10 @@ Milestone 1 covers text, numbers, assign, set and print. Milestone 2 adds compar
 Open work in `src/compiler/` and `src/runtime/`:
 
 - **Out of memory.** The `out of memory.` failure has no test; it needs an allocator that can be made to fail.
-- **Input line length.** `set … from input` reads a whole line into memory, with no limit.
+- **Input line length.** `set … from input` reads a whole line into memory, with no limit, and a file is read whole the same way.
+- **Text that isn't UTF-8.** Input and files are taken as they come. Decide one rule for both: refuse, or pass through.
+- **File failures without tests.** Permission denied, a path that is a folder, and `~/` through a running program.
+- **Windows.** The runtime's file calls are POSIX; Windows needs its own.
 
 ## Type inference
 
@@ -40,7 +42,7 @@ Open work in `src/transpiler/types.c`:
 
 ## Phase 1
 
-`src/transpiler/phase1.c` writes `assign`, `set … to`, `set … from`, `print`, arithmetic, `free`, `clear`, `if`, `else`, `while` and their blocks. Everything else fails with "can't be transpiled yet" until its step:
+`src/transpiler/phase1.c` writes `assign`, `set … to`, `set … from`, `print`, arithmetic, `write`, `append`, `free`, `clear`, `if`, `else`, `while` and their blocks. Everything else fails with "can't be transpiled yet" until its step:
 
 - `for each` and `stop loop`.
 - The conditions `input remains`, `env has`, `has`, `is empty` and `attempt … failed`.
@@ -50,9 +52,9 @@ Open work in `src/transpiler/types.c`:
 
 ## Phase 2 and FNB
 
-`src/transpiler/phase2.c` compiles `assign`, `set`, `print`, arithmetic, `free`, `clear`, `set … from input`, `if`, `else` and `while` for text, integers, decimals and booleans. Open:
+`src/transpiler/phase2.c` compiles `assign`, `set`, `print`, arithmetic, `write`, `append`, `free`, `clear`, `set … from input`, `if`, `else` and `while` for text, integers, decimals, booleans and files. Open:
 
-- Files, things and groups, and every other statement, fail with "can't be compiled yet" until their steps.
+- Things and groups, and every other statement, fail with "can't be compiled yet" until their steps.
 - Debug metadata (names, comments and source locations) is not written; the header marks it absent.
 - Identical text constants are stored once per use. Share them if file size ever matters.
 - Lock checks and the one-response check (5.5) arrive with the opcodes they concern.

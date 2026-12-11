@@ -17,7 +17,14 @@
 #include "values.h"
 #include "variables.h"
 
-typedef enum { VALUE_BAD, VALUE_READ, VALUE_LITERAL, VALUE_BLOCK_QUOTE, VALUE_INPUT } ValueKind;
+typedef enum {
+    VALUE_BAD,
+    VALUE_READ,
+    VALUE_LITERAL,
+    VALUE_BLOCK_QUOTE,
+    VALUE_INPUT,
+    VALUE_FILE_PATH /* `file <path>`; from..to are the path's tokens */
+} ValueKind;
 
 typedef enum { LITERAL_TEXT, LITERAL_INTEGER, LITERAL_DECIMAL, LITERAL_BOOLEAN } LiteralShape;
 
@@ -41,7 +48,13 @@ typedef struct {
     size_t line_count;
     Diagnostics *out;
     FnbWriter writer;
-    Flow flow; /* each slot's state; an assigned slot's tag is its SlotType */
+    /* Each slot's state. An assigned slot's tag is its SlotType in the low
+     * byte and, for a file, the number of its handle above that. */
+    Flow flow;
+    /* File handles: what each is used for, so its assign can say how to
+     * open it (5.6). Handles that meet where branches join share a parent. */
+    struct FileHandle *handles;
+    size_t handle_count, handle_capacity;
     bool out_of_memory;
     /* The line being read. */
     const char *line;
@@ -49,6 +62,12 @@ typedef struct {
     size_t count;
     size_t line_number;
 } Phase2;
+
+struct FileHandle {
+    size_t parent;      /* itself, or a handle it was joined with */
+    size_t instruction; /* its MEMORY_ASSIGN_FILE */
+    uint16_t uses;      /* FNB_FILE_READ and the like */
+};
 
 static void error(Phase2 *p, const char *format, ...)
 #if defined(__GNUC__)
@@ -107,8 +126,27 @@ static bool live_type(Phase2 *p, uint32_t slot, SlotType *type)
               (unsigned long)slot);
         return false;
     }
-    *type = (SlotType)state.tag;
+    *type = (SlotType)(state.tag & 0xFF);
     return true;
+}
+
+/* The handle that stands for `handle` and every one joined with it. */
+static size_t handle_root(const Phase2 *p, size_t handle)
+{
+    while (p->handles[handle].parent != handle) {
+        handle = p->handles[handle].parent;
+    }
+    return handle;
+}
+
+/* Notes one more use of the file slot's handle. */
+static void use_file(Phase2 *p, uint32_t slot, uint16_t use)
+{
+    FlowState state = flow_get(&p->flow, slot);
+    size_t handle = state.tag >> 8;
+    if (state.status == FLOW_LIVE && handle < p->handle_count) {
+        p->handles[handle_root(p, handle)].uses |= use;
+    }
 }
 
 static unsigned code_of(SlotType type)
@@ -122,6 +160,8 @@ static unsigned code_of(SlotType type)
         return FNB_DECIMAL;
     case TYPE_BOOLEAN:
         return FNB_BOOLEAN;
+    case TYPE_FILE:
+        return FNB_FILE;
     default:
         return 0;
     }
@@ -214,6 +254,11 @@ static Value read_value(Phase2 *p, size_t from, size_t to, bool after_from)
         value.kind = VALUE_INPUT;
         return value;
     }
+    if (after_from && word_at(p, from, "file")) {
+        value.kind = VALUE_FILE_PATH;
+        value.from = from + 1;
+        return value;
+    }
     value.kind = VALUE_LITERAL;
     if (n == 1 && first->kind == TOKEN_NUMBER) {
         bool point = memchr(p->line + first->start, '.', first->length) != NULL;
@@ -296,6 +341,7 @@ static bool literal_constant(Phase2 *p, const Value *value, uint32_t slot, SlotT
 {
     switch (type) {
     case TYPE_TEXT:
+    case TYPE_FILE: /* a path, read like text */
         *constant = literal_text(p, value);
         return true;
     case TYPE_INTEGER:
@@ -331,6 +377,9 @@ static bool is_numeric(SlotType type)
 /* The conversion table of specification.md 3.4, for the types built so far. */
 static bool converts(SlotType source, SlotType target)
 {
+    if (source == TYPE_FILE || target == TYPE_FILE) {
+        return source == TYPE_TEXT || target == TYPE_TEXT; /* a path in, contents out */
+    }
     return source == TYPE_TEXT || target == TYPE_TEXT ||
            (is_numeric(source) && is_numeric(target));
 }
@@ -344,6 +393,8 @@ static unsigned set_opcode(SlotType type)
         return OP_MEMORY_SET_DECIMAL;
     case TYPE_BOOLEAN:
         return OP_MEMORY_SET_BOOLEAN;
+    case TYPE_FILE:
+        return OP_MEMORY_SET_FILE;
     default:
         return OP_MEMORY_SET_TEXT;
     }
@@ -531,7 +582,27 @@ static void statement_assign(Phase2 *p)
         return;
     }
     fnb_use_slot(&p->writer, slot);
-    flow_set(&p->flow, slot, FLOW_LIVE, (uint32_t)type);
+    uint32_t tag = (uint32_t)type;
+    if (type == TYPE_FILE) {
+        if (p->handle_count == p->handle_capacity) {
+            size_t capacity = p->handle_capacity ? p->handle_capacity * 2 : 8;
+            struct FileHandle *handles = realloc(p->handles, capacity * sizeof *handles);
+            if (handles == NULL) {
+                p->out_of_memory = true;
+                return;
+            }
+            p->handles = handles;
+            p->handle_capacity = capacity;
+        }
+        if (p->handle_count >= (UINT32_MAX >> 8)) {
+            p->writer.too_large = true;
+            return;
+        }
+        p->handles[p->handle_count] = (struct FileHandle){
+            p->handle_count, fnb_instruction_count(&p->writer), 0};
+        tag |= (uint32_t)p->handle_count++ << 8;
+    }
+    flow_set(&p->flow, slot, FLOW_LIVE, tag);
     emit1(p, OP_MEMORY_ASSIGN + code_of(type), 0, slot);
 }
 
@@ -568,13 +639,29 @@ static bool statement_set(Phase2 *p, uint32_t *target)
         *target = slot;
         return true;
     case VALUE_INPUT:
-        emit1(p, OP_READ_INPUT + code_of(type), 0, slot);
+        if (type == TYPE_FILE) {
+            error(p, "input can't go into a file slot. Read it into text first.");
+        } else {
+            emit1(p, OP_READ_INPUT + code_of(type), 0, slot);
+        }
+        break;
+    case VALUE_FILE_PATH:
+        if (value.from == value.to) {
+            error(p, "\"set\" needs a path after \"file\".");
+        } else if (type != TYPE_TEXT) {
+            error(p, "can't convert a file to %s.", type_name(type));
+        } else {
+            emit2(p, OP_READ_FILE_TEXT, 0, slot, literal_text(p, &value));
+        }
         break;
     case VALUE_READ:
         if (value.type == type) {
             emit2(p, set_opcode(type), 0, slot, value.slot);
         } else if (from ? converts(value.type, type)
                         : (type == TYPE_DECIMAL && value.type == TYPE_INTEGER)) {
+            if (value.type == TYPE_FILE) {
+                use_file(p, value.slot, FNB_FILE_READ); /* its contents are read */
+            }
             emit2(p, OP_CONVERT_PAIR(code_of(value.type), code_of(type)), 0, slot, value.slot);
         } else if (from) {
             error(p, "can't convert %s to %s.", type_name(value.type), type_name(type));
@@ -689,6 +776,74 @@ static void statement_arithmetic(Phase2 *p, Keyword verb)
             emit2(p, opcode, FNB_VALUE_CONSTANT, slot, constant);
         }
     }
+}
+
+/* write <read> to file <path>, write <read> to memory N, and the same
+ * for append (specification.md 3.8). */
+static void statement_write(Phase2 *p, Keyword verb)
+{
+    const char *word = keyword_text(verb);
+    /* The slot to write is a read, `get memory N as <type>`, so its `to`
+     * comes after at least five tokens. */
+    size_t to = p->count;
+    for (size_t i = 5; i < p->count; i++) {
+        if (word_at(p, i, "to")) {
+            to = i;
+            break;
+        }
+    }
+    uint32_t slot = 0, target = 0;
+    SlotType type = TYPE_NONE, target_type = TYPE_NONE;
+    if (to == p->count) {
+        if (p->count >= 3 && slot_at(p, 1, &slot)) {
+            error(p, ".festl reads a slot with \"get memory %lu as <type>\".",
+                  (unsigned long)slot);
+        } else {
+            error(p, "\"%s\" needs a slot to write, then \"to\".", word);
+        }
+        return;
+    }
+    int got = read_get(p, p->line, p->tokens, 1, to, &slot, &type);
+    if (got == 0) {
+        error(p, "\"%s\" needs a slot to write, then \"to\".", word);
+    }
+    if (got <= 0) {
+        return;
+    }
+    bool to_path = word_at(p, to + 1, "file");
+    if (!to_path && !(slot_at(p, to + 1, &target) && to + 3 == p->count)) {
+        error(p, "\"%s\" needs \"file\" and a path, or a file slot, after \"to\".", word);
+        return;
+    }
+    if (to_path && to + 2 >= p->count) {
+        error(p, "\"%s\" needs a path after \"file\".", word);
+        return;
+    }
+    if (type != TYPE_TEXT && type != TYPE_INTEGER && type != TYPE_DECIMAL &&
+        type != TYPE_BOOLEAN) {
+        error(p, "memory %lu is %s and can't be written. Copy its contents into a text slot "
+                 "first.",
+              (unsigned long)slot, type_name(type));
+        return;
+    }
+    unsigned opcode = (unsigned)OP_FILE +
+                      (verb == KW_WRITE ? (unsigned)FNB_WRITE : (unsigned)FNB_APPEND) * 16u +
+                      code_of(type);
+    if (to_path) {
+        Value path = {VALUE_LITERAL, 0, TYPE_NONE, LITERAL_TEXT, to + 2, p->count};
+        emit2(p, opcode, FNB_VALUE_CONSTANT, literal_text(p, &path), slot);
+        return;
+    }
+    if (!live_type(p, target, &target_type)) {
+        return;
+    }
+    if (target_type != TYPE_FILE) {
+        error(p, "\"%s\" needs a file slot after \"to\", but memory %lu is %s.", word,
+              (unsigned long)target, type_name(target_type));
+        return;
+    }
+    use_file(p, target, verb == KW_WRITE ? FNB_FILE_WRITE : FNB_FILE_APPEND);
+    emit2(p, opcode, 0, target, slot);
 }
 
 static void statement_release(Phase2 *p, Keyword verb)
@@ -842,8 +997,18 @@ static void state_problem(void *context, FlowProblem problem, uint32_t slot, uin
     unsigned long number = slot;
     switch (problem) {
     case FLOW_CONFLICT:
+        if ((first & 0xFF) == TYPE_FILE && (second & 0xFF) == TYPE_FILE) {
+            /* Two file assigns that meet are one handle from here on, and
+             * open the same way. */
+            size_t a = handle_root(p, first >> 8), b = handle_root(p, second >> 8);
+            if (a != b) {
+                p->handles[a].parent = b;
+                p->handles[b].uses |= p->handles[a].uses;
+            }
+            break;
+        }
         error(p, "memory %lu is %s in one branch but %s in the other.", number,
-              type_name((SlotType)first), type_name((SlotType)second));
+              type_name((SlotType)(first & 0xFF)), type_name((SlotType)(second & 0xFF)));
         break;
     case FLOW_LOOP_ASSIGNED:
         error(p, "memory %lu is assigned inside the loop but not freed before it repeats.",
@@ -884,6 +1049,10 @@ static void compile_statement(Phase2 *p, LineReader *reader, TokenList *scratch)
     case KW_MULTIPLY:
     case KW_DIVIDE:
         statement_arithmetic(p, match.keyword);
+        break;
+    case KW_WRITE:
+    case KW_APPEND:
+        statement_write(p, match.keyword);
         break;
     case KW_FREE:
     case KW_CLEAR:
@@ -1021,6 +1190,11 @@ bool transpile_phase2_located(const char *file, const char *festl, size_t length
         token_list_free(&scratch);
     }
 
+    /* Each file assign now knows everything its handle is used for. */
+    for (size_t i = 0; i < p.handle_count; i++) {
+        fnb_set_flags(&p.writer, p.handles[i].instruction, p.handles[handle_root(&p, i)].uses);
+    }
+    free(p.handles);
     bool ok = out->count == before && !p.out_of_memory && !out->out_of_memory;
     if (ok && !fnb_finish(&p.writer, fnb, fnb_length)) {
         ok = false;

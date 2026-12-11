@@ -187,9 +187,9 @@ static void instructions(void)
 
     /* Types the build has no handler for yet. */
     begin();
-    EMIT(OP_MEMORY_ASSIGN + FNB_FILE, 0, 1);
+    EMIT(OP_MEMORY_ASSIGN + FNB_THING, 0, 1);
     finish(1);
-    rejected("app.fnb, instruction 0: unknown opcode 0x0105.");
+    rejected("app.fnb, instruction 0: unknown opcode 0x0106.");
     begin();
     EMIT(OP_CONVERT_PAIR(FNB_BOOLEAN, FNB_INTEGER), 0, 1, 2);
     finish(2);
@@ -575,6 +575,94 @@ static void states_across_blocks(void)
     loads();
 }
 
+static void files(void)
+{
+    uint64_t path;
+#define FILE_PROGRAM(uses)                                                               \
+    begin();                                                                             \
+    path = fnb_text(&writer, "notes.txt", 9);                                            \
+    EMIT(OP_MEMORY_ASSIGN + FNB_TEXT, 0, 1);                                             \
+    EMIT(OP_MEMORY_ASSIGN + FNB_FILE, uses, 2);                                          \
+    EMIT(OP_MEMORY_SET_FILE, FNB_VALUE_CONSTANT, 2, path)
+
+    FILE_PROGRAM(FNB_FILE_READ | FNB_FILE_WRITE | FNB_FILE_APPEND);
+    EMIT(OP_CONVERT_PAIR(FNB_FILE, FNB_TEXT), 0, 1, 2);
+    EMIT(OP_CONVERT_PAIR(FNB_TEXT, FNB_FILE), 0, 2, 1);
+    EMIT(OP_FILE_AS(FNB_WRITE, FNB_TEXT), 0, 2, 1);
+    EMIT(OP_FILE_AS(FNB_APPEND, FNB_TEXT), FNB_VALUE_CONSTANT, path, 1);
+    EMIT(OP_READ_FILE_TEXT, 0, 1, path);
+    EMIT(OP_MEMORY_ASSIGN + FNB_FILE, 0, 3);
+    EMIT(OP_MEMORY_SET_FILE, 0, 3, 2);
+    EMIT(OP_MEMORY_CLEAR, 0, 2);
+    finish(3);
+    loads();
+
+    /* A handle can only be used the way its assign opened it. */
+    FILE_PROGRAM(FNB_FILE_WRITE);
+    EMIT(OP_CONVERT_PAIR(FNB_FILE, FNB_TEXT), 0, 1, 2);
+    finish(2);
+    rejected("app.fnb, instruction 3: memory 2 isn't opened for reading.");
+    FILE_PROGRAM(FNB_FILE_READ);
+    EMIT(OP_FILE_AS(FNB_WRITE, FNB_TEXT), 0, 2, 1);
+    finish(2);
+    rejected("app.fnb, instruction 3: memory 2 isn't opened for writing.");
+    FILE_PROGRAM(FNB_FILE_WRITE);
+    EMIT(OP_FILE_AS(FNB_APPEND, FNB_TEXT), 0, 2, 1);
+    finish(2);
+    rejected("app.fnb, instruction 3: memory 2 isn't opened for appending.");
+
+    /* Only a file assign has those flags, and only those. */
+    begin();
+    EMIT(OP_MEMORY_ASSIGN + FNB_TEXT, FNB_FILE_READ, 1);
+    finish(1);
+    rejected("app.fnb, instruction 0: the instruction is damaged.");
+    begin();
+    EMIT(OP_MEMORY_ASSIGN + FNB_FILE, 0x0800, 1);
+    finish(1);
+    rejected("app.fnb, instruction 0: the instruction is damaged.");
+
+    FILE_PROGRAM(FNB_FILE_WRITE);
+    EMIT(OP_FILE_AS(FNB_WRITE, FNB_TEXT), 0, 1, 1);
+    finish(2);
+    rejected("app.fnb, instruction 3: memory 1 is text, but WRITE_TEXT needs a file.");
+    FILE_PROGRAM(FNB_FILE_WRITE);
+    EMIT(OP_FILE_AS(FNB_WRITE, FNB_INTEGER), 0, 2, 1);
+    finish(2);
+    rejected("app.fnb, instruction 3: memory 1 is text, but WRITE_INTEGER needs an integer.");
+    FILE_PROGRAM(FNB_FILE_WRITE);
+    EMIT(OP_FILE_AS(FNB_WRITE, FNB_FILE), 0, 2, 2);
+    finish(2);
+    rejected("app.fnb, instruction 3: unknown opcode 0x0515.");
+    FILE_PROGRAM(FNB_FILE_WRITE);
+    EMIT(OP_FILE_AS(FNB_WRITE, FNB_TEXT), FNB_VALUE_CONSTANT, (uint64_t)500 << 32, 1);
+    finish(2);
+    rejected("app.fnb, instruction 3: its text lies outside the file.");
+    FILE_PROGRAM(FNB_FILE_WRITE);
+    EMIT(OP_READ_FILE_TEXT, 0, 2, path);
+    finish(2);
+    rejected("app.fnb, instruction 3: memory 2 is a file, but READ_FILE_TEXT needs text.");
+    FILE_PROGRAM(FNB_FILE_WRITE);
+    EMIT(OP_READ_FILE_TEXT, 0, 1);
+    finish(2);
+    rejected("app.fnb, instruction 3: READ_FILE_TEXT has the wrong number of operands.");
+    FILE_PROGRAM(FNB_FILE_WRITE);
+    EMIT(OP_PRINT_TEXT_PARTS, 0, FNB_FILE, 2);
+    finish(2);
+    rejected("app.fnb, instruction 3: its constant is damaged.");
+
+    /* Handles that meet where branches join must open the same way. */
+    begin();
+    EMIT(OP_MEMORY_ASSIGN + FNB_INTEGER, 0, 1);
+    EMIT(OP_IF, 0, OP_COMPARE_AS(FNB_EQUALS, FNB_INTEGER), 1, 1);
+    EMIT(OP_MEMORY_ASSIGN + FNB_FILE, FNB_FILE_READ, 2);
+    none(OP_ELSE);
+    EMIT(OP_MEMORY_ASSIGN + FNB_FILE, FNB_FILE_WRITE, 2);
+    none(OP_END);
+    finish(2);
+    rejected("app.fnb, instruction 5: memory 2 has a different state on each path.");
+#undef FILE_PROGRAM
+}
+
 static void damage_everywhere(void)
 {
     const char *festl = "assign memory 1 as an integer\nassign memory 2 as text\n"
@@ -636,6 +724,7 @@ void test_fnb_load(void)
     blocks();
     conditions();
     states_across_blocks();
+    files();
     damage_everywhere();
     fnb_writer_free(&writer);
     diagnostics_free(&diagnostics);

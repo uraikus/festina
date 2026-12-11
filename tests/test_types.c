@@ -404,6 +404,32 @@ static void branches_and_loops(void)
               6, "$x is text in one branch but a boolean in the other.");
 }
 
+static void files(void)
+{
+    infer("assign $f as a file\n"
+          "assign $t as text\n"
+          "assign $u\n"
+          "set $f to /notes/today.txt\n"
+          "set $f from $t\n"
+          "set $t from $f\n"
+          "set $u from file notes.txt\n"
+          "assign $g as a file\n"
+          "set $g to $f\n");
+    no_errors();
+    CHECK(type_of("f") == TYPE_FILE && type_of("u") == TYPE_TEXT && type_of("g") == TYPE_FILE);
+    one_error("assign $f as a file\nassign $n as a number\nset $n from $f\n", 3,
+              "can't convert a file to a number.");
+    one_error("assign $b as a boolean\nset $b from file x.txt\n", 2,
+              "can't convert a file to a boolean.");
+    one_error("assign $f as a file\nassign $t as text\nset $f to $t\n", 3,
+              "$f is a file but received text.");
+    one_error("assign $f as a file\nassign $n as a number\nset $f from $n\n", 3,
+              "can't convert a number to a file.");
+    one_error("assign $f as a file\nassign $x\nset $x to $f\n", 3,
+              "$x needs a type first: \"as text\" takes the file's contents, and \"as a "
+              "file\" its path.");
+}
+
 void test_types(void)
 {
     variables_init(&registry);
@@ -421,6 +447,7 @@ void test_types(void)
     statement_errors();
     text_keeps_its_words();
     branches_and_loops();
+    files();
     diagnostics_free(&diagnostics);
     types_free(&table);
     variables_free(&registry);

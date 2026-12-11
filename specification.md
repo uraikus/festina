@@ -231,11 +231,13 @@ set memory 3 from memory 2
 
 `write <slot> to file <path>` writes the slot's contents to that path, and `write <slot> to <file slot>` writes to the path a file slot holds; any other kind of destination slot is a compile error. In `write`, the word after `to` marks the destination: `file` for a literal path, `$` or `memory` for a file slot. `set <file slot> to <path>` points a file slot at a path, and `set <text slot> from <file slot>` reads the file's contents into text.
 
-**File handles.** A file slot holds a handle. `set $myfile to /notes.txt` binds it to a path without touching the disk. The file opens on its first operation and stays open, keeping its position, so each operation continues where the last one stopped; `set <text slot> from <file slot>` reads from that position to the end. The transpiler sees every operation each file slot gets, and opens it read-only, write-only or read-write to match.
+**File handles.** A file slot holds a handle. `set $myfile to /notes.txt` binds it to a path without touching the disk. The file opens on its first operation and stays open, keeping its position, so each operation continues where the last one stopped; `set <text slot> from <file slot>` reads from that position to the end. The transpiler sees every operation a file slot gets between its `assign` and its `free`, and opens it to match: read-only when it is only read, write-only when it is only written, and read-write when it is both. A handle that is only appended to opens for appending and never empties the file. Files are written straight through, with no buffer of their own.
 
-`free` flushes and closes the file, and `clear` also zeroes the path and any buffered data; neither deletes the file on disk. Setting a new path closes the old file first, and files still open when the program ends are closed automatically. Definite assignment makes using a closed handle, or closing one twice, a compile error.
+`free` closes the file, and `clear` also zeroes the path; neither deletes the file on disk. Using a handle that has no path yet fails while running. `set $copy to $myfile` copies the path only: the copy is a handle of its own, not yet open, with its own position. Setting a new path closes the old file first, and files still open when the program ends are closed automatically. Definite assignment makes using a closed handle, or closing one twice, a compile error.
 
-**Writing and appending.** `write $x to file /path` replaces the file's whole contents. Through a handle, `write` goes at the handle's position: a write-only handle empties the file when it opens, so the first write replaces the old contents and each later write follows the one before, while a read-write handle never empties the file, so writes land where reading left off. `append` adds to the end of the file without reading it, through a path or a handle. Missing folders are never created, so writing into one fails while the program runs.
+**Writing and appending.** `write $x to file /path` replaces the file's whole contents. Through a handle, `write` goes at the handle's position: a write-only handle empties the file when it opens, so the first write replaces the old contents and each later write follows the one before, while a read-write handle never empties the file, so writes land where reading left off. `append` adds to the end of the file without reading it, through a path or a handle. Either creates the file when it doesn't exist. Missing folders are never created, so writing into one fails while the program runs.
+
+`write` and `append` take a slot that holds text, a number or a boolean, written as `print` shows it, with no line break added. A file slot can't be written: copy its contents into a text slot first.
 
 ```
 write $report to file /notes.txt
@@ -245,7 +247,9 @@ append $line to $logfile
 
 **Paths.** A relative path such as `notes.txt` is found from the working directory, the folder `festina` or the compiled program runs from. `~/` at the start means the home folder and `../` means the parent folder. `/` and `\` both work as separators on every platform, so `~/reports/notes.txt` and `~\reports\notes.txt` name the same file anywhere.
 
-A path that starts with `/` or a drive letter such as `C:` is absolute and only makes sense on its own platform, so portable programs use relative or `~/` paths. On Linux and macOS, a file name therefore cannot contain a literal backslash.
+A path written after `file` is literal text, read like the text after `set … to`; a path built from values goes into a text slot and from there into a file slot with `set $myfile from $path`. A path that starts with `/` or a drive letter such as `C:` is absolute and only makes sense on its own platform, so portable programs use relative or `~/` paths. On Linux and macOS, a file name therefore cannot contain a literal backslash.
+
+A slot assigned without a type can't take its type from a file slot, since that could mean its path or its contents; it must say `as text` or `as a file` first. A line of input can't go straight into a file slot; read it into text first.
 
 `set <text slot> from file <path>` reads a whole file straight into text, with no file slot:
 
@@ -1201,13 +1205,14 @@ This is the master list of FNB opcodes; the dispatch table and every example fol
 | Set | 0x02 | MEMORY\_SET\_TEXT 1, MEMORY\_SET\_TEXT\_PARTS 2, MEMORY\_SET\_INTEGER 3, MEMORY\_SET\_DECIMAL 4, MEMORY\_SET\_BOOLEAN 5, MEMORY\_SET\_FILE 6 |
 | Convert | 0x03 | The source's type code in the high four bits and the target's in the low four: CONVERT\_TEXT\_TO\_INTEGER is 0x0312 |
 | Output | 0x04 | PRINT\_TEXT 1, PRINT\_TEXT\_CONSTANT 2, PRINT\_TEXT\_PARTS 3, PRINT\_INTEGER 4, PRINT\_DECIMAL 5, PRINT\_BOOLEAN 6, PRINT\_THING 7, PRINT\_GROUP 8 |
+| Files | 0x05 | The operation in the high four bits (WRITE 1, APPEND 2, READ\_FILE 3) and the value's type code in the low four: WRITE\_TEXT is 0x0511, APPEND\_BOOLEAN 0x0524 and READ\_FILE\_TEXT 0x0531 |
 | Memory | 0x06 | MEMORY\_FREE 1, MEMORY\_CLEAR 2 |
 | Control | 0x07 | IF 1, WHILE 2, FOR\_EACH 3, ELSE 4, END 5, STOP\_LOOP 6, LOOP\_INDEX 7 |
 | Comparison | 0x08 | The comparison in the high four bits (EQUALS 1, DOES\_NOT\_EQUAL 2, GREATER\_THAN 3, LESS\_THAN 4, GREATER\_EQUAL 5, LESS\_EQUAL 6) and the type code in the low four: GREATER\_THAN\_INTEGER is 0x0832. Booleans have only EQUALS and DOES\_NOT\_EQUAL |
 | Arithmetic | 0x09 | ADD\_INTEGER 1, ADD\_DECIMAL 2, SUBTRACT\_INTEGER 3, SUBTRACT\_DECIMAL 4, MULTIPLY\_INTEGER 5, MULTIPLY\_DECIMAL 6, DIVIDE\_INTEGER 7, DIVIDE\_DECIMAL 8 |
 | Input | 0x0A | READ\_INPUT\_TEXT 1, READ\_INPUT\_INTEGER 2, READ\_INPUT\_DECIMAL 3, READ\_INPUT\_BOOLEAN 4, PRINT\_INPUT\_LINE 5 |
 
-Files take 0x05; the other families get their numbers when they are built.
+The other families get their numbers when they are built.
 
 **Operands.** Each of these instructions takes the operands listed, in order:
 
@@ -1219,6 +1224,8 @@ Files take 0x05; the other families get their numbers when they are built.
 | PRINT\_TEXT\_CONSTANT | A text constant |
 | MEMORY\_SET\_TEXT\_PARTS | The target slot, then two operands per part |
 | PRINT\_TEXT\_PARTS | Two operands per part |
+| WRITE\_…, APPEND\_… | The destination, a file slot or, when flag bit 0 is set, a path as a text constant; then the slot to write |
+| READ\_FILE\_TEXT | The target text slot, then the path as a text constant |
 | IF, WHILE | Three operands per condition (5.4) |
 | ELSE, END | None |
 
@@ -1230,7 +1237,7 @@ A part's first operand is its kind: 0 for a text constant, or the type code of a
 
 **Interpolated text.** MEMORY\_SET\_TEXT\_PARTS takes the target slot, then a list of parts. Each part is two operands: its kind, then a packed text constant or a slot ID whose value is converted to text. The compiler adds up the lengths, allocates once and copies the parts in order.
 
-**File modes.** Each MEMORY\_ASSIGN\_FILE carries its slot's open mode (read, write or both) in its instruction flags, so libfestrt never switches modes.
+**File modes.** Each MEMORY\_ASSIGN\_FILE carries what its handle is used for in its instruction flags, so libfestrt never switches modes: bit 8 for reading, bit 9 for writing and bit 10 for appending. Assigns of one slot that meet where branches join carry the same bits, and the loader rejects a use the bits don't allow. MEMORY\_SET\_FILE takes a path as a text constant, or a file slot whose path it copies; CONVERT\_TEXT\_TO\_FILE takes the path from text, and CONVERT\_FILE\_TO\_TEXT reads the file.
 
 **Arithmetic.** ADD, SUBTRACT, MULTIPLY and DIVIDE take the target slot and a value, a slot or a constant marked by the instruction flags. The integer forms use LLVM's overflow-checking intrinsics, and DIVIDE tests for a zero divisor, so either problem fails while running instead of wrapping silently.
 
@@ -1291,6 +1298,14 @@ report.fest, line 12: can't convert 'abc' to an integer.
 | Nothing after `to` or `from` | `"set" needs a value after "to".` |
 | Arithmetic on a slot that holds no number | `"add" needs a number slot, but $greeting is text.` |
 | Arithmetic with a value that is no number | `"add" needs a number, but received text.` |
+| `write` or `append` with anything but a slot before `to` | `"write" needs a slot to write, then "to".` |
+| `write` or `append` whose destination is neither `file <path>` nor a slot | `"write" needs "file" and a path, or a file slot, after "to".` |
+| `file` with no path after it | `"write" needs a path after "file".` |
+| A destination slot that is no file | `"write" needs a file slot after "to", but $total is an integer.` |
+| Writing a file slot, a thing or a group | `$log is a file and can't be written. Copy its contents into a text slot first.` |
+| `set … from file <path>` into a slot that isn't text | `can't convert a file to an integer.` |
+| An untyped slot whose first value is a file slot | `$copy needs a type first: "as text" takes the file's contents, and "as a file" its path.` |
+| A line of input set into a file slot | `input can't go into a file slot. Read it into text first.` |
 | A slot assigned while it is already assigned | `$total is already assigned.` |
 | A slot used, freed or cleared where only some paths leave it assigned | `$total might not be assigned here.` |
 | A slot assigned where only some paths leave it freed | `$total might already be assigned here.` |
@@ -1351,6 +1366,7 @@ report.fest, line 12: can't convert 'abc' to an integer.
 | An ELSE outside an IF, a second ELSE, or an END with nothing to close | `ELSE has no IF to belong to.` or `END has nothing to close.` |
 | A block still open where the file ends, reported without an instruction | `a block is never closed.` |
 | A slot assigned while assigned, or assigned or used where only some paths assign it | `memory 2 is already assigned.`, `memory 2 might already be assigned here.` or `memory 2 might not be assigned here.` |
+| A file slot used in a way its assign's flags don't allow | `memory 2 isn't opened for reading.`, `… for writing.` or `… for appending.` |
 | A slot that branches leave with different types, or whose state changes across a loop body | `memory 2 has a different state on each path.` |
 
 **Run-time failures.** These stop the program (7), each after `program.fest, line N: `, or after `program.fnb, instruction N: ` when the file carries no source lines:
@@ -1362,6 +1378,11 @@ report.fest, line 12: can't convert 'abc' to an integer.
 | An integer result past 64 bits | `the result is too large for an integer.` |
 | Dividing by zero | `can't divide by zero.` |
 | Reading input when none remains | `there is no more input to read.` |
+| A file that can't be read | `can't read notes.txt: it doesn't exist.` |
+| A file that can't be written | `can't write reports/notes.txt: its folder doesn't exist.` |
+| Other reasons a file can't be read or written | `…: permission was denied.`, `…: it is a folder.`, or the operating system's own words |
+| A handle used before it has a path | `this file slot has no path yet.` |
+| A path that is empty, holds a zero byte, or starts with `~/` when the home folder isn't known | `the path is empty.`, `a path can't hold a zero byte.` or `can't find the home folder.` |
 | No memory left | `out of memory.` |
 
 ## 6. FNB compiler and LLVM backend

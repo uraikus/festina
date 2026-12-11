@@ -1,0 +1,9 @@
+assign memory 1 as text
+assign memory 2 as a file
+assign memory 3 as an integer
+write get memory 1 as text to file out.txt
+append get memory 3 as an integer to memory 2
+set memory 2 to notes.txt
+set memory 2 from get memory 1 as text
+set memory 1 from get memory 2 as a file
+set memory 1 from file ~/notes and more.txt

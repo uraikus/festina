@@ -1,0 +1,2 @@
+assign $t as text
+write $t to file no_such_folder/x.txt

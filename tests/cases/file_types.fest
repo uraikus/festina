@@ -1,0 +1,8 @@
+assign $t as text
+assign $f as a file
+assign $n as an integer
+set $n from $f
+set $n from file x.txt
+set $f to $t
+assign $copy
+set $copy from $f

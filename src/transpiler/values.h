@@ -20,6 +20,7 @@ typedef enum {
     SHAPE_BOOLEAN,     /* true or false */
     SHAPE_BLOCK_QUOTE, /* `block quote`, opening a block */
     SHAPE_INPUT,       /* `input`, after `from` */
+    SHAPE_FILE_PATH,   /* `file <path>`, after `from`; the path may be missing */
     SHAPE_LATER        /* a form that later build steps add */
 } ValueShape;
 

@@ -112,6 +112,18 @@ static size_t aligned(size_t offset)
     return (offset + 7) & ~(size_t)7;
 }
 
+size_t fnb_instruction_count(const FnbWriter *writer)
+{
+    return writer->instruction_bytes / FNB_INSTRUCTION_SIZE;
+}
+
+void fnb_set_flags(FnbWriter *writer, size_t instruction, uint16_t flags)
+{
+    if (instruction < fnb_instruction_count(writer)) {
+        store(writer->instructions + instruction * FNB_INSTRUCTION_SIZE + 2, flags, 2);
+    }
+}
+
 bool fnb_finish(FnbWriter *writer, uint8_t **bytes, size_t *length)
 {
     *bytes = NULL;

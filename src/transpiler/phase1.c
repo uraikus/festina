@@ -343,11 +343,31 @@ static bool statement_set(Phase1 *p)
         error(p, "this value can't be transpiled yet.");
         return false;
     }
-
+    if (shape == SHAPE_INPUT && type == TYPE_FILE) {
+        error(p, "input can't go into a file slot. Read it into text first.");
+        return false;
+    }
+    if (shape == SHAPE_FILE_PATH && connector + 2 >= p->count) {
+        error(p, "\"set\" needs a path after \"file\".");
+        return false;
+    }
+    if (shape == SHAPE_FILE_PATH && type != TYPE_TEXT) {
+        error(p, "can't convert a file to %s.", type_name(type));
+        return false;
+    }
     size_t mark = p->buffer.length;
     put_text(&p->buffer, "set ");
     put_slot(&p->buffer, slot);
     put_text(&p->buffer, from ? " from " : " to ");
+    if (shape == SHAPE_FILE_PATH) {
+        put_text(&p->buffer, "file ");
+        if (put_literal(p, connector + 2, p->count)) {
+            put_text(&p->buffer, "\n");
+        } else {
+            p->buffer.length = mark;
+        }
+        return false;
+    }
     if (shape == SHAPE_BLOCK_QUOTE) {
         put_text(&p->buffer, "block quote\n");
         return true;
@@ -468,6 +488,67 @@ static void statement_arithmetic(Phase1 *p, Keyword verb)
         put_text(&p->buffer, "\n");
     } else {
         p->buffer.length = mark;
+    }
+}
+
+/* write <slot> to file <path>, write <slot> to <file slot>, and the same
+ * for append (specification.md 3.8). */
+static void statement_write(Phase1 *p, Keyword verb)
+{
+    const char *word = keyword_text(verb);
+    uint32_t slot = 0, target = 0;
+    size_t used = 0, target_used = 0;
+    if (!slot_at(p, 1, &slot, &used) || !word_at(p, 1 + used, "to")) {
+        error(p, "\"%s\" needs a slot to write, then \"to\".", word);
+        return;
+    }
+    size_t destination = 2 + used;
+    bool to_path = word_at(p, destination, "file");
+    if (!to_path && !(slot_at(p, destination, &target, &target_used) &&
+                      destination + target_used == p->count)) {
+        error(p, "\"%s\" needs \"file\" and a path, or a file slot, after \"to\".", word);
+        return;
+    }
+    if (to_path && destination + 1 >= p->count) {
+        error(p, "\"%s\" needs a path after \"file\".", word);
+        return;
+    }
+    char name[128];
+    SlotType type, target_type;
+    if (!live_type(p, slot, &type)) {
+        return;
+    }
+    if (type != TYPE_TEXT && type != TYPE_INTEGER && type != TYPE_DECIMAL &&
+        type != TYPE_BOOLEAN) {
+        error(p, "%s is %s and can't be written. Copy its contents into a text slot first.",
+              slot_text(p, slot, name, sizeof name), type_name(type));
+        return;
+    }
+    if (!to_path) {
+        if (!live_type(p, target, &target_type)) {
+            return;
+        }
+        if (target_type != TYPE_FILE) {
+            error(p, "\"%s\" needs a file slot after \"to\", but %s is %s.", word,
+                  slot_text(p, target, name, sizeof name), type_name(target_type));
+            return;
+        }
+    }
+    size_t mark = p->buffer.length;
+    put_text(&p->buffer, word);
+    put_text(&p->buffer, " ");
+    put_read(&p->buffer, slot, type);
+    put_text(&p->buffer, " to ");
+    if (!to_path) {
+        put_slot(&p->buffer, target);
+        put_text(&p->buffer, "\n");
+    } else {
+        put_text(&p->buffer, "file ");
+        if (put_literal(p, destination + 1, p->count)) {
+            put_text(&p->buffer, "\n");
+        } else {
+            p->buffer.length = mark;
+        }
     }
 }
 
@@ -593,6 +674,10 @@ static bool write_line(Phase1 *p)
     case KW_MULTIPLY:
     case KW_DIVIDE:
         statement_arithmetic(p, match.keyword);
+        return false;
+    case KW_WRITE:
+    case KW_APPEND:
+        statement_write(p, match.keyword);
         return false;
     case KW_FREE:
     case KW_CLEAR:
