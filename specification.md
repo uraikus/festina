@@ -777,15 +777,51 @@ A program has at most one `on error` block, and each uncaught failure runs it on
 
 Wherever this spec says a failure stops the program, it means unless an attempt catches it or `on error` handles it.
 
+### 3.23 Tasks
+
+A task is a named block of statements that can be run from anywhere in the program, much like a function in other languages. `define task <name> start` … `end` defines one, and `run <name>` runs it:
+
+```
+define task 'greet user' start
+    print block quote
+    Hello, $this!
+    end quote
+end
+
+run 'greet user' with $name
+run 'greet user'
+```
+
+- **Names.** A task's name goes in single quotes when it has a space, and needs none otherwise: `define task greet start`, `run greet`.
+- **The argument.** `run <name> with <value>` hands the task one value, which the task reads as `this`. `run <name>` hands it nothing.
+- **Several values.** A task takes one argument, so several values travel as the properties of one thing (3.19).
+
+Whether a task gives a value back, what `this` is when nothing was handed over, which slots a task can use, and whether it can run itself are still open (todo.md).
+
+### 3.24 Patterns
+
+A pattern describes the shape of a piece of text, in words, so text can be searched without a regular expression. `define pattern <name>` names one, with its parts joined by `then`:
+
+```
+define pattern 'product code' 3 digits then 3 alphanumerics then end
+set $results in search for 'product code' from $page
+```
+
+- **Names** follow the rule for task names.
+- **Parts.** A count and a kind of character, such as `3 digits` or `3 alphanumerics`. `end` as a part means the text must stop there.
+- **Searching.** `search for <pattern> from <slot>` looks through the slot's text for the pattern.
+
+The full list of parts, what a search gives back, and the wording of the `set` line are still open (todo.md).
+
 ## 4. Opcode categories and keyword registry
 
 Every opcode belongs to one of three categories, set by where it may appear in a line.
 
 | Category | Where it appears | Opcodes |
 | --- | --- | --- |
-| Lead | Only as a line's first word | `while`, `for each`, `else`, `end` (with an optional label), `end quote`, `comment` (.fest only), `without blocking`, `attempt`, `on` |
-| Dual | As a line's first word, or right after `then`, `do` or `else` | `assign`, `set`, `print`, `write`, `append`, `add`, `subtract`, `multiply`, `divide`, `open`, `connect`, `disconnect`, `query` and `unsafe query` (also inner, after `from` or `of`), `request` (also inner, after `from`), `extract`, `remove`, `respond`, `lock`, `unlock`, `wait for`, `stop loop`, `free`, `clear`, `if` (as a first word, or after `else`) |
-| Inner | Only after another opcode | `memory`, `get` (.festl, plus `get … from env` and `get random …` anywhere), `start` (with an optional label), `block quote`, `input`, `port`, `the`, `this`, `index … of`, `<name> of`, `<name> header of`, `<name> of attempt`, `attempt … failed`, `count of`, `position of … in`, `changed rows`, `has`, `is empty`, the comparisons, `and` |
+| Lead | Only as a line's first word | `while`, `for each`, `else`, `end` (with an optional label), `end quote`, `comment` (.fest only), `without blocking`, `attempt`, `on`, `define` |
+| Dual | As a line's first word, or right after `then`, `do` or `else` | `assign`, `set`, `print`, `write`, `append`, `add`, `subtract`, `multiply`, `divide`, `open`, `connect`, `disconnect`, `run`, `query` and `unsafe query` (also inner, after `from` or `of`), `request` (also inner, after `from`), `extract`, `remove`, `respond`, `lock`, `unlock`, `wait for`, `stop loop`, `free`, `clear`, `if` (as a first word, or after `else`) |
+| Inner | Only after another opcode | `memory`, `get` (.festl, plus `get … from env` and `get random …` anywhere), `start` (with an optional label), `block quote`, `input`, `port`, `the`, `this`, `index … of`, `<name> of`, `<name> header of`, `<name> of attempt`, `attempt … failed`, `count of`, `position of … in`, `changed rows`, `search for`, `has`, `is empty`, the comparisons, `and` |
 
 **First-word rule.** Transpilation fails when a line's first word is not a defined lead or dual opcode, and the error names the line and the word. After `then`, `do`, `attempt` or `without blocking`, the next word must be `start` or a dual opcode other than `if`; after `else`, it must be `start` or any dual opcode. An `if` line needs `then`, and a `while` or `for each` line needs `do`; text in a condition is single-quoted (3.10), so the first unquoted `then` or `do` ends it. A line whose first word is `$name`, `memory`, a number or quoted text fails the same way, and so, in .festl, does a blank line or a `comment` line, since .festl has neither. Lines inside a block quote are text and are not checked.
 

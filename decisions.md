@@ -553,6 +553,16 @@ Asked for: start phase 2.
 
 **Verified.** Tests first: 132 of 794 checks failed against stubs. Two expectations in the new tests were miscounted by hand (an operand total and a text length) and were corrected before the implementation was written. All 826 checks and 4 cases pass under gcc 13 with AddressSanitizer and UndefinedBehaviorSanitizer and under clang 18; one case compares a whole .fnb file byte for byte, and the same bytes come from the .fest and from its .festl. Valgrind reports nothing on the tests or the command. gcc's `-fanalyzer` with `-Wconversion` found a signed-to-unsigned conversion and a possible null passed to `fwrite` for an empty file; both are fixed.
 
+399. TASKS AND PATTERNS JOIN THE SPECIFICATION
+
+Asked for: add to the specification a way to define and run a task, and a way to define a pattern and search text for it, with these examples: `define task 'my task' start` … `end`, `run 'my task' with $my_argument`, `run 'my task'`, `define pattern 'my pattern' 3 digits then 3 alphanumerics then end`, and `set $results in search for 'my pattern' from $page`.
+
+**Decided by the owner.** A task is basically a function. Its name needs quotes only when it has a space. Run `with` a value, the task reads that value as `this`. A task takes one argument, so several values are wrapped into one thing. A pattern is named the same way and is written as parts joined by `then`.
+
+**Written.** Sections 3.23 and 3.24 hold exactly this much. `define` is a lead opcode, `run` a dual one and `search for` an inner one (4). Both features are at the end of the build order.
+
+**Open.** Everything the examples leave unsaid is listed in todo.md under Open questions, to be settled one at a time before either feature is built.
+
 ## Questions settled while the specification was drafted
 
 Every question raised during drafting, by topic, with where its answer lives in specification.md.

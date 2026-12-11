@@ -27,6 +27,8 @@ Each step is written specification first, tests second and implementation last.
 19. Random values with `get random`, from the system's secure source.
 20. TLS with Mbed TLS: HTTP and HTTPS requests, HTTPS serving and encrypted PostgreSQL.
 21. Error handling with `attempt` and `on error`.
+22. Tasks with `define task` and `run`.
+23. Patterns with `define pattern` and `search for`.
 
 Milestone 1 covers text, numbers, assign, set and print. Milestone 2 adds comparisons, conditionals, loops, arithmetic and input. Milestone 3 runs both JIT and AOT, ahead of the benchmarks. Milestone 4 adds environment variables, non-blocking blocks and request handling. Milestone 5 adds SQLite and PostgreSQL databases, and random values. Milestone 6 adds Mbed TLS, for HTTP requests, HTTPS serving and encrypted PostgreSQL. Milestone 7 adds error handling with attempt and on error.
 
@@ -67,4 +69,14 @@ festina.archtelos.com is served from `docs/`, which holds only the domain settin
 
 ## Open questions
 
+- **Tasks (specification.md 3.23).**
+  - Whether a task gives a value back, and the wording for it.
+  - What `this` is in a task run without `with`, and how `this` in a task sits beside `this` in a `for each` loop inside it.
+  - Which slots a task can use: the program's, or only its own.
+  - Whether a task can run itself, be run without blocking, or be defined after the line that runs it.
+- **Patterns (specification.md 3.24).**
+  - The wording of `set $results in search for …`: whether `in` is meant, or `to` or `from` as other `set` lines use.
+  - The full list of parts: kinds of character, literal text, counts and ranges, optional parts, and `start` beside `end`.
+  - What a search gives back: the first match or every match, as text or with positions, and how to take pieces out of a match.
+  - How matching is built, so that no pattern can take unreasonably long on hostile text.
 - **Version number.** The restarted language has no version yet. The previous language reached 0.44; the first release of this one needs a number that can't be mistaken for it.
