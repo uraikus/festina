@@ -58,10 +58,11 @@ them, and compiles any of them into a native executable.
 
 ## Status
 
-Festina is a specification with the first piece of its transpiler: the
-tokenizer, the keyword registry and the first-word rule, which check
-every line of a source file and report errors such as
-`report.fest, line 7: "sett" isn't a statement. Did you mean "set"?`.
+Festina is a specification with the first pieces of its transpiler.
+The tokenizer, the keyword registry and the first-word rule check every
+line of a source file and report errors such as
+`report.fest, line 7: "sett" isn't a statement. Did you mean "set"?`,
+and variable registration gives every `$name` its memory number.
 Nothing runs yet. The language is defined in
 [specification.md](specification.md), and the build order is in
 [todo.md](todo.md).

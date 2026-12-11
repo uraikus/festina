@@ -12,9 +12,14 @@ static bool is_digit(char c)
     return c >= '0' && c <= '9';
 }
 
+static bool is_name_start(char c)
+{
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+}
+
 static bool is_name_char(char c)
 {
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || is_digit(c) || c == '_';
+    return is_name_start(c) || is_digit(c);
 }
 
 static char lower(char c)
@@ -112,7 +117,7 @@ LexResult lex_line(const char *line, size_t length, TokenList *out)
             continue;
         }
 
-        if (line[i] == '$' && i + 1 < length && is_name_char(line[i + 1])) {
+        if (line[i] == '$' && i + 1 < length && is_name_start(line[i + 1])) {
             i++;
             while (i < length && is_name_char(line[i])) {
                 i++;

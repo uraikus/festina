@@ -43,6 +43,8 @@ Keywords and `$names` ignore case, so `Set`, `SET` and `set` are the same word a
 
 In .fest, a slot is written by number (`memory 1`) or by name (`$greeting`), and one file may use both. Names exist only in .fest. Phase 1 first reserves every number the file writes as `memory N`, then gives each name the lowest unused 32-bit ID in first-use order and writes it as `memory N`, so .festl and FNB never store names.
 
+**Names and numbers.** A name is `$` followed by a letter or an underscore, then any letters, digits and underscores, so `$5` is plain text. A name counts wherever it is written outside single quotes and comments: as a word of its own, inside a longer word such as `values ($name)` or `/users/$id`, and inside a block quote. `$$` stands for a literal `$`, so `$$name` is no name. Slot numbers run from 1 to 4294967295; `memory 0`, a negative number or a decimal is a compile error. A `memory N` inside single quotes, a comment or a block quote is text and reserves nothing; anywhere else it reserves its number, even inside unquoted text.
+
 | Name | Memory ID |
 | --- | --- |
 | `$counter` | 1 |
@@ -131,7 +133,7 @@ end
 
 With `$name` set to Ann, `$note` holds two lines, "Sorry, Ann," and "I'm running late.", with no leading spaces.
 
-A `$name` runs to the first character that isn't a letter, digit or underscore, so `$name?` and `$name's` both work, and a name that doesn't exist is a compile error. Text goes in as it is, and numbers, booleans, things and groups go in exactly as `print` shows them. A file slot is a compile error, since it could mean the path or the contents; copy the contents into a text slot first. `$$` stands for one `$`: `It costs $$5` stores "It costs $5". Single-quoted text never interpolates: `'$name'` is the five characters `$name`.
+A `$name` starts with a letter or an underscore (3.1) and runs to the first character that isn't a letter, digit or underscore, so `$name?` and `$name's` both work, and a name that doesn't exist is a compile error. Text goes in as it is, and numbers, booleans, things and groups go in exactly as `print` shows them. A file slot is a compile error, since it could mean the path or the contents; copy the contents into a text slot first. `$$` stands for one `$`: `It costs $$5` stores "It costs $5". Single-quoted text never interpolates: `'$name'` is the five characters `$name`.
 
 In .festl, phase 1 writes each inserted value as `{get memory N as <type>}`, and doubles any literal `{` or `}` in the text to `{{` or `}}`. Braces have this meaning only inside .festl block quotes.
 
@@ -922,7 +924,7 @@ Phase 2, .festl to FNB:
 
 ### 5.2 Variable registry
 
-Each entry holds the name, memory ID, type, assignment state and source location.
+Each entry holds the name, memory ID, type, assignment state and source location. The name is kept as first written, for error messages, and compared without case.
 
 | Name | ID | Type |
 | --- | --- | --- |
@@ -1051,7 +1053,7 @@ report.fest, line 12: can't convert 'abc' to an integer.
 - When a line nearly matches a pattern, the error suggests the right phrase.
 - The transpiler reports every error it finds, up to 20, before stopping.
 
-**Line errors.** The first-word rule (4) and the quote rules (3.4) report these messages:
+**Line errors.** The first-word rule (4), the quote rules (3.4) and slot numbering (3.1) report these messages:
 
 | Problem | Message |
 |---|---|
@@ -1063,6 +1065,8 @@ report.fest, line 12: can't convert 'abc' to an integer.
 | A single quote left open | `a quote isn't closed.` |
 | A block quote with no `end quote`, reported at the `block quote` line | `"block quote" has no "end quote".` |
 | `end quote` with no block quote open | `"end quote" has no block quote to close.` |
+| `memory` with a number that is no slot | `"memory 0" isn't a slot. Slots are numbered from 1 to 4294967295.` |
+| More slots than there are numbers | `this file needs more than 4294967295 slots.` |
 | A blank line or comment in .festl | `.festl can't have blank lines.` or `.festl can't have comments.` |
 
 ## 6. FNB compiler and LLVM backend

@@ -11,7 +11,7 @@
 
 typedef enum {
     TOKEN_WORD,   /* any other run of characters up to a space or tab */
-    TOKEN_NAME,   /* $ followed by letters, digits and underscores */
+    TOKEN_NAME,   /* $, a letter or underscore, then letters, digits, underscores */
     TOKEN_NUMBER, /* digits, an optional leading minus, at most one decimal point */
     TOKEN_QUOTED  /* single-quoted text, quotes included; '' inside is one apostrophe */
 } TokenKind;

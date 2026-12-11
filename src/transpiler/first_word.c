@@ -4,6 +4,7 @@
 #include <stdio.h>
 
 #include "lexer.h"
+#include "lines.h"
 #include "registry.h"
 
 typedef struct {
@@ -119,30 +120,6 @@ static void check_statement(Line *l, size_t at, const KeywordMatch *match)
     }
 }
 
-/* A line that is exactly "end quote", in any case, with any spaces. */
-static bool is_end_quote(const char *line, size_t length, TokenList *scratch)
-{
-    if (lex_line(line, length, scratch) != LEX_OK || scratch->count != 2) {
-        return false;
-    }
-    return token_is(line, &scratch->items[0], "end") &&
-           token_is(line, &scratch->items[1], "quote");
-}
-
-/* `block quote` opens a block only as a whole value at the end of its line:
- * after `set … to`, `print` or `respond with` (specification.md 3.4). */
-static bool opens_block_quote(const Line *l)
-{
-    if (l->count < 3) {
-        return false;
-    }
-    const Token *t = l->tokens;
-    size_t n = l->count;
-    return token_is(l->line, &t[n - 2], "block") && token_is(l->line, &t[n - 1], "quote") &&
-           (token_is(l->line, &t[n - 3], "to") || token_is(l->line, &t[n - 3], "print") ||
-            token_is(l->line, &t[n - 3], "with"));
-}
-
 /* Checks one line that has tokens. Returns true when it opens a block quote. */
 static bool check_line(Line *l, SourceForm form)
 {
@@ -177,7 +154,7 @@ static bool check_line(Line *l, SourceForm form)
 
     /* Even after an error, a line ending in a block quote opens one, so its
      * text isn't reported line by line as statements. */
-    return opens_block_quote(l);
+    return tokens_open_block_quote(l->line, l->tokens, l->count);
 }
 
 size_t check_lines(const char *file, const char *source, size_t length, SourceForm form,
@@ -189,24 +166,16 @@ size_t check_lines(const char *file, const char *source, size_t length, SourceFo
 
     bool in_block_quote = false;
     size_t block_quote_line = 0;
-    size_t line_number = 0;
-    size_t position = 0;
+    LineReader reader;
+    line_reader_init(&reader, source, length);
+    const char *text;
+    size_t text_length;
 
-    while (position < length && !diagnostics_full(out)) {
-        size_t end = position;
-        while (end < length && source[end] != '\n') {
-            end++;
-        }
-        const char *text = source + position;
-        size_t text_length = end - position;
-        if (text_length > 0 && text[text_length - 1] == '\r') {
-            text_length--;
-        }
-        position = end < length ? end + 1 : end;
-        line_number++;
+    while (!diagnostics_full(out) && next_line(&reader, &text, &text_length)) {
+        size_t line_number = reader.number;
 
         if (in_block_quote) {
-            if (is_end_quote(text, text_length, &tokens)) {
+            if (line_is_end_quote(text, text_length, &tokens)) {
                 in_block_quote = false;
             }
             continue;

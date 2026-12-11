@@ -462,6 +462,24 @@ Asked for: go ahead with step 1 of the build order in todo.md.
 
 **Verified.** The tests were written first and run against stubs: 193 of 261 checks failed, each for a missing behavior. With the implementation, all 266 checks pass under gcc 13 with AddressSanitizer and UndefinedBehaviorSanitizer, and under clang 18 without them, since this environment lacks clang's sanitizer runtime. Valgrind reports no errors or leaks, and gcc's `-fanalyzer` with `-Wconversion` and `-Wshadow` reports nothing after one fix: the trie builder now skips a phrase with no words instead of dereferencing a null node. The CI workflow runs the suite with gcc and sanitizers, and with clang.
 
+395. BUILD STEP 2: NAMED-VARIABLE REGISTRATION
+
+Asked for: continue with the build order.
+
+**Specification first.** Section 3.1 said names get the lowest unused IDs in first-use order, but not what counts as a name or a use. These are now clauses:
+
+- **A name starts with a letter or an underscore**, so `$5` is plain text and `print It costs $5` needs no escaping. Without this, every price would register a slot.
+- **A name counts wherever it is written** outside single quotes and comments: on its own, inside a longer word, as in `values ($name)` and `/users/$id`, and inside a block quote. Queries and request addresses put names in the middle of words, so counting only whole words would miss them. `$$` is a literal `$` everywhere, so `$$name` is no name.
+- **Slot numbers run from 1 to 4294967295.** `memory 0`, a negative number and a decimal are compile errors, with the message in 5.7. Starting at 1 matches every example in the specification and leaves 0 free to mean "no slot" inside the compiler.
+- **`memory N` reserves its number anywhere** except single quotes, comments and block quotes, even inside unquoted text such as `print see memory 5`. Reserving a number nobody uses only skips an ID; telling literal text from a slot reference needs each verb's pattern, which comes with phase 1.
+- **A name is kept as first written**, for error messages, and compared without case (5.2).
+
+**Code.** `variables.c` reads a file once, collecting names in first-use order and reserved numbers, then sorts the numbers and hands out IDs in one walk. `lines.c` now holds the line reader and block quote rules that this pass and the first-word pass share, so the two cannot drift apart. The lexer's NAME token follows the new start rule.
+
+**Left for later steps.** Each entry's type and assignment state (5.2) arrive with `assign` and type inference. Names are found by a linear search, which is quadratic in the number of names; it becomes a hash table when a real program shows the need, measured first.
+
+**Verified.** Tests first: 50 of 332 checks failed against a stub. All 332 now pass under gcc 13 with AddressSanitizer and UndefinedBehaviorSanitizer and under clang 18; valgrind reports no errors or leaks; gcc's `-fanalyzer` with `-Wconversion` and `-Wshadow` reports nothing.
+
 ## Questions settled while the specification was drafted
 
 Every question raised during drafting, by topic, with where its answer lives in specification.md.

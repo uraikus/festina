@@ -78,6 +78,13 @@ static void names(void)
     CHECK(is_token(2, TOKEN_NAME, "$user_2"));
     CHECK(is_token(3, TOKEN_WORD, "$"));
     CHECK(is_token(4, TOKEN_WORD, "$$5"));
+
+    /* A name starts with a letter or an underscore (3.1). */
+    lex("$5 $_x $9lives");
+    CHECK(tokens.count == 3);
+    CHECK(is_token(0, TOKEN_WORD, "$5"));
+    CHECK(is_token(1, TOKEN_NAME, "$_x"));
+    CHECK(is_token(2, TOKEN_WORD, "$9lives"));
 }
 
 static void quotes(void)

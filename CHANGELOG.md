@@ -22,6 +22,9 @@ All notable changes to Festina are tracked here. Dates are in
   line of a .fest or .festl file against the first-word and quote rules
   and report errors in the form `file, line N: message`, up to 20 at a
   time, with did-you-mean hints.
+- **Named-variable registration** (decisions.md #395): every `$name`
+  in a .fest file gets a memory ID, after every number written as
+  `memory N` is reserved.
 - **A test suite and CI.** `scripts/test.sh` builds and runs the tests
   with any C11 compiler, with AddressSanitizer and
   UndefinedBehaviorSanitizer on by default; CI runs it with gcc and

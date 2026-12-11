@@ -35,5 +35,6 @@ extern int check_failures;
 void test_lexer(void);
 void test_registry(void);
 void test_first_word(void);
+void test_variables(void);
 
 #endif
