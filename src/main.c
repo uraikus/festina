@@ -77,12 +77,30 @@ static int write_file(const char *path, const void *data, size_t length)
     return written;
 }
 
-enum { MODE_TO_FESTL, MODE_SAVE_FNB, MODE_RUN, MODE_SAVE_AND_RUN };
+enum { MODE_TO_FESTL, MODE_SAVE_FNB, MODE_RUN, MODE_SAVE_AND_RUN, MODE_COMPILE };
+
+/* Builds a native executable beside `path`, under its name without the
+ * ending. Failures in it name `path`'s file, without its folders. */
+static int compile_native(const FnbProgram *program, const size_t *lines, const char *path)
+{
+    const char *name = strrchr(path, '/');
+    name = name != NULL ? name + 1 : path;
+    char *output = with_ending(path, "");
+    char *error = NULL;
+    int ok = output != NULL && compile_executable(program, lines, name, output, &error);
+    if (!ok) {
+        fprintf(stderr, "festina: %s\n", error ? error : "out of memory.");
+    }
+    free(error);
+    free(output);
+    return ok;
+}
 
 /* Loads an .fnb file, then runs it, where failures name the instruction,
- * or writes the .festl it stands for beside it. */
-static int use_fnb(const char *path, bool to_festl)
+ * writes the .festl it stands for beside it, or compiles it. */
+static int use_fnb(const char *path, int mode)
 {
+    bool to_festl = mode == MODE_TO_FESTL;
     size_t length = 0;
     char *bytes = read_file(path, &length);
     if (bytes == NULL) {
@@ -111,7 +129,9 @@ static int use_fnb(const char *path, bool to_festl)
         fprintf(stderr, "festina: out of memory.\n");
     }
     diagnostics_free(&diagnostics);
-    if (ok && !to_festl) {
+    if (ok && mode == MODE_COMPILE) {
+        ok = compile_native(&program, NULL, path);
+    } else if (ok && !to_festl) {
         char *error = NULL;
         ok = run_program(&program, NULL, path, &error);
         if (!ok) {
@@ -161,7 +181,7 @@ static int transpile(const char *path, int mode)
         /* What phase 2 writes must pass the loader's own checks. */
         ok = fnb_load(path, fnb, fnb_length, &program, &diagnostics);
     }
-    if (ok && mode != MODE_RUN) {
+    if (ok && mode != MODE_RUN && mode != MODE_COMPILE) {
         char *output = with_ending(path, to_fnb ? ".fnb" : ".festl");
         ok = to_fnb ? write_file(output, fnb, fnb_length)
                     : write_file(output, festl, festl_length);
@@ -184,6 +204,9 @@ static int transpile(const char *path, int mode)
         }
         free(error);
     }
+    if (ok && mode == MODE_COMPILE) {
+        ok = compile_native(&program, instruction_lines, path);
+    }
     free(instruction_lines);
     free(festl);
     free(line_map);
@@ -194,6 +217,7 @@ static int transpile(const char *path, int mode)
 
 int main(int argc, char **argv)
 {
+    run_set_program(argc > 0 ? argv[0] : NULL);
     int source = argc >= 2 && (ends_with(argv[1], ".fest") || ends_with(argv[1], ".festl"));
     if (argc == 2 && strcmp(argv[1], "doctor") == 0) {
         return run_doctor() ? 0 : 1;
@@ -202,13 +226,19 @@ int main(int argc, char **argv)
         return transpile(argv[1], MODE_RUN);
     }
     if (argc == 2 && ends_with(argv[1], ".fnb")) {
-        return use_fnb(argv[1], false);
+        return use_fnb(argv[1], MODE_RUN);
     }
     if (argc == 3 && strcmp(argv[2], "--to-festl") == 0 && ends_with(argv[1], ".fnb")) {
-        return use_fnb(argv[1], true);
+        return use_fnb(argv[1], MODE_TO_FESTL);
     }
     if (argc == 3 && strcmp(argv[2], "--to-festl") == 0 && ends_with(argv[1], ".fest")) {
         return transpile(argv[1], MODE_TO_FESTL);
+    }
+    if (argc == 3 && strcmp(argv[2], "--compile") == 0 && source) {
+        return transpile(argv[1], MODE_COMPILE);
+    }
+    if (argc == 3 && strcmp(argv[2], "--compile") == 0 && ends_with(argv[1], ".fnb")) {
+        return use_fnb(argv[1], MODE_COMPILE);
     }
     if (argc == 3 && strcmp(argv[2], "--save-fnb") == 0 && source) {
         return transpile(argv[1], MODE_SAVE_AND_RUN);
@@ -220,6 +250,7 @@ int main(int argc, char **argv)
     fprintf(stderr, "usage: festina <program>.fest | .festl | .fnb    run a program\n"
                     "       festina <program>.fest | .fnb --to-festl\n"
                     "       festina <program>.fest | .festl --save-fnb [--no-run]\n"
+                    "       festina <program>.fest | .festl | .fnb --compile\n"
                     "       festina doctor                           check this machine\n");
     return 2;
 }

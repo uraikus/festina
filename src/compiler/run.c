@@ -1,4 +1,13 @@
+/* Finding the executable's folder and starting the linker need POSIX,
+ * with its X/Open part for realpath. */
+#define _XOPEN_SOURCE 700
+
 #include "run.h"
+
+#include <limits.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include <stdint.h>
 #include <stdio.h>
@@ -63,15 +72,22 @@ static bool init_native(void)
     return native_ready;
 }
 
-/* Runs the O2 pipeline over the module, for the machine it will run on. */
-static char *optimize(LLVMModuleRef module, const char *triple)
+/* A target machine for `triple`: this very processor for code that runs
+ * here and now, or the platform's baseline for an executable that may run
+ * on another machine. NULL with a message in `*error` when LLVM has none. */
+static LLVMTargetMachineRef make_machine(const char *triple, bool for_this_processor,
+                                         char **error)
 {
     LLVMTargetRef target;
     char *message = NULL;
     if (LLVMGetTargetFromTriple(triple, &target, &message) != 0) {
-        char *copy = copy_text(message);
+        *error = copy_text(message);
         LLVMDisposeMessage(message);
-        return copy;
+        return NULL;
+    }
+    if (!for_this_processor) {
+        return LLVMCreateTargetMachine(target, triple, "generic", "", LLVMCodeGenLevelDefault,
+                                       LLVMRelocPIC, LLVMCodeModelDefault);
     }
     char *cpu = LLVMGetHostCPUName();
     char *features = LLVMGetHostCPUFeatures();
@@ -80,10 +96,15 @@ static char *optimize(LLVMModuleRef module, const char *triple)
                                 LLVMRelocDefault, LLVMCodeModelJITDefault);
     LLVMDisposeMessage(cpu);
     LLVMDisposeMessage(features);
+    return machine;
+}
+
+/* Runs the O2 pipeline over the module, for the machine it is built for. */
+static char *optimize(LLVMModuleRef module, LLVMTargetMachineRef machine)
+{
     LLVMPassBuilderOptionsRef options = LLVMCreatePassBuilderOptions();
     char *error = take_error(LLVMRunPasses(module, "default<O2>", machine, options));
     LLVMDisposePassBuilderOptions(options);
-    LLVMDisposeTargetMachine(machine);
     return error;
 }
 
@@ -129,7 +150,12 @@ static char *jit_module(LLVMOrcLLJITRef jit, LLVMOrcThreadSafeContextRef context
     }
     LLVMDisposeMessage(message);
 
-    char *error = optimize(module, LLVMOrcLLJITGetTripleString(jit));
+    char *error = NULL;
+    LLVMTargetMachineRef machine = make_machine(LLVMOrcLLJITGetTripleString(jit), true, &error);
+    if (machine != NULL) {
+        error = optimize(module, machine);
+        LLVMDisposeTargetMachine(machine);
+    }
     if (error == NULL) {
         error = add_runtime(jit);
     }
@@ -169,13 +195,237 @@ bool run_program(const FnbProgram *program, const size_t *lines, const char *fil
     } else {
         *error = jit_module(jit, context, module, FESTINA_MAIN, &address);
     }
+    if (*error == NULL && address == 0) {
+        *error = copy_text("the JIT gave no code");
+    }
     if (*error == NULL) {
-        festrt_set_source(file, lines != NULL);
-        ((void (*)(void))(uintptr_t)address)();
-        fflush(stdout);
+        festrt_run((void (*)(void))(uintptr_t)address, file, lines != NULL);
     }
     LLVMOrcDisposeThreadSafeContext(context);
     LLVMOrcDisposeLLJIT(jit);
+    return *error == NULL;
+}
+
+/* ---- Native executables (specification.md 6.5 and 7) ---- */
+
+/* Looks for a program on PATH, as the shell would. */
+static bool on_path(const char *program)
+{
+    const char *path = getenv("PATH");
+    char candidate[PATH_MAX];
+    while (path != NULL && *path != '\0') {
+        const char *end = strchr(path, ':');
+        size_t length = end != NULL ? (size_t)(end - path) : strlen(path);
+        if (length > 0 && length + strlen(program) + 2 < sizeof candidate) {
+            snprintf(candidate, sizeof candidate, "%.*s/%s", (int)length, path, program);
+            if (access(candidate, X_OK) == 0) {
+                return true;
+            }
+        }
+        path = end != NULL ? end + 1 : NULL;
+    }
+    return false;
+}
+
+static const char *started_as = NULL;
+
+void run_set_program(const char *program)
+{
+    started_as = program;
+}
+
+/* The folder the festina executable is in, in `folder`. */
+static bool executable_folder(char *folder, size_t size)
+{
+    char path[PATH_MAX];
+    ssize_t length = readlink("/proc/self/exe", path, sizeof path - 1);
+    if (length > 0) {
+        path[length] = '\0';
+    } else if (started_as != NULL && strchr(started_as, '/') != NULL &&
+               realpath(started_as, path) != NULL) {
+        /* Started by a path, on a system without /proc. */
+    } else {
+        /* Started by name: find that name on PATH. */
+        const char *search = getenv("PATH");
+        bool found = false;
+        while (!found && started_as != NULL && search != NULL && *search != '\0') {
+            const char *end = strchr(search, ':');
+            size_t part = end != NULL ? (size_t)(end - search) : strlen(search);
+            char candidate[PATH_MAX];
+            if (part > 0 && part + strlen(started_as) + 2 < sizeof candidate) {
+                snprintf(candidate, sizeof candidate, "%.*s/%s", (int)part, search, started_as);
+                found = access(candidate, X_OK) == 0 && realpath(candidate, path) != NULL;
+            }
+            search = end != NULL ? end + 1 : NULL;
+        }
+        if (!found) {
+            return false;
+        }
+    }
+    char *slash = strrchr(path, '/');
+    if (slash == NULL || (size_t)(slash - path) + 2 > size) {
+        return false;
+    }
+    size_t used = slash == path ? 1 : (size_t)(slash - path); /* "/" itself keeps its slash */
+    memcpy(folder, path, used);
+    folder[used] = '\0';
+    return true;
+}
+
+/* The path of libfestrt.a, which sits beside festina, in `library`; false
+ * when it isn't there, with the folder still in `folder` when known. */
+static bool find_runtime(char *library, size_t size, char *folder, size_t folder_size)
+{
+    folder[0] = '\0';
+    if (!executable_folder(folder, folder_size)) {
+        return false;
+    }
+    int length = snprintf(library, size, "%s%slibfestrt.a", folder,
+                          strcmp(folder, "/") == 0 ? "" : "/");
+    return length > 0 && (size_t)length < size && access(library, R_OK) == 0;
+}
+
+/* A message built like printf, in a new string. */
+static char *message_of(const char *format, const char *first, const char *second)
+{
+    size_t size = strlen(format) + strlen(first) + strlen(second) + 1;
+    char *message = malloc(size);
+    if (message != NULL) {
+        snprintf(message, size, format, first, second);
+    }
+    return message;
+}
+
+/* Adds `main`, which hands the program to libfestrt to run. */
+static void add_main(LLVMModuleRef module, const char *file, bool lines)
+{
+    LLVMContextRef context = LLVMGetModuleContext(module);
+    LLVMTypeRef i32 = LLVMInt32TypeInContext(context);
+    LLVMTypeRef i1 = LLVMInt1TypeInContext(context);
+    LLVMTypeRef ptr = LLVMPointerTypeInContext(context, 0);
+
+    LLVMValueRef name = LLVMConstStringInContext(context, file, (unsigned)strlen(file), 0);
+    LLVMValueRef name_global = LLVMAddGlobal(module, LLVMTypeOf(name), "program_name");
+    LLVMSetInitializer(name_global, name);
+    LLVMSetGlobalConstant(name_global, 1);
+    LLVMSetLinkage(name_global, LLVMPrivateLinkage);
+
+    LLVMTypeRef parameters[3] = {ptr, ptr, i1};
+    LLVMTypeRef run_type = LLVMFunctionType(i32, parameters, 3, 0);
+    LLVMValueRef run = LLVMAddFunction(module, "festrt_run", run_type);
+    unsigned zeroext = LLVMGetEnumAttributeKindForName("zeroext", 7);
+    LLVMAddAttributeAtIndex(run, 3, LLVMCreateEnumAttribute(context, zeroext, 0));
+
+    LLVMValueRef main_function = LLVMAddFunction(module, "main", LLVMFunctionType(i32, NULL, 0, 0));
+    LLVMBuilderRef builder = LLVMCreateBuilderInContext(context);
+    LLVMPositionBuilderAtEnd(builder,
+                             LLVMAppendBasicBlockInContext(context, main_function, "entry"));
+    LLVMValueRef arguments[3] = {LLVMGetNamedFunction(module, FESTINA_MAIN), name_global,
+                                 LLVMConstInt(i1, lines, 0)};
+    LLVMValueRef code = LLVMBuildCall2(builder, run_type, run, arguments, 3, "");
+    LLVMAddCallSiteAttribute(code, 3, LLVMCreateEnumAttribute(context, zeroext, 0));
+    LLVMBuildRet(builder, code);
+    LLVMDisposeBuilder(builder);
+}
+
+/* Compiles the program into an object file at `object`. */
+static char *write_object(const FnbProgram *program, const size_t *lines, const char *file,
+                          const char *object)
+{
+    LLVMContextRef context = LLVMContextCreate();
+    LLVMModuleRef module = compile_program(context, program, lines);
+    char *error = NULL;
+    char *triple = LLVMGetDefaultTargetTriple();
+    LLVMTargetMachineRef machine = module != NULL ? make_machine(triple, false, &error) : NULL;
+    if (module == NULL) {
+        error = copy_text("out of memory.");
+    } else if (machine != NULL) {
+        add_main(module, file, lines != NULL);
+        LLVMSetTarget(module, triple);
+        LLVMTargetDataRef layout = LLVMCreateTargetDataLayout(machine);
+        LLVMSetModuleDataLayout(module, layout);
+        LLVMDisposeTargetData(layout);
+        char *message = NULL;
+        if (LLVMVerifyModule(module, LLVMReturnStatusAction, &message) != 0) {
+            error = copy_text(message);
+        }
+        LLVMDisposeMessage(message);
+        if (error == NULL) {
+            error = optimize(module, machine);
+        }
+        message = NULL;
+        if (error == NULL &&
+            LLVMTargetMachineEmitToFile(machine, module, (char *)(uintptr_t)object,
+                                        LLVMObjectFile, &message) != 0) {
+            error = message_of("can't write %s: %s.", object, message ? message : "unknown");
+            LLVMDisposeMessage(message);
+        }
+    }
+    if (machine != NULL) {
+        LLVMDisposeTargetMachine(machine);
+    }
+    LLVMDisposeMessage(triple);
+    if (module != NULL) {
+        LLVMDisposeModule(module);
+    }
+    LLVMContextDispose(context);
+    return error;
+}
+
+/* Runs `cc` to link the object and the runtime into `output`. Returns
+ * false when the linker could not be started or did not succeed. */
+static bool link_executable(const char *object, const char *library, const char *output)
+{
+    fflush(NULL);
+    pid_t child = fork();
+    if (child < 0) {
+        return false;
+    }
+    if (child == 0) {
+        char *arguments[] = {"cc", (char *)(uintptr_t)object, (char *)(uintptr_t)library, "-lm",
+                             "-o", (char *)(uintptr_t)output, NULL};
+        execvp("cc", arguments);
+        _exit(127);
+    }
+    int status = 0;
+    while (waitpid(child, &status, 0) < 0) {
+        /* interrupted: wait again */
+    }
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+bool compile_executable(const FnbProgram *program, const size_t *lines, const char *file,
+                        const char *output, char **error)
+{
+    *error = NULL;
+    char library[PATH_MAX], folder[PATH_MAX];
+    if (!find_runtime(library, sizeof library, folder, sizeof folder)) {
+        *error = folder[0] != '\0'
+                     ? message_of("can't find libfestrt.a beside festina, in %s.%s", folder, "")
+                     : copy_text("can't find libfestrt.a: the folder festina is in isn't known.");
+        return false;
+    }
+    if (!on_path("cc")) {
+        *error = copy_text("--compile needs the C compiler \"cc\" to link with, and it wasn't "
+                           "found. Install gcc or clang.");
+        return false;
+    }
+    if (!init_native()) {
+        *error = copy_text("LLVM can't make code for this machine; run `festina doctor`.");
+        return false;
+    }
+    /* The object file is a step on the way, and never stays. */
+    char *object = message_of("%s.festina.o%s", output, "");
+    if (object == NULL) {
+        *error = copy_text("out of memory.");
+        return false;
+    }
+    *error = write_object(program, lines, file, object);
+    if (*error == NULL && !link_executable(object, library, output)) {
+        *error = message_of("linking %s failed.%s", output, "");
+    }
+    remove(object);
+    free(object);
     return *error == NULL;
 }
 
@@ -212,34 +462,13 @@ static bool jit_self_test(char **error)
 
     LLVMOrcExecutorAddress address = 0;
     *error = jit_module(jit, shared, module, "festina_doctor", &address);
-    bool ok = *error == NULL && ((int (*)(void))(uintptr_t)address)() == 42;
+    bool ok = *error == NULL && address != 0 && ((int (*)(void))(uintptr_t)address)() == 42;
     if (*error == NULL && !ok) {
         *error = copy_text("the test program gave the wrong answer");
     }
     LLVMOrcDisposeThreadSafeContext(shared);
     LLVMOrcDisposeLLJIT(jit);
     return ok;
-}
-
-/* Looks for a program on PATH, as the shell would. */
-static bool on_path(const char *program)
-{
-    const char *path = getenv("PATH");
-    char candidate[1024];
-    while (path != NULL && *path != '\0') {
-        const char *end = strchr(path, ':');
-        size_t length = end != NULL ? (size_t)(end - path) : strlen(path);
-        if (length > 0 && length + strlen(program) + 2 < sizeof candidate) {
-            snprintf(candidate, sizeof candidate, "%.*s/%s", (int)length, path, program);
-            FILE *file = fopen(candidate, "rb");
-            if (file != NULL) {
-                fclose(file);
-                return true;
-            }
-        }
-        path = end != NULL ? end + 1 : NULL;
-    }
-    return false;
 }
 
 bool run_doctor(void)
@@ -268,14 +497,24 @@ bool run_doctor(void)
     free(error);
     healthy = report(ran, line,
                      "The JIT could not run code here. Some locked-down systems forbid "
-                     "memory that is both written and run; `festina --compile` will be the "
-                     "way around that once it is built.") &&
+                     "memory that is both written and run; there, build programs with "
+                     "`festina program.fest --compile` on a machine that can.") &&
               healthy;
 
-    /* Only --compile needs a linker, so a missing one doesn't fail the check. */
+    /* Only --compile needs a linker and the runtime library, so a missing
+     * one doesn't fail the check. */
     bool linker = on_path("cc");
     report(linker, linker ? "linker found: cc (needed by --compile)"
                           : "no linker found (needed only by --compile)",
            "Install a C compiler, which brings the linker: gcc or clang.");
+    char library[PATH_MAX], folder[PATH_MAX];
+    bool runtime = find_runtime(library, sizeof library, folder, sizeof folder);
+    char found[PATH_MAX + 64];
+    snprintf(found, sizeof found,
+             runtime ? "runtime library found: %s (needed by --compile)"
+                     : "no runtime library beside festina, in %s (needed only by --compile)",
+             runtime ? library : folder[0] != '\0' ? folder : "an unknown folder");
+    report(runtime, found,
+           "Put libfestrt.a, which the build makes, in the same folder as festina.");
     return healthy;
 }

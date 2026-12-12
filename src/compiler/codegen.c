@@ -137,10 +137,26 @@ static LLVMValueRef call(CompilerContext *ctx, const char *name, LLVMTypeRef res
     }
     LLVMTypeRef type = LLVMFunctionType(result, parameters, count, 0);
     LLVMValueRef function = LLVMGetNamedFunction(ctx->module, name);
-    if (function == NULL) {
+    bool declared = function != NULL;
+    if (!declared) {
         function = LLVMAddFunction(ctx->module, name, type);
     }
-    return LLVMBuildCall2(ctx->builder, type, function, arguments, count, "");
+    LLVMValueRef made = LLVMBuildCall2(ctx->builder, type, function, arguments, count, "");
+    /* C passes and returns a bool as a whole byte holding 0 or 1, so every
+     * one-bit value that crosses into libfestrt is marked zero-extended. */
+    unsigned zeroext = LLVMGetEnumAttributeKindForName("zeroext", 7);
+    for (unsigned i = 0; i <= count; i++) {
+        LLVMTypeRef crossing = i == 0 ? result : parameters[i - 1];
+        if (crossing != ctx->i1) {
+            continue;
+        }
+        LLVMAttributeRef attribute = LLVMCreateEnumAttribute(ctx->context, zeroext, 0);
+        if (!declared) {
+            LLVMAddAttributeAtIndex(function, i, attribute);
+        }
+        LLVMAddCallSiteAttribute(made, i, attribute);
+    }
+    return made;
 }
 
 #define CALL(ctx, name, result, ...)                                                     \

@@ -781,6 +781,34 @@ Asked for: continue with the build order.
 
 **Not covered.** Names and comments from debug metadata, which FNB doesn't carry yet. Opcodes of later steps will each need their line here.
 
+413. BUILD STEP 15: NATIVE EXECUTABLES WITH --COMPILE
+
+Asked for: go ahead with `--compile`, with the runtime as a static library beside the executable.
+
+**Decided by the user:** the runtime ships as `libfestrt.a` in the same folder as `festina`, and `--compile` links it in with the system's `cc`. The other choice, the library's bytes inside `festina`, would have meant one file to install and a larger executable with more build machinery.
+
+**Specification first.** Sections 6.5 and 7 gained what `--compile` writes and where, what it says when it can't finish, and a fifth line for `festina doctor`.
+
+**How it builds.** The program compiles to the same LLVM module the JIT runs, plus a `main` that hands the program to `festrt_run`. That module is optimized at O2 and written as one object file, which `cc` links with `libfestrt.a` and the math library. The object file is named after the output with `.festina.o` added, so it can't replace a file of the user's, and it is removed whether or not the link succeeds.
+
+**Built for any machine of its kind.** JIT code is tuned to the processor it runs on. A compiled executable is built for the platform's baseline processor, so one built on a developer's machine runs on the Archtelos server. The object is position-independent, as current linkers expect.
+
+**Failure messages are the same.** A program compiled from .fest or .festl names the line, and one compiled from .fnb names the instruction. The name is the source's file name without its folders, since the executable may run anywhere.
+
+**Finding the library.** The folder `festina` is in comes from `/proc/self/exe`, or from how `festina` was started when there is no `/proc`. `festina doctor` now says whether the library is there. Like the linker, a missing one doesn't fail the check, since only `--compile` needs it.
+
+**The linker is started directly**, not through a shell, so no file name can be read as a command.
+
+**One way to run a program.** `festrt_run` names the program for messages, runs it and writes out what it printed; the JIT and compiled executables both use it.
+
+**Found on the way: booleans crossing into C.** C passes a `bool` as a whole byte holding 0 or 1. The compiler passed one bit and left the rest of the byte unstated, which happened to work. Every one-bit value that crosses into libfestrt is now marked zero-extended, on its declaration and on each call.
+
+**Build.** `scripts/test.sh` builds `build/libfestrt.a` beside `build/festina`, optimized and without the sanitizers, as users get it.
+
+**Verified.** The tests were written first: 25 of 36 cases failed before the code existed. 3,147 checks and 36 cases pass under gcc 13 with AddressSanitizer and UBSan and under clang 18. Every one of the 21 run programs is compiled and run as an executable, and gives the same output, messages and exit code as under `festina`; one is also compiled from its .fnb. A deliberate fault in the flag that tells the executable it has line numbers made 12 runs fail. valgrind reports nothing, leaks included, on three compiled executables. On `festina --compile` itself it reports one read of an uninitialised value inside LLVM 18's code generator; LLVM's own `llc-18` gives the same report on the same module, so it is LLVM's, and the JIT path doesn't show it. The executables it wrote ran correctly in every test. gcc's `-fanalyzer` reports nothing at -O1 and -O2, after a guard where it flagged a possible null code address. The clang build caught a missing declaration for `realpath`, fixed by asking for the X/Open part of POSIX.
+
+**Not covered.** A link that fails has its message but no test. The valgrind report inside LLVM is not chased further. Windows and macOS need their own ways to find the executable's folder and start the linker. The executable links the C library dynamically. There is no way yet to choose the optimization level or to build for another platform.
+
 ## Questions settled while the specification was drafted
 
 Every question raised during drafting, by topic, with where its answer lives in specification.md.

@@ -1455,6 +1455,8 @@ The prototype compiles the whole program as one function, so LLVM can optimize a
 
 The backend uses only LLVM's C API, with no C++ bridge: ORC LLJIT from `llvm-c/LLJIT.h` for JIT, `LLVMRunPasses` with `default<O2>` for optimization, and `LLVMTargetMachineEmitToFile` for AOT object files, which the system linker then links into an executable.
 
+**Native executables.** `--compile` writes the program as one object file, with a `main` that runs it, and links that with `libfestrt.a`, the runtime as a static library, which sits in the same folder as the `festina` executable. The link is done by the system's C compiler driver, `cc`, so `--compile` needs one installed. JIT code is tuned to the processor it runs on; a compiled executable is built for the platform's baseline processor, so it runs on any machine of the same kind. The object file is position-independent, as current linkers expect.
+
 ### 6.6 Non-blocking execution
 
 Each NONBLOCKING block, each request an ON\_REQUEST block handles, and each run of ON\_ERROR, compiles to an LLVM coroutine, a function that can pause partway and resume later. At each non-blocking I/O call, and at a LOCK that has to wait, the block pauses instead of holding a thread. `libfestrt` runs one event loop per program, which watches network connections with the platform's own system (epoll on Linux, kqueue on macOS, IOCP on Windows) and resumes a block when its data is ready. File operations run on a small thread pool sized to the number of CPU cores, since most systems cannot read files without blocking. None of this adds a dependency.
@@ -1478,6 +1480,10 @@ One executable, `festina`, picks its path from the file extension.
 
 A compiled executable needs no Festina compiler: `libfestrt` is linked into it, so it runs with nothing installed.
 
+**`--compile`** writes the executable beside the program, under its name without the ending: `report.fest` gives `report`, replacing a file of that name. It checks the program exactly as running it would, and writes nothing when the program has errors. A run-time failure in the executable reads as it does under `festina`: by line, with the source's file name, when it was compiled from .fest or .festl, and by instruction when it was compiled from .fnb. The executable exits with 0, or with 1 after a failure.
+
+When `--compile` can't finish, it says why and exits with 1: `festina: can't find libfestrt.a beside festina, in /usr/local/bin.`, `festina: --compile needs the C compiler "cc" to link with, and it wasn't found. Install gcc or clang.`, or `festina: linking report failed.` after the linker's own words.
+
 **`festina doctor`** checks the things a first setup most often gets wrong, one per line, and says how to fix each one that fails:
 
 ```
@@ -1485,9 +1491,10 @@ ok    LLVM 18.1.3
 ok    native code for x86_64-pc-linux-gnu
 ok    a test program compiled and ran
 ok    linker found: cc (needed by --compile)
+ok    runtime library found: /usr/local/bin/libfestrt.a (needed by --compile)
 ```
 
-A check that fails starts with `FAIL` in place of `ok`, and the next line, indented, says how to fix it. The command exits with 0 when this machine can run programs and 1 when it can't. The linker is the one check that doesn't decide that: only `--compile` needs it, so a missing linker is reported and the exit code stays 0.
+A check that fails starts with `FAIL` in place of `ok`, and the next line, indented, says how to fix it. The command exits with 0 when this machine can run programs and 1 when it can't. The last two checks don't decide that: only `--compile` needs the linker and the runtime library, so a missing one is reported and the exit code stays 0.
 
 **Run-time failures.** A failure that can only happen while running, such as a missing file, text that isn't a number, or a write into a missing folder, stops the program, unless an attempt catches it or the program has on error (3.22). The message goes to standard error in the format of 5.7, for example `report.fest, line 12: can't convert 'abc' to an integer.` A .fnb file without source locations reports the instruction number instead; JIT runs from .fest always keep source locations. Open files are flushed and closed first, and the program exits with code 1.
 

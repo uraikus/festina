@@ -7,7 +7,8 @@
 # name.in as its input when there is one: it must print name.out, and
 # either succeed or fail with the message in name.err (name.fnberr, when
 # there is one, for the .fnb run). Each .fnb is also turned back into
-# .festl, which must compile to the same bytes.
+# .festl, which must compile to the same bytes, and each program is
+# compiled to a native executable, which must behave the same.
 #   CC=clang scripts/test.sh     choose the compiler (default: cc)
 #   SANITIZE=0 scripts/test.sh   build without AddressSanitizer and UBSan
 #   LLVM_CONFIG=llvm-config-19 scripts/test.sh   choose the LLVM (18 or newer)
@@ -53,6 +54,11 @@ $CC $flags src/transpiler/*.c src/runtime/*.c tests/*.c -o build/festina-tests -
 # shellcheck disable=SC2086
 $CC $flags $llvm_flags src/transpiler/*.c src/runtime/*.c src/compiler/*.c src/main.c \
     -o build/festina $llvm_libs -lm
+# The runtime as a static library, which --compile links into executables.
+# It ships as users get it: optimized, and without the sanitizers.
+$CC -std=c11 -Wall -Wextra -Wpedantic -Werror -O2 -c src/runtime/festrt.c -o build/festrt.o
+rm -f build/libfestrt.a
+ar rcs build/libfestrt.a build/festrt.o
 ./build/festina-tests
 if ! ./build/festina doctor >build/doctor.txt; then
     cat build/doctor.txt
@@ -109,10 +115,15 @@ for source in tests/cases/*.fest; do
 done
 
 # Runs build/cases/$1 as $name; $2 is the file holding the expected failure.
+# $1 is a program for festina, or with $3 set, an executable to run itself.
 run_case() {
     status=0
-    (cd build/cases && ../festina "$1" <"$name.stdin" >"$name.stdout" 2>"$name.stderr") ||
-        status=$?
+    if [ -n "${3:-}" ]; then
+        (cd build/cases && "./$1" <"$name.stdin" >"$name.stdout" 2>"$name.stderr") || status=$?
+    else
+        (cd build/cases && ../festina "$1" <"$name.stdin" >"$name.stdout" 2>"$name.stderr") ||
+            status=$?
+    fi
     expected=0
     [ -f "$2" ] && expected=1
     [ -f "$2" ] || : >build/cases/empty
@@ -151,6 +162,74 @@ for source in tests/cases/run/*.fest; do
     elif [ ! -f "tests/cases/run/$name.err" ]; then
         run_case "$name.fnb" "tests/cases/run/$name.err"
     fi
+    # Compiled to a native executable, the program behaves the same
+    # (specification.md 7), and from its .fnb it names instructions.
+    rm -f "build/cases/$name"
+    if (cd build/cases && ../festina "$name.fest" --compile) >"build/cases/$name.compile" 2>&1 &&
+        [ -x "build/cases/$name" ]; then
+        run_case "$name" "tests/cases/run/$name.err" native
+    else
+        echo "compile $name.fest: no executable"
+        cat "build/cases/$name.compile"
+        failed=$((failed + 1))
+    fi
+    if [ -f "tests/cases/run/$name.fnberr" ]; then
+        rm -f "build/cases/$name"
+        (cd build/cases && ../festina "$name.fnb" --compile) >"build/cases/$name.compile" 2>&1 ||
+            true
+        run_case "$name" "tests/cases/run/$name.fnberr" native
+    fi
 done
+
+# What --compile says when it can't finish.
+count=$((count + 1))
+mkdir -p build/cases/alone
+cp build/festina build/cases/alone/festina
+cp tests/cases/run/hello.fest build/cases/alone/hello.fest
+cp tests/cases/mistakes.fest build/cases/alone/mistakes.fest
+status=0
+(cd build/cases/alone && ./festina hello.fest --compile) >build/cases/alone/out 2>&1 || status=$?
+if [ "$status" != 1 ] || [ -e build/cases/alone/hello ] ||
+    ! grep -q "^festina: can't find libfestrt.a beside festina, in .*/build/cases/alone\.\$" \
+        build/cases/alone/out; then
+    echo "compile without libfestrt.a: wrong result (exit $status)"
+    cat build/cases/alone/out
+    failed=$((failed + 1))
+fi
+# A program with errors gives no executable, and leaves nothing behind.
+cp build/libfestrt.a build/cases/alone/libfestrt.a
+status=0
+(cd build/cases/alone && ./festina mistakes.fest --compile) >build/cases/alone/out 2>&1 ||
+    status=$?
+if [ "$status" != 1 ] || [ -e build/cases/alone/mistakes ] ||
+    [ "$(find build/cases/alone -name '*.o' | wc -l)" != 0 ]; then
+    echo "compile a program with errors: wrong result (exit $status)"
+    failed=$((failed + 1))
+fi
+# A .festl file compiles too, and its executable replaces a file of its name.
+cp tests/cases/hello.festl build/cases/alone/hello.festl
+echo "an older file" >build/cases/alone/hello
+status=0
+(cd build/cases/alone && ./festina hello.festl --compile && ./hello) >build/cases/alone/out 2>&1 ||
+    status=$?
+if [ "$status" != 0 ] || ! cmp -s tests/cases/run/hello.out build/cases/alone/out ||
+    [ "$(find build/cases/alone -name '*.o' | wc -l)" != 0 ]; then
+    echo "compile a .festl file: wrong result (exit $status)"
+    cat build/cases/alone/out
+    failed=$((failed + 1))
+fi
+rm -f build/cases/alone/hello
+# With no C compiler on the path, it says what to install.
+status=0
+(cd build/cases/alone && PATH=/nonexistent ./festina hello.fest --compile) \
+    >build/cases/alone/out 2>&1 || status=$?
+if [ "$status" != 1 ] || [ -e build/cases/alone/hello ] ||
+    [ "$(find build/cases/alone -name '*.o' | wc -l)" != 0 ] ||
+    ! grep -q '^festina: --compile needs the C compiler "cc" to link with, and it wasn.t found. Install gcc or clang.$' \
+        build/cases/alone/out; then
+    echo "compile without a C compiler: wrong result (exit $status)"
+    cat build/cases/alone/out
+    failed=$((failed + 1))
+fi
 echo "$count cases, $failed failed"
 [ "$failed" = 0 ]

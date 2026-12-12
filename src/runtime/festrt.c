@@ -21,6 +21,14 @@ void festrt_set_source(const char *file, bool lines)
     source_lines = lines;
 }
 
+int32_t festrt_run(void (*program)(void), const char *file, bool lines)
+{
+    festrt_set_source(file, lines);
+    program();
+    fflush(stdout);
+    return 0;
+}
+
 /* Stops the program: the message goes to standard error after whatever
  * the program has printed so far. Location 0 means no line is known. */
 static _Noreturn void fail(uint32_t location, const char *message)

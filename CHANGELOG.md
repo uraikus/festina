@@ -69,6 +69,12 @@ All notable changes to Festina are tracked here. Dates are in
   write-only, read-write or append-only to match how the program uses
   it. Failures name the file and the reason, such as
   `can't read notes.txt: it doesn't exist.`
+- **Native executables** (decisions.md #413):
+  `festina program.fest --compile` builds a standalone executable
+  beside the program, from .fest, .festl or .fnb. It needs no Festina
+  to run, and behaves as the program does under `festina`. Linking
+  needs a C compiler and `libfestrt.a`, which the build puts beside
+  `festina`; `festina doctor` checks for both.
 - **Reverse transpilation** (decisions.md #412):
   `festina program.fnb --to-festl` writes the literal .festl a
   compiled program stands for. Compiling that .festl again gives the

@@ -18,6 +18,11 @@ typedef struct {
 
 /* Names the program for failure messages. With `lines` true a location is
  * a source line; otherwise it is an instruction number. */
+/* Runs a compiled program: names it for failure messages, runs it, and
+ * writes out what it printed. Returns the program's exit code, 0; a
+ * failure never comes back, since it exits with 1. */
+int32_t festrt_run(void (*program)(void), const char *file, bool lines);
+
 void festrt_set_source(const char *file, bool lines);
 
 /* ---- Failures: each prints "file, line N: message" to standard error,

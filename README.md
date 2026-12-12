@@ -74,6 +74,7 @@ build/festina doctor                   # checks this machine can run programs
 build/festina hello.fest               # runs hello.fest
 build/festina hello.fest --to-festl    # writes hello.festl
 build/festina hello.fnb --to-festl     # writes hello.festl back from a compiled program
+build/festina hello.fest --compile     # builds the executable ./hello, which needs no Festina to run
 build/festina hello.fest --save-fnb --no-run    # writes hello.fnb
 ```
 
