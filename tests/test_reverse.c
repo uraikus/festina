@@ -333,6 +333,20 @@ static void blocks(void)
                       "end\n"));
 }
 
+static void environment(void)
+{
+    const char *source = "assign memory 1 as text\n"
+                         "assign memory 2 as an integer\n"
+                         "set memory 1 to get Home from env\n"
+                         "set memory 2 from get PORT from env\n"
+                         "print get home from env\n"
+                         "if env has port and get mode from env equals 'dev' and 'x' less than "
+                         "get mode from env then print x\n"
+                         "while input remains and env has port do set memory 1 from input\n";
+    CHECK(round_trips(source));
+    CHECK_STR(reversed(source), source);
+}
+
 /* Programs built by hand, as no source could spell them. */
 static FnbWriter writer;
 
@@ -417,6 +431,7 @@ void test_reverse(void)
     block_quotes();
     numbers_and_conditions();
     blocks();
+    environment();
     text_festl_cannot_write();
     deep_nesting();
     reset();

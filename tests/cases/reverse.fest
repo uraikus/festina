@@ -51,6 +51,11 @@ while $d does not equal 0.5 do start
     end
     else print three
 end
+set $t to get home from env
+set $n from get PORT from env
+print get home from env
+if env has port and get mode from env equals 'dev' then print dev
+while input remains do set $t from input
 write $t to file ~/notes and more.txt
 append $n to file 'it''s.txt'
 set $f to logs/app.log

@@ -231,7 +231,7 @@ static void not_built_yet(void)
           "\"for each\" can't be transpiled yet.");
     fails("on request start\nend\n", 1, "\"on\" can't be transpiled yet.");
     fails("open port 8080\n", 1, "\"open\" can't be transpiled yet.");
-    fails("assign $a as text\nset $a to get home from env\n", 2,
+    fails("assign $a as text\nset $a to get random uuid\n", 2,
           "this value can't be transpiled yet.");
     fails("print from input\n", 1, "this value can't be transpiled yet.");
     fails("assign $g as a group of text\n", 1, "\"a group of\" can't be transpiled yet.");
@@ -374,7 +374,11 @@ static void condition_errors(void)
           "a condition is missing.");
     fails("assign $n as a number\nif greater than $n then print 1\n", 2,
           "\"greater than\" needs a value on each side.");
-    fails("if input remains then print 1\n", 1, "this condition can't be transpiled yet.");
+    fails("assign $t as a thing\nif $t has name then print 1\n", 2,
+          "this condition can't be transpiled yet.");
+    fails("if env has then print 1\n", 1, "\"env has\" needs one name.");
+    fails("if env has 'a b' then print 1\n", 1, "\"env has\" needs one name.");
+    fails("if input remains today then print 1\n", 1, "\"input remains\" takes nothing else.");
 }
 
 void test_phase1(void)

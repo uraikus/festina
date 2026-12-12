@@ -21,6 +21,7 @@ typedef enum {
     SHAPE_BLOCK_QUOTE, /* `block quote`, opening a block */
     SHAPE_INPUT,       /* `input`, after `from` */
     SHAPE_FILE_PATH,   /* `file <path>`, after `from`; the path may be missing */
+    SHAPE_ENV,         /* `get <name> from env`: text; the name is tokens[from + 1] */
     SHAPE_LATER        /* a form that later build steps add */
 } ValueShape;
 
@@ -47,13 +48,20 @@ typedef enum {
     CONDITION_MISSING,       /* nothing where a comparison should be */
     CONDITION_NO_COMPARISON, /* values with no comparison between them */
     CONDITION_ONE_SIDED,     /* a comparison with nothing on one side */
-    CONDITION_LATER          /* a condition later build steps add */
+    CONDITION_LATER,         /* a condition later build steps add */
+    CONDITION_ENV_HAS,       /* `env has <name>`; the name is tokens[left_from] */
+    CONDITION_ENV_HAS_SHAPE, /* `env has` without exactly one name */
+    CONDITION_INPUT_REMAINS, /* `input remains` */
+    CONDITION_INPUT_SHAPE    /* `input remains` with more beside it */
 } ConditionResult;
 
 /* Reads the comparison that starts at tokens[*at], inside a condition that
  * ends at tokens[to], and moves *at past it and the `and` that follows. */
 ConditionResult next_condition(const char *line, const Token *tokens, size_t *at, size_t to,
                                ConditionTerm *term);
+
+/* True when tokens[from..to) are `get <name> from env`, with a one-word name. */
+bool is_env_read(const char *line, const Token *tokens, size_t from, size_t to);
 
 typedef enum { COMPARE_OK, COMPARE_TYPES, COMPARE_BOOLEAN_ORDER } CompareCheck;
 

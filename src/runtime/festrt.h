@@ -48,6 +48,17 @@ void festrt_append_boolean(FestText *text, bool value);
 
 /* ---- Printing: each ends with a line break (specification.md 3.7). ---- */
 
+/* ---- Input and the environment (specification.md 3.14 and 3.17) ---- */
+
+/* Whether standard input has more to read. */
+bool festrt_input_remains(void);
+
+/* Reads an environment variable into `text`, finding its name without
+ * regard to case; a missing one reads as empty text. Stops the program
+ * when two variables differ only in case. */
+void festrt_env_get(FestText *text, const char *name, uint64_t length, uint32_t location);
+bool festrt_env_has(const char *name, uint64_t length);
+
 /* ---- Files (specification.md 3.8) ---- */
 
 /* What a handle is used for, from its assign's flags (5.6). */

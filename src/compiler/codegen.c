@@ -39,6 +39,10 @@ typedef struct {
     size_t cleared_count;
     Frame *frames;
     size_t frame_count, frame_capacity;
+    /* Text made for one instruction, such as an environment variable's
+     * value, to release once the instruction has used it. */
+    LLVMValueRef temporaries[4];
+    size_t temporary_count;
     bool out_of_memory;
 } CompilerContext;
 
@@ -205,6 +209,18 @@ static LLVMValueRef temporary_text(CompilerContext *ctx)
     return storage;
 }
 
+/* Reads an environment variable into a temporary, and gives its text. */
+static LLVMValueRef env_text(CompilerContext *ctx, uint64_t name, LLVMValueRef *length);
+
+/* Releases the text made for the instruction just compiled. */
+static void release_temporaries(CompilerContext *ctx)
+{
+    for (size_t i = 0; i < ctx->temporary_count; i++) {
+        CALL(ctx, "festrt_text_free", nothing(ctx), ctx->temporaries[i]);
+    }
+    ctx->temporary_count = 0;
+}
+
 /* Appends a value to text, as `print` would show it. */
 static void append(CompilerContext *ctx, LLVMValueRef text, unsigned type, LLVMValueRef value,
                    LLVMValueRef length)
@@ -254,12 +270,31 @@ static LLVMValueRef build_parts(CompilerContext *ctx, const FnbInstruction *inst
     return text;
 }
 
-/* The instruction's value operand: a constant of `type`, or a slot's value.
- * Text comes back as its buffer, with its length in `*length`. */
+static LLVMValueRef env_text(CompilerContext *ctx, uint64_t name, LLVMValueRef *length)
+{
+    LLVMValueRef name_length = NULL;
+    LLVMValueRef name_data = constant_text(ctx, name, &name_length);
+    LLVMValueRef text = temporary_text(ctx);
+    CALL(ctx, "festrt_env_get", nothing(ctx), text, name_data, name_length, location(ctx));
+    if (ctx->temporary_count < sizeof ctx->temporaries / sizeof ctx->temporaries[0]) {
+        ctx->temporaries[ctx->temporary_count++] = text;
+    }
+    LLVMValueRef data_at = LLVMBuildStructGEP2(ctx->builder, ctx->text, text, 0, "");
+    LLVMValueRef length_at = LLVMBuildStructGEP2(ctx->builder, ctx->text, text, 1, "");
+    *length = LLVMBuildLoad2(ctx->builder, ctx->i64, length_at, "");
+    return LLVMBuildLoad2(ctx->builder, ctx->ptr, data_at, "");
+}
+
+/* The instruction's value operand: a constant of `type`, a slot's value, or
+ * an environment variable. Text comes back as its buffer, with its length
+ * in `*length`. */
 static LLVMValueRef value_operand(CompilerContext *ctx, const FnbInstruction *instruction,
                                   unsigned type, LLVMValueRef *length)
 {
     uint64_t operand = fnb_operand(instruction, 1);
+    if (instruction->flags & FNB_VALUE_FROM_ENV) {
+        return env_text(ctx, operand, length);
+    }
     if (!(instruction->flags & FNB_VALUE_CONSTANT)) {
         Slot *slot = slot_of(ctx, operand);
         return type == FNB_TEXT ? text_data(ctx, slot, length) : load(ctx, slot, type);
@@ -465,7 +500,9 @@ static void compile_print(CompilerContext *ctx, const FnbInstruction *instructio
         CALL(ctx, "festrt_print_boolean", nothing(ctx), load(ctx, slot, FNB_BOOLEAN));
         break;
     default: {
-        LLVMValueRef data = text_data(ctx, slot, &length);
+        LLVMValueRef data = (instruction->flags & FNB_VALUE_FROM_ENV)
+                                ? env_text(ctx, fnb_operand(instruction, 0), &length)
+                                : text_data(ctx, slot, &length);
         CALL(ctx, "festrt_print_text", nothing(ctx), data, length);
         break;
     }
@@ -616,9 +653,13 @@ static void compile_read_input(CompilerContext *ctx, const FnbInstruction *instr
 /* One side of a comparison of `type`: a constant, or a slot's value, which
  * `widen` turns from an integer into a decimal. */
 static LLVMValueRef compared(CompilerContext *ctx, unsigned type, uint64_t operand,
-                             bool is_constant, bool widen, LLVMValueRef *length)
+                             bool is_constant, bool widen, unsigned source,
+                             LLVMValueRef *length)
 {
     double decimal;
+    if (source == FNB_SOURCE_ENV) {
+        return env_text(ctx, operand, length);
+    }
     if (!is_constant) {
         Slot *slot = slot_of(ctx, operand);
         if (type == FNB_TEXT) {
@@ -657,16 +698,26 @@ static void compile_conditions(CompilerContext *ctx, const FnbInstruction *instr
         unsigned type = (unsigned)(comparison & 0xF);
         unsigned which = (unsigned)((comparison >> 4) & 0xF) - FNB_EQUALS;
         LLVMValueRef left_length = NULL, right_length = NULL;
-        LLVMValueRef left =
-            compared(ctx, type, fnb_operand(instruction, i + 1),
-                     (comparison & FNB_LEFT_CONSTANT) != 0, (comparison & FNB_LEFT_WIDEN) != 0,
-                     &left_length);
-        LLVMValueRef right =
-            compared(ctx, type, fnb_operand(instruction, i + 2),
-                     (comparison & FNB_RIGHT_CONSTANT) != 0, (comparison & FNB_RIGHT_WIDEN) != 0,
-                     &right_length);
+        LLVMValueRef left = NULL, right = NULL;
         LLVMValueRef holds;
-        if (type == FNB_DECIMAL) {
+        if (comparison != OP_INPUT_REMAINS && comparison != OP_ENV_HAS) {
+            left = compared(ctx, type, fnb_operand(instruction, i + 1),
+                            (comparison & FNB_LEFT_CONSTANT) != 0,
+                            (comparison & FNB_LEFT_WIDEN) != 0,
+                            (unsigned)((comparison >> FNB_LEFT_SOURCE_SHIFT) & 0xF), &left_length);
+            right = compared(ctx, type, fnb_operand(instruction, i + 2),
+                             (comparison & FNB_RIGHT_CONSTANT) != 0,
+                             (comparison & FNB_RIGHT_WIDEN) != 0,
+                             (unsigned)((comparison >> FNB_RIGHT_SOURCE_SHIFT) & 0xF),
+                             &right_length);
+        }
+        if (comparison == OP_INPUT_REMAINS) {
+            holds = call(ctx, "festrt_input_remains", ctx->i1, NULL, 0);
+        } else if (comparison == OP_ENV_HAS) {
+            LLVMValueRef name_length = NULL;
+            LLVMValueRef name = constant_text(ctx, fnb_operand(instruction, i + 1), &name_length);
+            holds = CALL(ctx, "festrt_env_has", ctx->i1, name, name_length);
+        } else if (type == FNB_DECIMAL) {
             holds = LLVMBuildFCmp(ctx->builder, decimals[which], left, right, "");
         } else if (type == FNB_TEXT) {
             LLVMValueRef order = CALL(ctx, "festrt_text_compare", ctx->i32, left, left_length,
@@ -676,6 +727,8 @@ static void compile_conditions(CompilerContext *ctx, const FnbInstruction *instr
         } else {
             holds = LLVMBuildICmp(ctx->builder, integers[which], left, right, "");
         }
+        /* Text read for the comparison is released on both ways out. */
+        release_temporaries(ctx);
         LLVMBasicBlockRef next =
             LLVMAppendBasicBlockInContext(ctx->context, ctx->function, "holds");
         LLVMBuildCondBr(ctx->builder, holds, next, other);
@@ -877,6 +930,7 @@ LLVMModuleRef compile_program(LLVMContextRef context, const FnbProgram *program,
          * would be a fault in this table, and the instruction is skipped. */
         if (instruction.opcode < TABLE_SIZE && instruction_table[instruction.opcode] != NULL) {
             instruction_table[instruction.opcode](&ctx, &instruction);
+            release_temporaries(&ctx);
         }
     }
 

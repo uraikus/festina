@@ -501,6 +501,76 @@ bool festrt_read_input_boolean(uint32_t location)
     return value;
 }
 
+/* ---- Input and the environment (specification.md 3.14 and 3.17) ---- */
+
+bool festrt_input_remains(void)
+{
+    int c = fgetc(stdin);
+    if (c == EOF) {
+        return false;
+    }
+    ungetc(c, stdin);
+    return true;
+}
+
+extern char **environ;
+
+static char lower(char c)
+{
+    return (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
+}
+
+/* The entry of the environment whose name is `name`, ignoring case, or
+ * NULL. `*twin` is a second entry whose name differs from the first only
+ * in case, when there is one. */
+static const char *find_env(const char *name, uint64_t length, const char **twin)
+{
+    const char *found = NULL;
+    *twin = NULL;
+    for (char **entry = environ; entry != NULL && *entry != NULL; entry++) {
+        const char *text = *entry;
+        uint64_t i = 0;
+        while (i < length && text[i] != '\0' && text[i] != '=' &&
+               lower(text[i]) == lower(name[i])) {
+            i++;
+        }
+        if (i != length || text[i] != '=') {
+            continue;
+        }
+        if (found == NULL) {
+            found = text;
+        } else if (strncmp(found, text, (size_t)length) != 0 && *twin == NULL) {
+            *twin = text;
+        }
+    }
+    return found;
+}
+
+void festrt_env_get(FestText *text, const char *name, uint64_t length, uint32_t location)
+{
+    const char *twin = NULL;
+    const char *found = find_env(name, length, &twin);
+    if (twin != NULL) {
+        /* Always in the same order, whatever order the environment has. */
+        const char *first = strncmp(found, twin, (size_t)length) < 0 ? found : twin;
+        const char *second = first == found ? twin : found;
+        int shown = length < 200 ? (int)length : 200;
+        char message[512];
+        snprintf(message, sizeof message,
+                 "the environment has both %.*s and %.*s, which differ only in case.", shown,
+                 first, shown, second);
+        fail(location, message);
+    }
+    const char *value = found != NULL ? found + length + 1 : "";
+    festrt_text_set(text, value, strlen(value));
+}
+
+bool festrt_env_has(const char *name, uint64_t length)
+{
+    const char *twin = NULL;
+    return find_env(name, length, &twin) != NULL;
+}
+
 /* ---- Files (specification.md 3.8) ---- */
 
 #define FILE_OPEN 0x100u

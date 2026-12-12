@@ -416,6 +416,33 @@ static void buffered_writes(void)
     remove(other);
 }
 
+static void environment(void)
+{
+    /* scripts/test.sh sets these before running the tests. */
+    FestText text = {NULL, 0, 0};
+    festrt_env_get(&text, "FESTINA_TEST_NAME", 17, 0);
+    CHECK(text.length == 5 && memcmp(text.data, "World", 5) == 0);
+    festrt_env_get(&text, "festina_test_Name", 17, 0); /* names ignore case */
+    CHECK(text.length == 5 && memcmp(text.data, "World", 5) == 0);
+    festrt_env_get(&text, "FESTINA_TEST_EMPTY", 18, 0);
+    CHECK(text.length == 0);
+    festrt_env_get(&text, "FESTINA_TEST_MISSING", 20, 0); /* missing reads as empty */
+    CHECK(text.length == 0);
+    /* A name is matched whole: neither a start of one nor more than one. */
+    festrt_env_get(&text, "FESTINA_TEST_NAM", 16, 0);
+    CHECK(text.length == 0);
+    festrt_env_get(&text, "FESTINA_TEST_NAMES", 18, 0);
+    CHECK(text.length == 0);
+    festrt_env_get(&text, "FESTINA_TEST_NAME=World", 23, 0);
+    CHECK(text.length == 0);
+    CHECK(festrt_env_has("festina_test_name", 17));
+    CHECK(festrt_env_has("FESTINA_TEST_EMPTY", 18));
+    CHECK(!festrt_env_has("FESTINA_TEST_MISSING", 20));
+    CHECK(!festrt_env_has("", 0));
+    CHECK(festrt_env_has("Festina_Test_Twin", 17)); /* two of them, and it reads neither */
+    festrt_text_free(&text);
+}
+
 void test_runtime(void)
 {
     printed_decimals();
@@ -425,4 +452,5 @@ void test_runtime(void)
     paths();
     files();
     buffered_writes();
+    environment();
 }

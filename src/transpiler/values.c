@@ -69,6 +69,10 @@ ValueShape value_shape(const VariableRegistry *registry, const char *line, const
         return SHAPE_BLOCK_QUOTE;
     }
 
+    if (is_env_read(line, tokens, from, to)) {
+        return SHAPE_ENV;
+    }
+
     KeywordMatch match;
     if (registry_match(line, tokens, to, from, &match)) {
         switch (match.keyword) {
@@ -95,6 +99,13 @@ ValueShape value_shape(const VariableRegistry *registry, const char *line, const
     return SHAPE_TEXT;
 }
 
+bool is_env_read(const char *line, const Token *tokens, size_t from, size_t to)
+{
+    return to - from == 4 && token_is(line, &tokens[from], "get") &&
+           tokens[from + 1].kind == TOKEN_WORD && token_is(line, &tokens[from + 2], "from") &&
+           token_is(line, &tokens[from + 3], "env");
+}
+
 static bool is_comparison(Keyword keyword)
 {
     return keyword >= KW_EQUALS && keyword <= KW_LESS_EQUAL;
@@ -117,6 +128,17 @@ ConditionResult next_condition(const char *line, const Token *tokens, size_t *at
     *at = term->more ? end + 1 : to;
     if (start == end) {
         return CONDITION_MISSING;
+    }
+    /* The two conditions that compare nothing (specification.md 3.14, 3.17). */
+    if (end - start >= 2 && token_is(line, &tokens[start], "env") &&
+        token_is(line, &tokens[start + 1], "has")) {
+        term->left_from = start + 2;
+        return end - start == 3 && tokens[start + 2].kind == TOKEN_WORD ? CONDITION_ENV_HAS
+                                                                         : CONDITION_ENV_HAS_SHAPE;
+    }
+    if (end - start >= 2 && token_is(line, &tokens[start], "input") &&
+        token_is(line, &tokens[start + 1], "remains")) {
+        return end - start == 2 ? CONDITION_INPUT_REMAINS : CONDITION_INPUT_SHAPE;
     }
     for (size_t i = start; i < end; i++) {
         if (registry_match(line, tokens, end, i, &match) && is_comparison(match.keyword)) {

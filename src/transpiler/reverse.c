@@ -49,11 +49,15 @@ static void put(Output *output, const char *text, size_t length)
         while (capacity < output->length + length + 1) {
             capacity *= 2;
         }
-        char *data = realloc(output->data, capacity);
+        char *data = malloc(capacity);
         if (data == NULL) {
             output->failed = true;
             return;
         }
+        if (output->length > 0) {
+            memcpy(data, output->data, output->length);
+        }
+        free(output->data);
         output->data = data;
         output->capacity = capacity;
     }
@@ -321,6 +325,31 @@ static void put_block_quote(Reverser *r, const FnbInstruction *instruction, size
     put_text(&r->output, "end quote");
 }
 
+/* `get <name> from env`, or `env has <name>` after its own words. A name
+ * that isn't one plain word can't be written. */
+static void put_env_name(Reverser *r, uint64_t packed)
+{
+    size_t length;
+    const char *name = fnb_constant_text(r->program, packed, &length);
+    bool word = length > 0 && name[0] != '\'' && name[0] != '$';
+    for (size_t i = 0; word && i < length; i++) {
+        unsigned char c = (unsigned char)name[i];
+        word = c > 0x20 && c != 0x7F;
+    }
+    if (!word) {
+        r->unwritable = true;
+        return;
+    }
+    put(&r->output, name, length);
+}
+
+static void put_env_read(Reverser *r, uint64_t packed)
+{
+    put_text(&r->output, "get ");
+    put_env_name(r, packed);
+    put_text(&r->output, " from env");
+}
+
 /* A text constant as a whole value after `set … to` or `print`. */
 static void put_text_value(Reverser *r, const FnbInstruction *instruction, uint64_t packed)
 {
@@ -367,11 +396,24 @@ static void put_condition(Reverser *r, const FnbInstruction *instruction)
         if (i > 0) {
             put_text(&r->output, " and ");
         }
+        if (comparison == OP_INPUT_REMAINS) {
+            put_text(&r->output, "input remains");
+            continue;
+        }
+        if (comparison == OP_ENV_HAS) {
+            put_text(&r->output, "env has ");
+            put_env_name(r, fnb_operand(instruction, i + 1));
+            continue;
+        }
         for (int side = 0; side < 2; side++) {
             uint64_t value = fnb_operand(instruction, i + 1 + (size_t)side);
             bool constant = (comparison & (side == 0 ? FNB_LEFT_CONSTANT : FNB_RIGHT_CONSTANT)) != 0;
             bool widen = (comparison & (side == 0 ? FNB_LEFT_WIDEN : FNB_RIGHT_WIDEN)) != 0;
-            if (constant) {
+            unsigned source = (unsigned)(
+                (comparison >> (side == 0 ? FNB_LEFT_SOURCE_SHIFT : FNB_RIGHT_SOURCE_SHIFT)) & 0xF);
+            if (source == FNB_SOURCE_ENV) {
+                put_env_read(r, value);
+            } else if (constant) {
                 put_constant(r, value, type, false); /* text in a condition is quoted */
             } else {
                 put_read(r, value, widen ? (unsigned)FNB_INTEGER : type);
@@ -390,7 +432,9 @@ static void put_value(Reverser *r, const FnbInstruction *instruction, unsigned t
                       bool may_be_plain)
 {
     uint64_t value = fnb_operand(instruction, 1);
-    if (instruction->flags & FNB_VALUE_CONSTANT) {
+    if (instruction->flags & FNB_VALUE_FROM_ENV) {
+        put_env_read(r, value);
+    } else if (instruction->flags & FNB_VALUE_CONSTANT) {
         put_constant(r, value, type, may_be_plain);
     } else {
         put_read(r, value, (instruction->flags & FNB_VALUE_WIDEN) ? (unsigned)FNB_INTEGER : type);
@@ -447,6 +491,8 @@ static void put_statement(Reverser *r, const FnbInstruction *instruction)
             put_text_value(r, instruction, first);
         } else if (opcode == OP_PRINT_TEXT_PARTS) {
             put_block_quote(r, instruction, 0, NULL);
+        } else if (instruction->flags & FNB_VALUE_FROM_ENV) {
+            put_env_read(r, first);
         } else {
             put_read(r, first,
                      opcode == OP_PRINT_INTEGER   ? FNB_INTEGER

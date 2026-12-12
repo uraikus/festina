@@ -48,6 +48,13 @@ fi
 llvm_flags="-isystem $("$llvm" --includedir) -Isrc/compiler"
 llvm_libs="$("$llvm" --ldflags) $("$llvm" --libs)"
 
+# Environment variables the tests read (tests/cases/run/env.fest and
+# tests/test_runtime.c).
+export FESTINA_TEST_NAME=World FESTINA_TEST_PORT=8080 FESTINA_TEST_EMPTY= \
+    FESTINA_TEST_FLAG=TRUE FESTINA_TEST_FILE=env_out.txt
+export FESTINA_TEST_TWIN=upper festina_test_twin=lower
+unset FESTINA_TEST_MISSING
+
 mkdir -p build
 # shellcheck disable=SC2086 # $flags is a list of flags
 $CC $flags src/transpiler/*.c src/runtime/*.c tests/*.c -o build/festina-tests -lm

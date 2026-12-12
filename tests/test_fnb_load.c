@@ -663,6 +663,91 @@ static void files(void)
 #undef FILE_PROGRAM
 }
 
+static void environment(void)
+{
+    uint64_t name;
+#define ENV_PROGRAM()                                                                    \
+    begin();                                                                             \
+    name = fnb_text(&writer, "HOME", 4);                                                 \
+    EMIT(OP_MEMORY_ASSIGN + FNB_TEXT, 0, 1);                                             \
+    EMIT(OP_MEMORY_ASSIGN + FNB_INTEGER, 0, 2)
+    uint64_t left_env = (uint64_t)FNB_SOURCE_ENV << FNB_LEFT_SOURCE_SHIFT;
+    uint64_t right_env = (uint64_t)FNB_SOURCE_ENV << FNB_RIGHT_SOURCE_SHIFT;
+    uint64_t equals_text = OP_COMPARE_AS(FNB_EQUALS, FNB_TEXT);
+
+    ENV_PROGRAM();
+    EMIT(OP_MEMORY_SET_TEXT, FNB_VALUE_FROM_ENV, 1, name);
+    EMIT(OP_CONVERT_PAIR(FNB_TEXT, FNB_INTEGER), FNB_VALUE_FROM_ENV, 2, name);
+    EMIT(OP_PRINT_TEXT, FNB_VALUE_FROM_ENV, name);
+    EMIT(OP_IF, 0, OP_ENV_HAS, name, 0, OP_INPUT_REMAINS, 0, 0, equals_text | left_env, name, 1,
+         equals_text | left_env | right_env, name, name);
+    none(OP_END);
+    finish(2);
+    loads();
+
+    const char *damaged = "app.fnb, instruction 2: the instruction is damaged.";
+    ENV_PROGRAM();
+    EMIT(OP_MEMORY_SET_TEXT, FNB_VALUE_FROM_ENV | FNB_VALUE_CONSTANT, 1, name);
+    finish(2);
+    rejected(damaged); /* from the environment and a constant at once */
+    ENV_PROGRAM();
+    EMIT(OP_MEMORY_SET_INTEGER, FNB_VALUE_FROM_ENV, 2, name);
+    finish(2);
+    rejected(damaged); /* a variable is text */
+    ENV_PROGRAM();
+    EMIT(OP_PRINT_INTEGER, FNB_VALUE_FROM_ENV, name);
+    finish(2);
+    rejected(damaged);
+    ENV_PROGRAM();
+    EMIT(OP_MEMORY_SET_TEXT, 0x20, 1, name);
+    finish(2);
+    rejected(damaged); /* a source that doesn't exist */
+    ENV_PROGRAM();
+    EMIT(OP_MEMORY_SET_TEXT, FNB_VALUE_FROM_ENV, 1, (uint64_t)900 << 32);
+    finish(2);
+    rejected("app.fnb, instruction 2: its text lies outside the file.");
+    ENV_PROGRAM();
+    EMIT(OP_PRINT_TEXT, FNB_VALUE_FROM_ENV, (uint64_t)900 << 32);
+    finish(2);
+    rejected("app.fnb, instruction 2: its text lies outside the file.");
+    ENV_PROGRAM();
+    EMIT(OP_MEMORY_SET_TEXT, FNB_VALUE_FROM_ENV, 2, name);
+    finish(2);
+    rejected("app.fnb, instruction 2: memory 2 is an integer, but MEMORY_SET_TEXT needs text.");
+
+    const char *condition = "app.fnb, instruction 2: its condition is damaged.";
+#define ENV_CONDITION(expected, ...)                                                     \
+    ENV_PROGRAM();                                                                       \
+    EMIT(OP_IF, 0, __VA_ARGS__);                                                         \
+    none(OP_END);                                                                        \
+    finish(2);                                                                           \
+    rejected(expected)
+    ENV_CONDITION(condition, OP_INPUT_REMAINS, 1, 0);
+    ENV_CONDITION(condition, OP_INPUT_REMAINS, 0, 1);
+    ENV_CONDITION(condition, OP_ENV_HAS, name, 1);
+    ENV_CONDITION(condition, OP_ENV_HAS | FNB_LEFT_CONSTANT, name, 0);
+    ENV_CONDITION("app.fnb, instruction 2: its text lies outside the file.", OP_ENV_HAS,
+                  (uint64_t)900 << 32, 0);
+    ENV_CONDITION(condition, OP_COMPARE_AS(FNB_EQUALS, FNB_INTEGER) | left_env, name, 2);
+    ENV_CONDITION(condition, equals_text | left_env | FNB_LEFT_CONSTANT, name, 1);
+    ENV_CONDITION(condition, equals_text | (UINT64_C(2) << FNB_LEFT_SOURCE_SHIFT), name, 1);
+    ENV_CONDITION(condition, equals_text | (UINT64_C(2) << FNB_RIGHT_SOURCE_SHIFT), 1, name);
+    ENV_CONDITION(condition, equals_text | (UINT64_C(1) << 28), 1, 1);
+    ENV_CONDITION("app.fnb, instruction 2: its text lies outside the file.",
+                  equals_text | right_env, 1, (uint64_t)900 << 32);
+#undef ENV_CONDITION
+#undef ENV_PROGRAM
+    /* ENV_HAS and INPUT_REMAINS are conditions, never instructions. */
+    begin();
+    none(OP_ENV_HAS);
+    finish(0);
+    rejected("app.fnb, instruction 0: unknown opcode 0x0b01.");
+    begin();
+    none(OP_INPUT_REMAINS);
+    finish(0);
+    rejected("app.fnb, instruction 0: unknown opcode 0x0a06.");
+}
+
 static void damage_everywhere(void)
 {
     const char *festl = "assign memory 1 as an integer\nassign memory 2 as text\n"
@@ -725,6 +810,7 @@ void test_fnb_load(void)
     conditions();
     states_across_blocks();
     files();
+    environment();
     damage_everywhere();
     fnb_writer_free(&writer);
     diagnostics_free(&diagnostics);

@@ -48,6 +48,11 @@ while get memory 2 as a decimal does not equal 0.5 do start
     end
     else print three
 end
+set memory 3 to get home from env
+set memory 1 from get PORT from env
+print get home from env
+if env has port and get mode from env equals 'dev' then print dev
+while input remains do set memory 3 from input
 write get memory 3 as text to file ~/notes and more.txt
 append get memory 1 as an integer to file it's.txt
 set memory 5 to logs/app.log

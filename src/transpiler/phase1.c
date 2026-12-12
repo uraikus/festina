@@ -598,6 +598,9 @@ static bool put_compared(Phase1 *p, size_t from, size_t to, SlotType *type)
         }
         *type = TYPE_TEXT;
         break;
+    case SHAPE_ENV:
+        *type = TYPE_TEXT;
+        return put_literal(p, from, to);
     default:
         error(p, "this value can't be transpiled yet.");
         return false;
@@ -625,28 +628,44 @@ static void put_condition(Phase1 *p, size_t from, size_t to)
         case CONDITION_LATER:
             error(p, "this condition can't be transpiled yet.");
             return;
-        case CONDITION_OK:
+        case CONDITION_ENV_HAS_SHAPE:
+            error(p, "\"env has\" needs one name.");
+            return;
+        case CONDITION_INPUT_SHAPE:
+            error(p, "\"input remains\" takes nothing else.");
+            return;
+        case CONDITION_ENV_HAS:
+            put_text(&p->buffer, "env has ");
+            put(&p->buffer, p->line + p->tokens[term.left_from].start,
+                p->tokens[term.left_from].length);
+            break;
+        case CONDITION_INPUT_REMAINS:
+            put_text(&p->buffer, "input remains");
+            break;
+        case CONDITION_OK: {
+            SlotType left, right;
+            if (!put_compared(p, term.left_from, term.left_to, &left)) {
+                return;
+            }
+            put_text(&p->buffer, " ");
+            put_text(&p->buffer, keyword_text(term.comparison));
+            put_text(&p->buffer, " ");
+            if (!put_compared(p, term.right_from, term.right_to, &right)) {
+                return;
+            }
+            switch (check_comparison(left, right, term.comparison)) {
+            case COMPARE_TYPES:
+                error(p, "can't compare %s with %s.", type_name(left), type_name(right));
+                return;
+            case COMPARE_BOOLEAN_ORDER:
+                error(p,
+                      "booleans can only be compared with \"equals\" or \"does not equal\".");
+                return;
+            case COMPARE_OK:
+                break;
+            }
             break;
         }
-        SlotType left, right;
-        if (!put_compared(p, term.left_from, term.left_to, &left)) {
-            return;
-        }
-        put_text(&p->buffer, " ");
-        put_text(&p->buffer, keyword_text(term.comparison));
-        put_text(&p->buffer, " ");
-        if (!put_compared(p, term.right_from, term.right_to, &right)) {
-            return;
-        }
-        switch (check_comparison(left, right, term.comparison)) {
-        case COMPARE_TYPES:
-            error(p, "can't compare %s with %s.", type_name(left), type_name(right));
-            return;
-        case COMPARE_BOOLEAN_ORDER:
-            error(p, "booleans can only be compared with \"equals\" or \"does not equal\".");
-            return;
-        case COMPARE_OK:
-            break;
         }
         if (term.more) {
             put_text(&p->buffer, " and ");

@@ -32,6 +32,7 @@ typedef struct {
 
 #define CONSTANT FNB_VALUE_CONSTANT
 #define WIDEN FNB_VALUE_WIDEN
+#define ENV FNB_VALUE_FROM_ENV /* its text value may come from the environment */
 
 static const OpcodeInfo opcodes[] = {
     {OP_MEMORY_ASSIGN + FNB_TEXT, "MEMORY_ASSIGN_TEXT", FORM_ASSIGN, FNB_TEXT, 0, 0, 0},
@@ -43,7 +44,7 @@ static const OpcodeInfo opcodes[] = {
      0},
     {OP_MEMORY_SET_FILE, "MEMORY_SET_FILE", FORM_SLOT_VALUE, FNB_FILE, FNB_FILE, CONSTANT, 0},
     {OP_CONVERT_PAIR(FNB_TEXT, FNB_FILE), "CONVERT_TEXT_TO_FILE", FORM_SLOT_VALUE, FNB_FILE,
-     FNB_TEXT, CONSTANT, 0},
+     FNB_TEXT, CONSTANT | ENV, 0},
     {OP_CONVERT_PAIR(FNB_FILE, FNB_TEXT), "CONVERT_FILE_TO_TEXT", FORM_SLOT_VALUE, FNB_TEXT,
      FNB_FILE, 0, FNB_FILE_READ},
     {OP_FILE_AS(FNB_WRITE, FNB_TEXT), "WRITE_TEXT", FORM_WRITE, 0, FNB_TEXT, CONSTANT,
@@ -63,7 +64,7 @@ static const OpcodeInfo opcodes[] = {
     {OP_FILE_AS(FNB_APPEND, FNB_BOOLEAN), "APPEND_BOOLEAN", FORM_WRITE, 0, FNB_BOOLEAN,
      CONSTANT, FNB_FILE_APPEND},
     {OP_READ_FILE_TEXT, "READ_FILE_TEXT", FORM_SLOT_CONSTANT, FNB_TEXT, 0, 0, 0},
-    {OP_MEMORY_SET_TEXT, "MEMORY_SET_TEXT", FORM_SLOT_VALUE, FNB_TEXT, FNB_TEXT, CONSTANT, 0},
+    {OP_MEMORY_SET_TEXT, "MEMORY_SET_TEXT", FORM_SLOT_VALUE, FNB_TEXT, FNB_TEXT, CONSTANT | ENV, 0},
     {OP_MEMORY_SET_TEXT_PARTS, "MEMORY_SET_TEXT_PARTS", FORM_SLOT_PARTS, FNB_TEXT, 0, 0, 0},
     {OP_MEMORY_SET_INTEGER, "MEMORY_SET_INTEGER", FORM_SLOT_VALUE, FNB_INTEGER, FNB_INTEGER,
      CONSTANT, 0},
@@ -74,11 +75,11 @@ static const OpcodeInfo opcodes[] = {
 
     /* The conversion table of specification.md 3.4, for the types built so far. */
     {OP_CONVERT_PAIR(FNB_TEXT, FNB_INTEGER), "CONVERT_TEXT_TO_INTEGER", FORM_SLOT_VALUE,
-     FNB_INTEGER, FNB_TEXT, CONSTANT, 0},
+     FNB_INTEGER, FNB_TEXT, CONSTANT | ENV, 0},
     {OP_CONVERT_PAIR(FNB_TEXT, FNB_DECIMAL), "CONVERT_TEXT_TO_DECIMAL", FORM_SLOT_VALUE,
-     FNB_DECIMAL, FNB_TEXT, CONSTANT, 0},
+     FNB_DECIMAL, FNB_TEXT, CONSTANT | ENV, 0},
     {OP_CONVERT_PAIR(FNB_TEXT, FNB_BOOLEAN), "CONVERT_TEXT_TO_BOOLEAN", FORM_SLOT_VALUE,
-     FNB_BOOLEAN, FNB_TEXT, CONSTANT, 0},
+     FNB_BOOLEAN, FNB_TEXT, CONSTANT | ENV, 0},
     {OP_CONVERT_PAIR(FNB_INTEGER, FNB_TEXT), "CONVERT_INTEGER_TO_TEXT", FORM_SLOT_VALUE,
      FNB_TEXT, FNB_INTEGER, CONSTANT, 0},
     {OP_CONVERT_PAIR(FNB_INTEGER, FNB_DECIMAL), "CONVERT_INTEGER_TO_DECIMAL", FORM_SLOT_VALUE,
@@ -90,7 +91,7 @@ static const OpcodeInfo opcodes[] = {
     {OP_CONVERT_PAIR(FNB_BOOLEAN, FNB_TEXT), "CONVERT_BOOLEAN_TO_TEXT", FORM_SLOT_VALUE,
      FNB_TEXT, FNB_BOOLEAN, CONSTANT, 0},
 
-    {OP_PRINT_TEXT, "PRINT_TEXT", FORM_SLOT, FNB_TEXT, 0, 0, 0},
+    {OP_PRINT_TEXT, "PRINT_TEXT", FORM_SLOT, FNB_TEXT, 0, ENV, 0},
     {OP_PRINT_TEXT_CONSTANT, "PRINT_TEXT_CONSTANT", FORM_TEXT_CONSTANT, 0, 0, 0, 0},
     {OP_PRINT_TEXT_PARTS, "PRINT_TEXT_PARTS", FORM_PARTS, 0, 0, 0, 0},
     {OP_PRINT_INTEGER, "PRINT_INTEGER", FORM_SLOT, FNB_INTEGER, 0, 0, 0},
@@ -365,13 +366,38 @@ static bool check_conditions(Loader *l, const FnbInstruction *instruction)
 {
     for (size_t i = 0; i + 2 < instruction->operand_count; i += FNB_CONDITION_OPERANDS) {
         uint64_t comparison = fnb_operand(instruction, i);
+        uint64_t left = fnb_operand(instruction, i + 1);
+        uint64_t right = fnb_operand(instruction, i + 2);
+        /* The two conditions that compare nothing. */
+        if (comparison == OP_INPUT_REMAINS || comparison == OP_ENV_HAS) {
+            if (right != 0 || (comparison == OP_INPUT_REMAINS && left != 0)) {
+                return FAIL(l, HERE "its condition is damaged.", l->file,
+                            (unsigned long)l->index);
+            }
+            if (comparison == OP_ENV_HAS && !text_constant(l, left)) {
+                return false;
+            }
+            continue;
+        }
         unsigned type = (unsigned)(comparison & 0xF);
         unsigned which = (unsigned)((comparison >> 4) & 0xF);
         bool left_constant = (comparison & FNB_LEFT_CONSTANT) != 0;
         bool right_constant = (comparison & FNB_RIGHT_CONSTANT) != 0;
         bool left_widen = (comparison & FNB_LEFT_WIDEN) != 0;
         bool right_widen = (comparison & FNB_RIGHT_WIDEN) != 0;
-        if ((comparison >> 20) != 0 || ((comparison >> 8) & 0xFF) != (OP_COMPARE >> 8) ||
+        unsigned left_source = (unsigned)((comparison >> FNB_LEFT_SOURCE_SHIFT) & 0xF);
+        unsigned right_source = (unsigned)((comparison >> FNB_RIGHT_SOURCE_SHIFT) & 0xF);
+        /* A side that comes from the environment is text, and is neither a
+         * constant nor widened. */
+        if (left_source > FNB_SOURCE_ENV || right_source > FNB_SOURCE_ENV ||
+            ((left_source || right_source) && type != FNB_TEXT) ||
+            (left_source && (left_constant || left_widen)) ||
+            (right_source && (right_constant || right_widen))) {
+            return FAIL(l, HERE "its condition is damaged.", l->file, (unsigned long)l->index);
+        }
+        left_constant = left_constant || left_source != 0; /* a name is a text constant */
+        right_constant = right_constant || right_source != 0;
+        if ((comparison >> 28) != 0 || ((comparison >> 8) & 0xFF) != (OP_COMPARE >> 8) ||
             which < FNB_EQUALS || which > FNB_LESS_EQUAL || type < FNB_TEXT ||
             type > FNB_BOOLEAN || (type == FNB_BOOLEAN && which > FNB_DOES_NOT_EQUAL) ||
             ((left_widen || right_widen) && type != FNB_DECIMAL) ||
@@ -379,8 +405,6 @@ static bool check_conditions(Loader *l, const FnbInstruction *instruction)
             return FAIL(l, HERE "its condition is damaged.", l->file, (unsigned long)l->index);
         }
         uint32_t slot;
-        uint64_t left = fnb_operand(instruction, i + 1);
-        uint64_t right = fnb_operand(instruction, i + 2);
         if (!(left_constant ? constant(l, left, type)
                             : typed_slot(l, left, left_widen ? (unsigned)FNB_INTEGER : type,
                                          &slot)) ||
@@ -494,6 +518,18 @@ static bool check_instruction(Loader *l)
     uint64_t operand = fnb_operand(&instruction, 0);
     uint32_t slot;
     FlowState state;
+    if (flags & ENV) {
+        /* The value is an environment variable: its name stands where the
+         * slot or constant would, and it is neither of those. */
+        if (flags & (CONSTANT | WIDEN)) {
+            return FAIL(l, HERE "the instruction is damaged.", l->file, (unsigned long)l->index);
+        }
+        if (l->info->form == FORM_SLOT) {
+            return text_constant(l, operand);
+        }
+        return typed_slot(l, operand, l->info->target, &slot) &&
+               text_constant(l, fnb_operand(&instruction, 1));
+    }
     switch (l->info->form) {
     case FORM_ASSIGN:
         if (!slot_operand(l, operand, &slot)) {

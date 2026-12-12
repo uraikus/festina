@@ -23,7 +23,8 @@ typedef enum {
     VALUE_LITERAL,
     VALUE_BLOCK_QUOTE,
     VALUE_INPUT,
-    VALUE_FILE_PATH /* `file <path>`; from..to are the path's tokens */
+    VALUE_FILE_PATH, /* `file <path>`; from..to are the path's tokens */
+    VALUE_ENV        /* `get <name> from env`: text; tokens[from] is the name */
 } ValueKind;
 
 typedef enum { LITERAL_TEXT, LITERAL_INTEGER, LITERAL_DECIMAL, LITERAL_BOOLEAN } LiteralShape;
@@ -259,6 +260,12 @@ static Value read_value(Phase2 *p, size_t from, size_t to, bool after_from)
         value.from = from + 1;
         return value;
     }
+    if (is_env_read(p->line, p->tokens, from, to)) {
+        value.kind = VALUE_ENV;
+        value.type = TYPE_TEXT;
+        value.from = from + 1;
+        return value;
+    }
     value.kind = VALUE_LITERAL;
     if (n == 1 && first->kind == TOKEN_NUMBER) {
         bool point = memchr(p->line + first->start, '.', first->length) != NULL;
@@ -267,6 +274,13 @@ static Value read_value(Phase2 *p, size_t from, size_t to, bool after_from)
         value.shape = LITERAL_BOOLEAN;
     }
     return value;
+}
+
+/* The name of an environment variable, as constant text. */
+static uint64_t env_name(Phase2 *p, const Value *value)
+{
+    const Token *name = &p->tokens[value->from];
+    return fnb_text(&p->writer, p->line + name->start, name->length);
 }
 
 /* Stores a literal as constant text. Quotes come off only when the whole
@@ -645,6 +659,17 @@ static bool statement_set(Phase2 *p, uint32_t *target)
             emit1(p, OP_READ_INPUT + code_of(type), 0, slot);
         }
         break;
+    case VALUE_ENV:
+        /* A variable is text: `to` needs a text slot, and `from` converts. */
+        if (type == TYPE_TEXT) {
+            emit2(p, OP_MEMORY_SET_TEXT, FNB_VALUE_FROM_ENV, slot, env_name(p, &value));
+        } else if (from && converts(TYPE_TEXT, type)) {
+            emit2(p, OP_CONVERT_PAIR(code_of(TYPE_TEXT), code_of(type)), FNB_VALUE_FROM_ENV, slot,
+                  env_name(p, &value));
+        } else {
+            mismatch(p, slot, type, "text");
+        }
+        break;
     case VALUE_FILE_PATH:
         if (value.from == value.to) {
             error(p, "\"set\" needs a path after \"file\".");
@@ -706,6 +731,9 @@ static bool statement_print(Phase2 *p)
                                            : OP_PRINT_TEXT,
               0, value.slot);
         break;
+    case VALUE_ENV:
+        emit1(p, OP_PRINT_TEXT, FNB_VALUE_FROM_ENV, env_name(p, &value));
+        break;
     case VALUE_LITERAL:
         if (word_at(p, 1, "from")) {
             not_yet(p, "print from"); /* `print from input` */
@@ -758,7 +786,9 @@ static void statement_arithmetic(Phase2 *p, Keyword verb)
 
     Value value = read_value(p, value_from, value_to, false);
     uint64_t constant;
-    if (value.kind == VALUE_READ) {
+    if (value.kind == VALUE_ENV) {
+        error(p, "\"%s\" needs a number, but received text.", keyword_text(verb));
+    } else if (value.kind == VALUE_READ) {
         if (!is_numeric(value.type)) {
             error(p, "\"%s\" needs a number, but received %s.", keyword_text(verb),
                   type_name(value.type));
@@ -867,6 +897,7 @@ static bool read_compared(Phase2 *p, size_t from, size_t to, Value *value, SlotT
     *value = read_value(p, from, to, false);
     switch (value->kind) {
     case VALUE_READ:
+    case VALUE_ENV:
         *type = value->type;
         return true;
     case VALUE_LITERAL:
@@ -892,6 +923,10 @@ static bool compared_operand(Phase2 *p, const Value *value, SlotType type, uint6
         *operand = value->slot;
         return true;
     }
+    if (value->kind == VALUE_ENV) {
+        *operand = env_name(p, value);
+        return true;
+    }
     switch (type) {
     case TYPE_TEXT:
         *operand = literal_text(p, value);
@@ -913,6 +948,8 @@ static void emit_condition(Phase2 *p, unsigned opcode, size_t from, size_t to)
     ConditionTerm term;
     bool ok = true;
     do {
+        size_t at_start = at;
+        bool valueless = false;
         switch (next_condition(p->line, p->tokens, &at, to, &term)) {
         case CONDITION_MISSING:
             error(p, "a condition is missing.");
@@ -930,8 +967,39 @@ static void emit_condition(Phase2 *p, unsigned opcode, size_t from, size_t to)
             error(p, "this condition can't be compiled yet.");
             ok = false;
             break;
+        case CONDITION_ENV_HAS_SHAPE:
+            error(p, "\"env has\" needs one name.");
+            ok = false;
+            break;
+        case CONDITION_INPUT_SHAPE:
+            error(p, "\"input remains\" takes nothing else.");
+            ok = false;
+            break;
+        case CONDITION_ENV_HAS:
+        case CONDITION_INPUT_REMAINS:
+            valueless = true;
+            break;
         case CONDITION_OK:
             break;
+        }
+        if (ok && valueless) {
+            /* A condition that compares nothing: its opcode, a name or
+             * zero, and zero (5.4). */
+            uint64_t name = 0;
+            uint64_t condition = OP_INPUT_REMAINS;
+            if (word_at(p, at_start, "env")) {
+                const Token *token = &p->tokens[term.left_from];
+                name = fnb_text(&p->writer, p->line + token->start, token->length);
+                condition = OP_ENV_HAS;
+            }
+            if (++terms > FNB_MAX_CONDITIONS) {
+                error(p, "this condition has too many comparisons.");
+                ok = false;
+                break;
+            }
+            ok = push(p, &operands, condition) && push(p, &operands, name) &&
+                 push(p, &operands, 0);
+            continue;
         }
         Value left, right;
         SlotType left_type = TYPE_NONE, right_type = TYPE_NONE;
@@ -970,12 +1038,16 @@ static void emit_condition(Phase2 *p, unsigned opcode, size_t from, size_t to)
         uint64_t left_operand = 0, right_operand = 0;
         ok = compared_operand(p, &left, type, &left_operand) &&
              compared_operand(p, &right, type, &right_operand);
-        if (left.kind != VALUE_READ) {
+        if (left.kind == VALUE_ENV) {
+            comparison |= (uint64_t)FNB_SOURCE_ENV << FNB_LEFT_SOURCE_SHIFT;
+        } else if (left.kind != VALUE_READ) {
             comparison |= FNB_LEFT_CONSTANT;
         } else if (left_type != type) {
             comparison |= FNB_LEFT_WIDEN;
         }
-        if (right.kind != VALUE_READ) {
+        if (right.kind == VALUE_ENV) {
+            comparison |= (uint64_t)FNB_SOURCE_ENV << FNB_RIGHT_SOURCE_SHIFT;
+        } else if (right.kind != VALUE_READ) {
             comparison |= FNB_RIGHT_CONSTANT;
         } else if (right_type != type) {
             comparison |= FNB_RIGHT_WIDEN;

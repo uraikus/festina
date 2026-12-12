@@ -48,7 +48,8 @@ typedef enum {
     VALUE_LITERAL,
     VALUE_SLOT,
     VALUE_INPUT,
-    VALUE_FILE_CONTENTS /* `from file <path>` */
+    VALUE_FILE_CONTENTS, /* `from file <path>` */
+    VALUE_ENV            /* `get <name> from env`: text */
 } ValueKind;
 
 typedef struct {
@@ -373,6 +374,9 @@ static Value classify(State *s, size_t from, size_t to, bool after_from)
     case SHAPE_FILE_PATH:
         value.kind = VALUE_FILE_CONTENTS;
         break;
+    case SHAPE_ENV:
+        value.kind = VALUE_ENV;
+        break;
     case SHAPE_LATER:
         break;
     }
@@ -383,7 +387,8 @@ static Value classify(State *s, size_t from, size_t to, bool after_from)
 static void adopt(State *s, size_t destination, const Value *value)
 {
     Definition *d = &s->definitions[destination];
-    if (value->kind == VALUE_INPUT || value->kind == VALUE_FILE_CONTENTS) {
+    if (value->kind == VALUE_INPUT || value->kind == VALUE_FILE_CONTENTS ||
+        value->kind == VALUE_ENV) {
         d->kind = TYPE_TEXT;
     } else if (value->kind == VALUE_LITERAL) {
         if (is_numeric(value->type)) {
@@ -460,6 +465,13 @@ static void set_to(State *s, size_t destination, const Value *value)
     }
     if (d->kind == TYPE_NONE) {
         adopt(s, destination, value);
+        return;
+    }
+    if (value->kind == VALUE_ENV) {
+        /* An environment variable is text; a number or a file takes it with `from`. */
+        if (d->kind != TYPE_TEXT) {
+            mismatch(s, d, type_name(TYPE_TEXT));
+        }
         return;
     }
     if (value->kind == VALUE_LITERAL) {
@@ -641,6 +653,11 @@ static void statement_arithmetic(State *s, size_t at, Keyword verb)
     }
 
     Value value = classify(s, value_from, value_to, false);
+    if (value.kind == VALUE_ENV) {
+        error(s, s->line_number, "\"%s\" needs a number, but received %s.", keyword_text(verb),
+              type_name(TYPE_TEXT));
+        return;
+    }
     if (value.kind == VALUE_LITERAL) {
         if (!is_numeric(value.type)) {
             error(s, s->line_number, "\"%s\" needs a number, but received %s.",

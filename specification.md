@@ -532,7 +532,7 @@ print get home from env
 
 Where a number is needed, the conversion table applies, so `open port get port from env` fails while running if the variable isn't a whole number.
 
-Names ignore case, like the rest of Festina, so `get port from env` finds `PORT`. If two variables differ only in case, such as `PORT` and `port` on Linux, reading either fails while running, and the message names both. A missing variable reads as empty text, like a missing header, and `env has <name>` is a condition that tells missing apart from empty:
+A name is one word. Names ignore case, like the rest of Festina, so `get port from env` finds `PORT`. If two variables differ only in case, such as `PORT` and `port` on Linux, reading either fails while running, and the message names both: `the environment has both PORT and port, which differ only in case.` `env has port` is true there, since it reads neither. A missing variable reads as empty text, like a missing header, and `env has <name>` is a condition that tells missing apart from empty:
 
 ```
 if env has port then open port get port from env
@@ -1072,7 +1072,7 @@ Every opcode belongs to one of three categories, set by where it may appear in a
 | use route | One opcode, USE\_ROUTE |
 | open port \<value> | One opcode, OPEN\_PORT |
 | open port N with certificate \<path> and key \<path> | Serves HTTPS; OPEN\_PORT with certificate and key operands |
-| get \<name> from env | Text; ENV\_GET |
+| get \<name> from env | Text; a value source of the instruction that uses it (5.6) |
 | the \<property> | The property's type; a value of the current request inside on request, or of the failure inside on error |
 | lock \<slot>, lock \<slot> and \<slot> | One opcode, LOCK, with a list of slots |
 | unlock \<slot>, unlock \<slot> and \<slot> | One opcode, UNLOCK, with a list of slots |
@@ -1083,7 +1083,7 @@ Every opcode belongs to one of three categories, set by where it may appear in a
 | set the http code to \<number> | One opcode, SET\_STATUS |
 | set the \<name> header to \<value> | One opcode, SET\_HEADER |
 | env has \<name> | A condition; ENV\_HAS inside an IF or WHILE |
-| set \<slot> to get \<name> from env | ENV\_GET; the slot must be text, or use from to convert |
+| set \<slot> to get \<name> from env | MEMORY\_SET\_TEXT from the environment; the slot must be text, or use from to convert |
 | connect to sqlite \<path> | One opcode, CONNECT\_SQLITE |
 | connect to postgres \<connection string> | One opcode, CONNECT\_POSTGRES |
 | query \<sql> | One opcode, QUERY, with a non-blocking form |
@@ -1223,6 +1223,7 @@ typedef struct {
 - A text constant packs its offset into the constant-data section in the low 32 bits and its length in bytes in the high 32 bits. Constant text is UTF-8 with no terminator.
 - An integer constant is a 64-bit two's-complement number, a decimal constant is an IEEE 754 double, and a boolean constant is 0 or 1.
 - In the instruction flags, bit 0 says the instruction's value operand is a constant rather than a slot ID, and bit 1 says the value is an integer slot to be widened to a decimal.
+- Bits 4 to 7 of the flags say where a text value comes from when it is neither: 0 for a slot or a constant, and 1 for an environment variable, whose name is the operand, as a text constant. MEMORY\_SET\_TEXT, the CONVERT opcodes that read text, and PRINT\_TEXT take one; so `get port from env` is a place a value comes from, not an instruction of its own. The other sources of 3.16 to 3.25 get their numbers when they are built.
 
 ### 5.4 Conditions
 
@@ -1238,7 +1239,9 @@ WHILE uses the same condition list, and its END jumps back to test the condition
 
 A comparison of an integer with a decimal uses the decimal opcode. An integer slot sets its widening bit; a whole number written in the source is stored as a decimal constant, so a constant never sets one. A text constant is packed as in MEMORY\_SET\_TEXT.
 
-`input remains` is a condition with no values: its comparison operand holds INPUT\_REMAINS, and its two value operands are zero.
+In a condition, bits 20 to 23 of the comparison operand say where the left value comes from and bits 24 to 27 the right, numbered as in an instruction's flags (5.6): 1 is an environment variable, whose name is that side's operand.
+
+`input remains` is a condition with no values: its comparison operand holds INPUT\_REMAINS, and its two value operands are zero. `env has <name>` holds ENV\_HAS, with the name as its left operand, a text constant, and zero as its right.
 
 ### 5.5 Verification
 
@@ -1253,7 +1256,7 @@ The loader checks every .fnb file in one pass before generating any code. A file
 - That every path through an ON\_REQUEST block responds exactly once or reaches USE\_ROUTE once, that every path through an ON\_ROUTE block responds exactly once, and that no two ON\_ROUTE paths have the same shape.
 - That each typed opcode matches its slot's assigned type.
 - That every text constant lies inside the constant-data section and is valid UTF-8, every boolean constant is 0 or 1, every decimal constant is finite, and every text part has a known kind.
-- That each condition of an IF or WHILE holds a comparison opcode, sets only the four bits of 5.4, and compares values of the opcode's type.
+- That each condition of an IF or WHILE holds a comparison opcode, INPUT\_REMAINS or ENV\_HAS, sets only the bits of 5.4, and compares values of the opcode's type.
 - That IF, WHILE, FOR\_EACH, NONBLOCKING, ON\_REQUEST, ON\_ROUTE, ATTEMPT, ON\_ERROR, ELSE and END nest correctly, with at most one ELSE per IF, none in a WHILE, and no RESPOND or USE\_ROUTE inside an ATTEMPT.
 
 ### 5.6 Typed opcodes
@@ -1274,7 +1277,7 @@ This is the master list of FNB opcodes; the dispatch table and every example fol
 | Input | READ\_INPUT\_TEXT, READ\_INPUT\_INTEGER, READ\_INPUT\_DECIMAL, READ\_INPUT\_BOOLEAN, PRINT\_INPUT\_LINE; INPUT\_REMAINS inside an IF or WHILE |
 | Concurrency | NONBLOCKING, closed by END; a flag bit selects the non-blocking form of each I/O opcode; WAIT; LOCK and UNLOCK |
 | Network | OPEN\_PORT (with certificate and key operands for HTTPS), ON\_REQUEST (closed by END), ON\_ROUTE (closed by END), USE\_ROUTE, SET\_STATUS, SET\_HEADER, RESPOND\_TEXT and the other typed RESPOND opcodes, RESPOND\_FILE, RESPOND\_STATUS; request properties are value operands |
-| Environment | ENV\_GET; ENV\_HAS inside an IF or WHILE |
+| Environment | ENV\_HAS inside an IF or WHILE; reading a variable is a value source (5.6) |
 | Database | CONNECT\_SQLITE, CONNECT\_POSTGRES, DISCONNECT, QUERY and UNSAFE\_QUERY (each with a non-blocking form), CHANGED\_ROWS, GROUP\_INDEX; IS\_EMPTY inside an IF or WHILE |
 | Things and groups | GET\_PROPERTY, SET\_PROPERTY, GROUP\_INDEX, GROUP\_EXTRACT, GROUP\_ADD, GROUP\_REMOVE, GROUP\_COUNT, GROUP\_POSITION; HAS\_PROPERTY and IS\_EMPTY inside an IF or WHILE |
 | Random values | RANDOM\_TEXT, RANDOM\_UUID, RANDOM\_UUID7, RANDOM\_INTEGER, RANDOM\_DECIMAL |
@@ -1296,7 +1299,8 @@ This is the master list of FNB opcodes; the dispatch table and every example fol
 | Control | 0x07 | IF 1, WHILE 2, FOR\_EACH 3, ELSE 4, END 5, STOP\_LOOP 6, LOOP\_INDEX 7 |
 | Comparison | 0x08 | The comparison in the high four bits (EQUALS 1, DOES\_NOT\_EQUAL 2, GREATER\_THAN 3, LESS\_THAN 4, GREATER\_EQUAL 5, LESS\_EQUAL 6) and the type code in the low four: GREATER\_THAN\_INTEGER is 0x0832. Booleans have only EQUALS and DOES\_NOT\_EQUAL |
 | Arithmetic | 0x09 | ADD\_INTEGER 1, ADD\_DECIMAL 2, SUBTRACT\_INTEGER 3, SUBTRACT\_DECIMAL 4, MULTIPLY\_INTEGER 5, MULTIPLY\_DECIMAL 6, DIVIDE\_INTEGER 7, DIVIDE\_DECIMAL 8 |
-| Input | 0x0A | READ\_INPUT\_TEXT 1, READ\_INPUT\_INTEGER 2, READ\_INPUT\_DECIMAL 3, READ\_INPUT\_BOOLEAN 4, PRINT\_INPUT\_LINE 5 |
+| Input | 0x0A | READ\_INPUT\_TEXT 1, READ\_INPUT\_INTEGER 2, READ\_INPUT\_DECIMAL 3, READ\_INPUT\_BOOLEAN 4, PRINT\_INPUT\_LINE 5, INPUT\_REMAINS 6 |
+| Environment | 0x0B | ENV\_HAS 1 |
 
 The other families get their numbers when they are built.
 
@@ -1416,6 +1420,8 @@ report.fest, line 12: can't convert 'abc' to an integer.
 | A comparison with nothing on one side | `"equals" needs a value on each side.` |
 | An unquoted word in a condition that is no slot, number, `true` or `false` | `text in a condition needs single quotes, as in 'Bob'.` |
 | Values of types that can't be compared | `can't compare text with an integer.` |
+| `env has` without exactly one name after it | `"env has" needs one name.` |
+| `input remains` with more beside it | `"input remains" takes nothing else.` |
 | A boolean compared by size | `booleans can only be compared with "equals" or "does not equal".` |
 
 **.festl errors.** Phase 2 reports type errors in the words of the table above, naming slots as `memory N`, and these of its own:
@@ -1465,6 +1471,7 @@ report.fest, line 12: can't convert 'abc' to an integer.
 | An integer result past 64 bits | `the result is too large for an integer.` |
 | Dividing by zero | `can't divide by zero.` |
 | Reading input when none remains | `there is no more input to read.` |
+| An environment variable that exists twice, differing only in case | `the environment has both PORT and port, which differ only in case.` |
 | A file that can't be read | `can't read notes.txt: it doesn't exist.` |
 | A file that can't be written | `can't write reports/notes.txt: its folder doesn't exist.` |
 | Other reasons a file can't be read or written | `…: permission was denied.`, `…: it is a folder.`, or the operating system's own words |

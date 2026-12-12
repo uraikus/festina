@@ -82,6 +82,11 @@ All notable changes to Festina are tracked here. Dates are in
   write-only, read-write or append-only to match how the program uses
   it. Failures name the file and the reason, such as
   `can't read notes.txt: it doesn't exist.`
+- **Environment variables** (decisions.md #418): `get <name> from env`
+  wherever text is read, and the condition `env has <name>`. Names
+  ignore case.
+- **`input remains`** (decisions.md #418): a condition that is true
+  while there is more input to read, so a loop can stop at the end.
 - **Benchmarks** (decisions.md #414): `scripts/bench.sh` times six
   programs against the same programs in C; `benchmarks/README.md` has
   the results.

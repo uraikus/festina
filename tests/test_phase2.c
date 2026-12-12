@@ -613,6 +613,55 @@ static void files(void)
           3, "memory 1 is a file but received text.");
 }
 
+static void environment(void)
+{
+    compile("assign memory 1 as text\n"
+            "assign memory 2 as an integer\n"
+            "set memory 1 to get home from env\n"
+            "set memory 1 from get home from env\n"
+            "set memory 2 from get PORT from env\n"
+            "print get home from env\n"
+            "if env has port and get mode from env equals 'dev' and 'x' less than get mode from "
+            "env then print x\n"
+            "while input remains and env has Port do set memory 1 from input\n");
+    CHECK(OP_ENV_HAS == 0x0B01 && OP_INPUT_REMAINS == 0x0A06 && FNB_VALUE_FROM_ENV == 0x10);
+    CHECK(flags_of(2) == FNB_VALUE_FROM_ENV && flags_of(3) == FNB_VALUE_FROM_ENV);
+    CHECK_STR(text_operand(2, 1), "home");
+    CHECK_STR(text_operand(4, 1), "PORT"); /* kept as written; found without case */
+    CHECK_STR(text_operand(5, 0), "home");
+    CHECK_STR(opcode_names(),
+              "MEMORY_ASSIGN_TEXT MEMORY_ASSIGN_INTEGER MEMORY_SET_TEXT MEMORY_SET_TEXT "
+              "CONVERT_TEXT_TO_INTEGER PRINT_TEXT IF PRINT_TEXT_CONSTANT END WHILE "
+              "READ_INPUT_TEXT END ");
+    /* IF: ENV_HAS name 0; EQUALS_TEXT with the left side from the
+     * environment; LESS_THAN_TEXT with the right side from it. */
+    size_t if_operands = (size_t)little((size_t)little(16, 4) + 6 * FNB_INSTRUCTION_SIZE + 4, 4);
+    CHECK(operand(if_operands) == OP_ENV_HAS && operand(if_operands + 2) == 0);
+    CHECK(operand(if_operands + 3) ==
+          (OP_COMPARE_AS(FNB_EQUALS, FNB_TEXT) | FNB_RIGHT_CONSTANT |
+           ((uint64_t)FNB_SOURCE_ENV << FNB_LEFT_SOURCE_SHIFT)));
+    CHECK(operand(if_operands + 6) ==
+          (OP_COMPARE_AS(FNB_LESS_THAN, FNB_TEXT) | FNB_LEFT_CONSTANT |
+           ((uint64_t)FNB_SOURCE_ENV << FNB_RIGHT_SOURCE_SHIFT)));
+    size_t while_operands =
+        (size_t)little((size_t)little(16, 4) + 9 * FNB_INSTRUCTION_SIZE + 4, 4);
+    CHECK(operand(while_operands) == OP_INPUT_REMAINS && operand(while_operands + 1) == 0 &&
+          operand(while_operands + 2) == 0 && operand(while_operands + 3) == OP_ENV_HAS);
+
+    fails("assign memory 1 as an integer\nset memory 1 to get port from env\n", 2,
+          "memory 1 is an integer but received text.");
+    fails("assign memory 1 as a file\nset memory 1 to get path from env\n", 2,
+          "memory 1 is a file but received text.");
+    fails("assign memory 1 as an integer\nadd get port from env to memory 1\n", 2,
+          "\"add\" needs a number, but received text.");
+    fails("assign memory 1 as an integer\n"
+          "if get memory 1 as an integer equals get port from env then print x\n",
+          2, "can't compare an integer with text.");
+    fails("if env has then print x\n", 1, "\"env has\" needs one name.");
+    fails("if env has a b then print x\n", 1, "\"env has\" needs one name.");
+    fails("if input remains now then print x\n", 1, "\"input remains\" takes nothing else.");
+}
+
 void test_phase2(void)
 {
     diagnostics_init(&diagnostics);
@@ -629,6 +678,7 @@ void test_phase2(void)
     blocks();
     block_errors();
     files();
+    environment();
     not_built_yet();
     mapped_lines();
     diagnostics_free(&diagnostics);

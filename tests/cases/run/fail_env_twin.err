@@ -1,0 +1,1 @@
+fail_env_twin.fest, line 2: the environment has both FESTINA_TEST_TWIN and festina_test_twin, which differ only in case.

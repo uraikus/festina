@@ -886,6 +886,32 @@ Asked: should file handles get a write buffer, after the benchmarks showed a mil
 
 **Not covered.** Nothing tests a write the operating system refuses. A program stopped by a signal such as Ctrl+C doesn't write its buffers out yet; that belongs with stopping a server cleanly (3.16).
 
+418. BUILD STEP 17: ENVIRONMENT VARIABLES, AND INPUT REMAINS
+
+Asked for: go ahead with environment variables.
+
+**What was built.** `get <name> from env` wherever text can be read today: after `set … to` into a text slot, after `set … from` into any slot text converts to, after `print`, and on either side of a comparison. `env has <name>` as a condition. And `input remains`, the other condition that compares nothing, since the same machinery carries both and a loop over input is not much use without it.
+
+**Specification first.** Three things were added before any code: how a value that comes from the environment is stored, the two value-less conditions' opcodes, and the messages.
+
+**Reading a variable is a place a value comes from, not an instruction.** The specification named an ENV\_GET opcode. As an instruction it would have needed somewhere to put its result, and a `while` must read the variable again each time round, which an instruction before the loop can't do. So bits 4 to 7 of an instruction's flags, and bits 20 to 27 of a condition's comparison, now say where a text value comes from: 0 is a slot or constant, as before, and 1 is an environment variable whose name stands where the slot would. The request properties, random values and the other sources of 3.16 to 3.25 will take the next numbers. ENV\_GET is gone from the tables.
+
+**`env has` and `input remains` are condition opcodes**, 0x0B01 and 0x0A06, in the place a comparison would stand. ENV\_HAS has the name as its left operand.
+
+**Names.** A name is one word, kept as written and found without regard to case. When the environment holds two that differ only in case, reading either stops the program and names both, always in the same order; `env has` is true there, since it reads neither.
+
+**A variable is text.** `set $port to get port from env` into an integer slot is the type error it would be for any text, and `from` converts it. Arithmetic refuses it as it refuses text.
+
+**The runtime** searches the process's own environment, so nothing is copied or cached, and a variable's value is read where the statement runs. `input remains` looks one character ahead and puts it back.
+
+**Code generation.** A variable's text is read into a temporary that is released as soon as the instruction, or the comparison, has used it, on both ways out of a condition.
+
+**Reverse transpilation** writes all three forms back. A name that isn't one plain word, which no source produces, is refused like other text .festl can't spell.
+
+**Verified.** Cases first: 13 of 53 failed before the code existed. 3,314 checks and 53 cases pass under gcc 13 with AddressSanitizer and UBSan and under clang 18; every run case runs from .fest, from .fnb and compiled, and reverses to the same bytes. Two deliberate faults were caught: matching names with regard to case, by four runs, and not releasing a comparison's temporary, by the sanitizer's leak check. valgrind reports nothing on the compiled programs. gcc's `-fanalyzer` is clean at -O1 and -O2 after the reverse transpiler's buffer stopped using `realloc`, whose failure the analyzer misreads.
+
+**Not covered.** `print from input`, the one input form still unbuilt. An environment variable inside a block quote, which the specification doesn't offer. Windows, where the environment is reached differently.
+
 ## Questions settled while the specification was drafted
 
 Every question raised during drafting, by topic, with where its answer lives in specification.md.

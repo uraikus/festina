@@ -28,6 +28,14 @@ typedef enum {
     FNB_GROUP = 7
 } FnbType;
 
+/* Where a text value comes from when it is neither a slot nor a constant:
+ * bits 4 to 7 of an instruction's flags, and bits 20 to 23 (left) and 24 to
+ * 27 (right) of a condition's comparison operand (5.4 and 5.6). */
+#define FNB_SOURCE_ENV 1 /* an environment variable; the operand is its name */
+#define FNB_VALUE_FROM_ENV (FNB_SOURCE_ENV << 4)
+#define FNB_LEFT_SOURCE_SHIFT 20
+#define FNB_RIGHT_SOURCE_SHIFT 24
+
 /* What a file handle is used for, in MEMORY_ASSIGN_FILE's flags (5.6). */
 #define FNB_FILE_READ 0x0100
 #define FNB_FILE_WRITE 0x0200
@@ -84,6 +92,8 @@ typedef enum {
     OP_ELSE = 0x0704,
     OP_END = 0x0705,
     OP_COMPARE = 0x0800, /* plus comparison code * 16 + type code */
+    OP_INPUT_REMAINS = 0x0A06, /* a condition with no values (5.4) */
+    OP_ENV_HAS = 0x0B01,       /* a condition whose left operand is a name (5.4) */
     OP_ADD_INTEGER = 0x0901,
     OP_ADD_DECIMAL = 0x0902,
     OP_SUBTRACT_INTEGER = 0x0903,
