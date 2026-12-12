@@ -827,6 +827,47 @@ Asked for: go ahead with the benchmarks.
 
 **Limits.** Six small programs on one two-core machine show where time goes; they aren't a claim about programs in general. Nothing measures memory use, a long-running server, or text comparison.
 
+415. FUSE FILES JOIN SEVERAL SOURCE FILES INTO ONE PROGRAM
+
+The owner asked for a .fuse file in the specification: a file with its own plain language that connects several files while transpiling, with `include <path>`, `share memory from <path> with <path>` or `with all`, and `share tasks from <path> with all`. Each file has its own memory slots, even for variables of the same name, unless memory is shared. The transpiler appends the files into one, turning names into memory numbers that count up, except that a shared name gets the number the other file gave it.
+
+**Written as asked** in specification.md 3.26, with the commands in section 7 and the fusing step in 5.1.
+
+**Filled in, each the plainest reading, for the owner to confirm:**
+
+- **`of` and `from` both work.** The owner's examples used each once.
+- **A relative path starts from the .fuse file's folder**, not from where `festina` was started, so a program can be moved whole. Paths in running programs (3.8) stay relative to where they run.
+- **Files run in the order they are included.**
+- **Sharing joins names both files use,** and follows through a chain of shares. A name only one file uses stays its own.
+- **`memory N` written out is the same slot in every file,** since a number is not a name.
+- **Tasks are private to their file unless shared,** which is what "share tasks" implies. A shared task keeps using its own file's variables.
+- **`share tasks … with <path>`** exists beside `with all`, to match `share memory`.
+- **Only .fest files can be included**, and a file can be included once.
+- **The result is one .festl and one FNB program** with no trace of the files, though errors name the file and line.
+
+Not built. Its messages (5.7) are written when it is.
+
+416. ROUTES: ON ROUTE AND USE ROUTE
+
+The owner asked for a route keyword. `use route`, inside `on request`, matches the request to a route and runs that route's block, or responds 404 when there is none. A route block sits outside `on request`: `on route '/api/users/:uid' start` … `end`. Once `use route` is used, responding is the route's job, and a response after it in `on request` is an error.
+
+**Written as asked** in specification.md 3.16.
+
+**Filled in, for the owner to confirm:**
+
+- **A path parameter is read as `the uid parameter`.** The owner's example read `print uid parameter`; `the` was added because every other request property is read with it.
+- **A path parameter comes before a query parameter of the same name.**
+- **A response after `use route` is a compile error**, found while transpiling like every other response mistake, not a failure while running. Setting the http code or a header after it is one too.
+- **A code or header set before `use route` is kept** for the route's response, which is how one place can set headers for every route.
+- **Statements after `use route` run when the route is done.**
+- **Each route must respond exactly once on every path.**
+- **Matching.** Exact pieces beat parameters, left to right; a slash at the end makes no difference; the query is never compared; case matters. Two routes of the same shape are a compile error.
+- **Only the path is matched.** A route that cares about GET or POST checks `the method` itself.
+- **A 404 from `use route` has no body.**
+- **Routes compile to native code:** one function per route and a matcher written out from the program's routes, with no table looked up while running.
+
+Not built; it follows ports in the build order.
+
 ## Questions settled while the specification was drafted
 
 Every question raised during drafting, by topic, with where its answer lives in specification.md.

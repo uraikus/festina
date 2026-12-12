@@ -32,6 +32,7 @@ Festina source comes in two forms. People write .fest; transpiling runs in two p
 | --- | --- | --- |
 | .fest | People | `$names`, blank lines and `comment` lines; slots are read by naming them, and `get` appears only in `get … from env` and `get random …` |
 | .festl | Phase 1 and the reverse transpiler | `memory N` only, every read spelled `get memory N as <type>`, no blank lines or comments |
+| .fuse | People | A list of .fest files that make up one program, and what they share (3.26) |
 
 Phase 1 removes blank lines and comments, replaces each `$name` with `memory N`, writes each inferred type into its `assign`, and spells out every read with `get … as <type>`. Phase 2 then maps each .festl line straight to its opcodes, with no inference left to do.
 
@@ -434,7 +435,7 @@ on request start
 end
 ```
 
-**Responding.** `respond with <value>` sends a value with status 200, reading the value the way `print` does: plain text, a slot or a block quote. `respond with file <path>` sends a file, with its content type chosen from the file's extension, and `respond with status <number>` sends only a status. A thing or group is sent as JSON, with content-type application/json unless that header was set (3.21). Each request gets exactly one response: the transpiler checks that every path through `on request` responds once, never zero times and never twice. `respond` only works inside `on request`.
+**Responding.** `respond with <value>` sends a value with status 200, reading the value the way `print` does: plain text, a slot or a block quote. `respond with file <path>` sends a file, with its content type chosen from the file's extension, and `respond with status <number>` sends only a status. A thing or group is sent as JSON, with content-type application/json unless that header was set (3.21). Each request gets exactly one response: the transpiler checks that every path through `on request` responds once, never zero times and never twice. `respond` only works inside `on request` and `on route`.
 
 `respond` can't appear inside an attempt: respond after it instead, so that a failure can never come after the response (3.22).
 
@@ -467,7 +468,35 @@ end
 | `the address` | The client's IP address |
 | the port | The port the request arrived on, such as 8080 |
 
-Every property is text, and a missing header or parameter reads as empty text. `the` only works inside `on request`, and inside `on error` for the failure's details (3.22); anywhere else it is a compile error. Convert with `set … from` when a number is needed, as in `set $id from the id parameter`.
+Every property is text, and a missing header or parameter reads as empty text. `the` only works inside `on request` and `on route`, and inside `on error` for the failure's details (3.22); anywhere else it is a compile error. Convert with `set … from` when a number is needed, as in `set $id from the id parameter`.
+
+**Routes.** `on route <path> start` … `end` defines a block for requests whose path has a given shape, and `use route`, inside `on request`, hands the request to the route that matches:
+
+```
+open port 8080
+
+on request start
+    print the path
+    use route
+end
+
+on route '/api/users/:uid' start
+    respond with the uid parameter
+end
+
+on route '/health' start
+    respond with ok
+end
+```
+
+- **Handing over.** `use route` runs the matching route's block and then carries on with the line after it. When no route matches, it responds with status 404.
+- **Who responds.** `use route` passes the duty to respond to the route, and counts as the one response of `on request`. A `respond` on a path through `on request` that has already reached `use route` is a compile error, and so is setting the http code or a header there. Each `on route` block must itself respond exactly once on every path, by the same rule as `on request`.
+- **Before and after.** `on request` can still respond by itself on other paths, as in `if the path equals '/' then respond with file /site/index.html` followed by `else use route`. An http code or header set before `use route` is kept for the route's response. Statements after `use route` run once the route has finished, so a request can be logged after it is answered.
+- **Where routes go.** `on route` blocks sit at the top level of a program, outside `on request` and every other block, in any order, like task definitions (3.23). `use route` works only inside `on request`, and not inside an attempt, for the same reason `respond` doesn't (3.22). A route block is part of the request's context (3.15), and `the` works inside it.
+- **The path.** A route's path is text in single quotes that starts with `/`. It is fixed when the program is transpiled, so it can't be a slot. It is split at each `/` into pieces. A piece that starts with `:` is a parameter: it matches any one piece that isn't empty, and gives it a name of letters, digits and underscores, starting with a letter. Every other piece must match exactly, including its case.
+- **Reading a parameter.** Inside the route, `the uid parameter` gives what stood where `:uid` is, as text, with any percent-encoding undone. A path parameter comes before a query parameter of the same name.
+- **Matching.** Only the path is compared, never the query. A slash at the very end makes no difference: `/health` and `/health/` are the same path. When more than one route could match, the one with an exact piece wins over one with a parameter, comparing piece by piece from the left, so `/api/users/me` is chosen over `/api/users/:uid`.
+- **Mistakes caught by the transpiler.** Two routes with the same shape, such as `/users/:id` and `/users/:name`; a parameter named twice in one route; `use route` in a program with no `on route` block; and an `on route` block in a program that never says `use route`.
 
 **Ports and handling.** A program has at most one `on request` block, and it serves every open port; `the port` tells which port a request arrived on. Each request runs as its own context, so a slow request never holds up the others, and the lock rules in 3.15 apply to slots that requests share with each other or with the main program. Opening a port that is already in use fails while running. A program that opens a port keeps serving after its last line until it is stopped, for example with Ctrl+C; it then finishes the requests in progress and exits.
 
@@ -944,6 +973,52 @@ set $line from join $parts by ', '
 - **A pattern as the delimiter.** `split $line by pattern <name>` splits at every match of a pattern (3.24), so `define pattern gap 1 or more spaces` and `split $line by pattern gap` split on runs of spaces.
 - **Joining** takes a group of text, integers, decimals or booleans, writes each item as `print` shows it (3.7), and puts the delimiter between items. An empty group gives empty text, and the delimiter may be empty.
 
+### 3.26 Fusing files: .fuse
+
+A program can be written as several .fest files. A .fuse file lists them and says what they share, and the transpiler fuses them into one program. It has a small plain language of its own, separate from the opcodes of section 4:
+
+```
+comment app.fuse
+include settings.fest
+include ~/shared/logging.fest
+include '/srv/my app/users.fest'
+
+share memory from settings.fest with users.fest
+share memory from '~/shared/logging.fest' with all
+share tasks from '~/shared/logging.fest' with all
+```
+
+**The statements.**
+
+| Statement | What it does |
+| --- | --- |
+| `include <path>` | Adds a file to the program |
+| `share memory from <path> with <path>` | The two files' variables of the same name become one slot |
+| `share memory from <path> with all` | The same, between that file and every other |
+| `share tasks from <path> with <path>` | The second file can run the tasks the first defines |
+| `share tasks from <path> with all` | Every file can run them |
+| `comment …` | Ignored, like blank lines |
+
+`of` may be written in place of `from`. Words ignore case, and each statement is one line.
+
+**Paths.** A path follows the rules of 3.8, with one difference: a relative path starts from the folder the .fuse file is in, not from where `festina` was started, so a program can be moved as a whole. A path with a space, or one that holds the word `with`, goes in single quotes. A `share` names a file exactly as its `include` did.
+
+**Order.** The files are joined in the order they are included, as if one followed the other in a single file, and run from the first line of the first to the last line of the last. Task definitions and `on route` blocks can sit in any file, as they can sit anywhere in one (3.23, 3.16), and a program still has at most one `on request` and one `on error` across all its files.
+
+**Each file has its own memory.** A `$name` belongs to the file it is written in. `$total` in one file and `$total` in another are two slots, unless the files share memory.
+
+**Sharing memory.** `share memory from a.fest with b.fest` makes every name that both files use one slot. A name only one of them uses stays that file's own. Sharing follows through: when `a.fest` shares with `b.fest` and `b.fest` with `c.fest`, a name all three use is one slot. Shared or not, the rules for a slot don't change: it must be assigned before it is used, on every path, counting the files in the order they run (3.9), and a slot that two contexts use must be locked (3.15).
+
+**Memory numbers.** The transpiler gives every variable of the fused program its own memory number, counting up through the files in order; a shared variable gets one number, and every file that shares it uses that number. A slot written as `memory N` is the program's, the same slot in every file, since a number is not a name.
+
+**Tasks.** A task belongs to the file that defines it, and other files can't run it, so two files may each have a task called `log`. `share tasks from a.fest with b.fest` lets `b.fest` run every task `a.fest` defines; a file that is given a task with the same name as one of its own is a compile error. A shared task still reads and writes the variables of the file that defines it, not those of the file that runs it.
+
+**What comes out.** Fusing happens before phase 1 writes .festl, so the result is one .festl file and one FNB program, with nothing in them to say there were several files. Errors still name the file and line the mistake is on: `users.fest, line 12: $count isn't assigned.`
+
+**Running.** Every command of section 7 takes a .fuse file: `festina app.fuse` runs the program, `festina app.fuse --to-festl` writes `app.festl`, and `festina app.fuse --compile` builds `app`.
+
+**Mistakes caught by the transpiler.** A file that can't be read; a file included twice; a `share` that names a file not included, or the same file twice; a line that is none of the statements above; and a .fuse file that includes nothing. A .fuse file includes .fest files only.
+
 ## 4. Opcode categories and keyword registry
 
 Every opcode belongs to one of three categories, set by where it may appear in a line.
@@ -951,7 +1026,7 @@ Every opcode belongs to one of three categories, set by where it may appear in a
 | Category | Where it appears | Opcodes |
 | --- | --- | --- |
 | Lead | Only as a line's first word | `while`, `for each`, `else`, `end` (with an optional label), `end quote`, `comment` (.fest only), `without blocking`, `attempt`, `on`, `define` |
-| Dual | As a line's first word, or right after `then`, `do` or `else` | `assign`, `set`, `print`, `write`, `append`, `add`, `subtract`, `multiply`, `divide`, `open`, `connect`, `disconnect`, `run` (also inner, after `from`), `give back`, `query` and `unsafe query` (also inner, after `from` or `of`), `request` (also inner, after `from`), `extract`, `remove`, `respond`, `lock`, `unlock`, `wait for`, `stop loop`, `free`, `clear`, `if` (as a first word, or after `else`) |
+| Dual | As a line's first word, or right after `then`, `do` or `else` | `assign`, `set`, `print`, `write`, `append`, `add`, `subtract`, `multiply`, `divide`, `open`, `connect`, `disconnect`, `run` (also inner, after `from`), `give back`, `query` and `unsafe query` (also inner, after `from` or `of`), `request` (also inner, after `from`), `extract`, `remove`, `respond`, `use route`, `lock`, `unlock`, `wait for`, `stop loop`, `free`, `clear`, `if` (as a first word, or after `else`) |
 | Inner | Only after another opcode | `memory`, `get` (.festl, plus `get … from env` and `get random …` anywhere), `start` (with an optional label), `block quote`, `input`, `port`, `the`, `this`, `index … of`, `<name> of`, `<name> header of`, `<name> of attempt`, `attempt … failed`, `count of`, `position of … in`, `changed rows`, `search for` (after `from`, or in a condition), `split` and `join` (after `from`), `has`, `is empty`, the comparisons, `and` |
 
 **First-word rule.** Transpilation fails when a line's first word is not a defined lead or dual opcode, and the error names the line and the word. After `then`, `do`, `attempt` or `without blocking`, the next word must be `start` or a dual opcode other than `if`; after `else`, it must be `start` or any dual opcode. An `if` line needs `then`, and a `while` or `for each` line needs `do`; text in a condition is single-quoted (3.10), so the first unquoted `then` or `do` ends it. A line whose first word is `$name`, `memory`, a number or quoted text fails the same way, and so, in .festl, does a blank line or a `comment` line, since .festl has neither. Lines inside a block quote are text and are not checked.
@@ -986,6 +1061,8 @@ Every opcode belongs to one of three categories, set by where it may appear in a
 | print from input | One opcode; PRINT\_INPUT\_LINE |
 | without blocking \<statement> | One opcode, NONBLOCKING, closed by END; the statement may be start |
 | on request start … end | One opcode, ON\_REQUEST, closed by END |
+| on route \<path> start … end | One opcode, ON\_ROUTE, closed by END, with the path as a text constant |
+| use route | One opcode, USE\_ROUTE |
 | open port \<value> | One opcode, OPEN\_PORT |
 | open port N with certificate \<path> and key \<path> | Serves HTTPS; OPEN\_PORT with certificate and key operands |
 | get \<name> from env | Text; ENV\_GET |
@@ -1067,6 +1144,8 @@ The transpiler, written in C, works in two phases: phase 1 turns .fest into .fes
 
 ### 5.1 Responsibilities
 
+Fusing, for a .fuse file, before phase 1: read each included .fest file, give each its own variable registry, join the registries of files that share memory, and hand phase 1 the files in order as one program whose lines remember their file (3.26).
+
 Phase 1, .fest to .festl:
 
 1. Remove blank lines and comments.
@@ -1076,8 +1155,8 @@ Phase 1, .fest to .festl:
 5. Check that every value matches its slot's type.
 6. Track each slot's state through every branch and loop, and reject any use that might hit a freed or unassigned slot.
 7. Find slots shared between contexts that can run at the same time, and check that every use of them is locked and every `lock` is paired with an `unlock`.
-8. Check that every path through `on request` responds exactly once, with the http code and headers set before the response.
-9. Check that no `respond` sits inside an attempt, and that every `attempt … failed` and `of attempt` comes after an attempt, with a label that exists.
+8. Check that every path through `on request` responds exactly once or reaches `use route` once, that every path through each `on route` responds exactly once, and that the http code and headers are set before the response. Check that no two routes have the same shape.
+9. Check that no `respond` or `use route` sits inside an attempt, and that every `attempt … failed` and `of attempt` comes after an attempt, with a label that exists.
 10. Spell out every read as `get memory N as <type>`.
 11. Check that every `start` has a matching `end` with the same label, if any, and that every `else` follows an `if`; then drop the labels.
 
@@ -1091,7 +1170,7 @@ Phase 2, .festl to FNB:
 
 ### 5.2 Variable registry
 
-Each entry holds the name, memory ID, type, assignment state and source location. The name is kept as first written, for error messages, and compared without case.
+Each entry holds the name, memory ID, type, assignment state and source location. A program fused from several files has one registry for each file, and names that files share point at one entry (3.26). The name is kept as first written, for error messages, and compared without case.
 
 | Name | ID | Type |
 | --- | --- | --- |
@@ -1164,11 +1243,11 @@ The loader checks every .fnb file in one pass before generating any code. A file
 - That each memory ID is at least 1 and no higher than the header's highest ID.
 - That every slot is definitely assigned wherever it is used, by the same rules as phase 1.
 - That every shared slot is used only while locked, by the same rules as phase 1.
-- That every path through an ON\_REQUEST block responds exactly once.
+- That every path through an ON\_REQUEST block responds exactly once or reaches USE\_ROUTE once, that every path through an ON\_ROUTE block responds exactly once, and that no two ON\_ROUTE paths have the same shape.
 - That each typed opcode matches its slot's assigned type.
 - That every text constant lies inside the constant-data section and is valid UTF-8, every boolean constant is 0 or 1, every decimal constant is finite, and every text part has a known kind.
 - That each condition of an IF or WHILE holds a comparison opcode, sets only the four bits of 5.4, and compares values of the opcode's type.
-- That IF, WHILE, FOR\_EACH, NONBLOCKING, ON\_REQUEST, ATTEMPT, ON\_ERROR, ELSE and END nest correctly, with at most one ELSE per IF, none in a WHILE, and no RESPOND inside an ATTEMPT.
+- That IF, WHILE, FOR\_EACH, NONBLOCKING, ON\_REQUEST, ON\_ROUTE, ATTEMPT, ON\_ERROR, ELSE and END nest correctly, with at most one ELSE per IF, none in a WHILE, and no RESPOND or USE\_ROUTE inside an ATTEMPT.
 
 ### 5.6 Typed opcodes
 
@@ -1187,7 +1266,7 @@ This is the master list of FNB opcodes; the dispatch table and every example fol
 | Arithmetic | ADD, SUBTRACT, MULTIPLY and DIVIDE, each typed (ADD\_INTEGER, DIVIDE\_DECIMAL, …) |
 | Input | READ\_INPUT\_TEXT, READ\_INPUT\_INTEGER, READ\_INPUT\_DECIMAL, READ\_INPUT\_BOOLEAN, PRINT\_INPUT\_LINE; INPUT\_REMAINS inside an IF or WHILE |
 | Concurrency | NONBLOCKING, closed by END; a flag bit selects the non-blocking form of each I/O opcode; WAIT; LOCK and UNLOCK |
-| Network | OPEN\_PORT (with certificate and key operands for HTTPS), ON\_REQUEST (closed by END), SET\_STATUS, SET\_HEADER, RESPOND\_TEXT and the other typed RESPOND opcodes, RESPOND\_FILE, RESPOND\_STATUS; request properties are value operands |
+| Network | OPEN\_PORT (with certificate and key operands for HTTPS), ON\_REQUEST (closed by END), ON\_ROUTE (closed by END), USE\_ROUTE, SET\_STATUS, SET\_HEADER, RESPOND\_TEXT and the other typed RESPOND opcodes, RESPOND\_FILE, RESPOND\_STATUS; request properties are value operands |
 | Environment | ENV\_GET; ENV\_HAS inside an IF or WHILE |
 | Database | CONNECT\_SQLITE, CONNECT\_POSTGRES, DISCONNECT, QUERY and UNSAFE\_QUERY (each with a non-blocking form), CHANGED\_ROWS, GROUP\_INDEX; IS\_EMPTY inside an IF or WHILE |
 | Things and groups | GET\_PROPERTY, SET\_PROPERTY, GROUP\_INDEX, GROUP\_EXTRACT, GROUP\_ADD, GROUP\_REMOVE, GROUP\_COUNT, GROUP\_POSITION; HAS\_PROPERTY and IS\_EMPTY inside an IF or WHILE |
@@ -1437,7 +1516,7 @@ InstructionHandler instruction_table[] = {
 
 ### 6.2 Compiler context
 
-Each handler receives a context holding the LLVM context, module and IR builder; memory metadata; type information; constant-data references; the current function and basic block; a stack of open blocks (IF, ELSE, WHILE, FOR\_EACH, NONBLOCKING, ON\_REQUEST, ATTEMPT and ON\_ERROR), so each ELSE and END finds its match; and the error state.
+Each handler receives a context holding the LLVM context, module and IR builder; memory metadata; type information; constant-data references; the current function and basic block; a stack of open blocks (IF, ELSE, WHILE, FOR\_EACH, NONBLOCKING, ON\_REQUEST, ON\_ROUTE, ATTEMPT and ON\_ERROR), so each ELSE and END finds its match; and the error state.
 
 ### 6.3 Memory slots
 
@@ -1459,6 +1538,8 @@ The backend uses only LLVM's C API, with no C++ bridge: ORC LLJIT from `llvm-c/L
 
 ### 6.6 Non-blocking execution
 
+**Routes.** Each ON\_ROUTE block compiles to a private function, and USE\_ROUTE to a matcher the compiler writes out as native code from the program's routes: it walks the path piece by piece, tries exact pieces before parameters, and calls the one function that matches, or responds with 404. No routing table is looked up while running, and no pattern library is used.
+
 Each NONBLOCKING block, each request an ON\_REQUEST block handles, and each run of ON\_ERROR, compiles to an LLVM coroutine, a function that can pause partway and resume later. At each non-blocking I/O call, and at a LOCK that has to wait, the block pauses instead of holding a thread. `libfestrt` runs one event loop per program, which watches network connections with the platform's own system (epoll on Linux, kqueue on macOS, IOCP on Windows) and resumes a block when its data is ready. File operations run on a small thread pool sized to the number of CPU cores, since most systems cannot read files without blocking. None of this adds a dependency.
 
 ## 7. Execution modes
@@ -1475,6 +1556,7 @@ One executable, `festina`, picks its path from the file extension.
 | `festina program.fnb --to-festl` | Write literal .festl source |
 | `festina program.fest --to-festl` | Run phase 1 only, and write `program.festl` beside the source |
 | `festina program.fest --save-fnb --no-run` | Write `program.fnb` without running; also works on .festl |
+| `festina program.fuse` | Fuse the .fest files it includes into one program (3.26), then the same as `festina program.fest`; every flag above works on .fuse |
 | `festina doctor` | Check that this machine can run Festina programs, and say how to fix what can't |
 | festina app.fest --allow-unencrypted-postgres | Run, allowing unencrypted connections to PostgreSQL servers off the local machine; compiled programs accept the same flag |
 
@@ -1589,7 +1671,7 @@ Run it from source with `festina example.fest` or from FNB with `festina example
 | --- | --- |
 | Language name | Festina |
 | Binary format | FNB |
-| File extensions | .fest source, .festl literal source, .fnb binary |
+| File extensions | .fest source, .festl literal source, .fnb binary, .fuse for a program of several files |
 | Implementation | C |
 | Transpiler and compiler | Same executable |
 | LLVM integration | LLVM C API only, no C++ bridge |
@@ -1651,6 +1733,8 @@ Run it from source with `festina example.fest` or from FNB with `festina example
 | Responses | respond with a value, a file or a status, exactly once per request; set the http code and headers first |
 | Request properties | method, path, query, \<name> parameter, \<name> header, protocol, body, address, port; all text, empty when missing |
 | Ports | One on request block for every open port; requests run at the same time; serves until stopped |
+| Routes | on route \<path> blocks outside on request, chosen by use route; :name pieces are parameters; 404 when none matches; the route responds |
+| Programs of several files | A .fuse file includes .fest files and says which share memory and tasks; each file's names are its own otherwise; fused into one program before phase 1 |
 | HTTPS | Built in with Mbed TLS: open port N with certificate \<path> and key \<path>, PEM files reloaded when they change; a reverse proxy still works |
 | Environment names | Ignore case; missing reads as empty text; env has \<name> tests for one |
 | Databases | One at a time: connect to sqlite \<path> or postgres \<connection string>; query runs SQL |

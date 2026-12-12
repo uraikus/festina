@@ -35,8 +35,9 @@ end
 
 - **Files, input and environment variables**, read and written with
   plain statements such as `write $report to file notes.txt`.
-- **HTTP and HTTPS serving** with `open port` and `on request`, and
-  **HTTP requests** to other servers with `request get …`.
+- **HTTP and HTTPS serving** with `open port` and `on request`,
+  **routes** such as `on route '/users/:id'`, and **HTTP requests** to
+  other servers with `request get …`.
 - **SQLite and PostgreSQL** with `connect` and `query`, where every
   `$name` inside SQL is a bound parameter.
 - **JSON**, which converts to and from things and groups with `from`.
@@ -52,9 +53,10 @@ end
 | `.fest` | Source code, as people write it |
 | `.festl` | Literal source: every slot numbered and every read spelled out |
 | `.fnb` | FNB, the compiled binary instruction format |
+| `.fuse` | A program of several .fest files: which to include, and what they share |
 
-One executable, `festina`, runs any of the three, converts between
-them, and compiles any of them into a native executable.
+One executable, `festina`, runs any of them, converts between the
+first three, and compiles any of them into a native executable.
 
 ## Status
 

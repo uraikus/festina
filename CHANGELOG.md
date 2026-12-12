@@ -44,6 +44,11 @@ All notable changes to Festina are tracked here. Dates are in
   file, from .fest or .festl, for text, integers, decimals and
   booleans. The specification now fixes opcode numbers, operands,
   flags and constants.
+- **Routes and .fuse files in the specification** (decisions.md #415
+  and #416): `on route '/users/:id'` blocks chosen by `use route`
+  inside `on request`, and .fuse files that `include` several .fest
+  files and say which `share memory` and `share tasks`. Neither is
+  built.
 - **Tasks and patterns in the specification** (decisions.md #399):
   `define task` with `run` and `give back`, `define pattern` with
   `search for`, and `split … by` with `join … by` (decisions.md #400 to

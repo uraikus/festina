@@ -9,13 +9,15 @@ Each step is written specification first, tests second and implementation last.
 1. Environment variables with `get … from env`.
 2. Non-blocking blocks, wait for, lock and unlock.
 3. Ports and `on request`.
-4. Databases: `connect` and `query` for SQLite and PostgreSQL, with things, groups and for each loops.
-5. Random values with `get random`, from the system's secure source.
-6. TLS with Mbed TLS: HTTP and HTTPS requests, HTTPS serving and encrypted PostgreSQL.
-7. Error handling with `attempt` and `on error`.
-8. Tasks with `define task` and `run`.
-9. Patterns with `define pattern` and `search for`.
-10. Splitting and joining text with `split … by` and `join … by`.
+4. Routes with `on route` and `use route`.
+5. Databases: `connect` and `query` for SQLite and PostgreSQL, with things, groups and for each loops.
+6. Random values with `get random`, from the system's secure source.
+7. TLS with Mbed TLS: HTTP and HTTPS requests, HTTPS serving and encrypted PostgreSQL.
+8. Error handling with `attempt` and `on error`.
+9. Tasks with `define task` and `run`.
+10. Patterns with `define pattern` and `search for`.
+11. Splitting and joining text with `split … by` and `join … by`.
+12. Programs of several files with .fuse: `include`, `share memory` and `share tasks`.
 
 Milestone 1 covers text, numbers, assign, set and print. Milestone 2 adds comparisons, conditionals, loops, arithmetic and input. Milestone 3 runs both JIT and AOT, ahead of the benchmarks. Milestone 4 adds environment variables, non-blocking blocks and request handling. Milestone 5 adds SQLite and PostgreSQL databases, and random values. Milestone 6 adds Mbed TLS, for HTTP requests, HTTPS serving and encrypted PostgreSQL. Milestone 7 adds error handling with attempt and on error.
 
