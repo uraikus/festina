@@ -181,6 +181,14 @@ for source in tests/cases/run/*.fest; do
     fi
 done
 
+# A program that stops on a failure still leaves what it wrote through a
+# handle in the file (specification.md 3.8).
+count=$((count + 1))
+if [ "$(cat build/cases/fail_flush.txt 2>/dev/null)" != "4612" ]; then
+    echo "fail_flush: the file holds '$(cat build/cases/fail_flush.txt 2>/dev/null)', not '4612'"
+    failed=$((failed + 1))
+fi
+
 # What --compile says when it can't finish.
 count=$((count + 1))
 mkdir -p build/cases/alone

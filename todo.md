@@ -28,14 +28,14 @@ Open work in `src/compiler/` and `src/runtime/`:
 - **Out of memory.** The `out of memory.` failure has no test; it needs an allocator that can be made to fail.
 - **Input line length.** `set … from input` reads a whole line into memory, with no limit, and a file is read whole the same way.
 - **Text that isn't UTF-8.** Input and files are taken as they come. Decide one rule for both: refuse, or pass through.
-- **File failures without tests.** Permission denied, a path that is a folder, and `~/` through a running program.
+- **File failures without tests.** Permission denied, a path that is a folder, a write the operating system refuses, and `~/` through a running program.
+- **Stopping by a signal.** A program stopped with Ctrl+C doesn't write its file buffers out; do this with stopping a server cleanly (specification.md 3.16).
 - **Windows.** The runtime's file calls are POSIX; Windows needs its own.
 
 ## Benchmarks
 
 `scripts/bench.sh` times the programs in `benchmarks/` against C. Open:
 
-- **File writes.** Many small writes through a handle are about seven times slower than C's buffered ones. Decide whether handles get a buffer.
 - **More to measure.** Memory use, text comparison, and a server under load once ports are built.
 
 ## Native executables

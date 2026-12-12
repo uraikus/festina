@@ -868,6 +868,24 @@ The owner asked for a route keyword. `use route`, inside `on request`, matches t
 
 Not built; it follows ports in the build order.
 
+417. FILE HANDLES GATHER THEIR WRITES IN A BUFFER
+
+Asked: should file handles get a write buffer, after the benchmarks showed a million small writes taking seven times as long as C's? The owner: yes, add a buffer. This replaces the part of decision 411 that wrote files straight through.
+
+**Decided.** Each handle gathers what is written through it and hands it to the operating system in pieces of up to 64 KB. A write of 64 KB or more goes straight out, after whatever came before it.
+
+**A program never sees the buffer.** Before any file is read, by handle or by path, and before any write by path, every handle's gathered writes go out. So a file always reads as the program's statements left it, and the order of writes on disk is their order in the program. `libfestrt` keeps a list of open files for this.
+
+**When else it is written out:** when the handle is freed, cleared or given a new path, when the program ends, and when it stops on a run-time failure. `clear` zeroes the buffer as well as the path.
+
+**What changes for the user,** both written into 3.8: a program killed from outside, or a machine that loses power, can lose the last piece written through a handle; and a write the operating system refuses, such as one to a full disk, is reported where the piece is written out, which can be a later statement or the end of the program.
+
+**`write` and `append` to a path stay unbuffered**: the file is complete when the statement ends.
+
+**Verified.** Two cases were written first and pass on the unbuffered runtime, so they pin down what must not change: one writes through handles and reads the files back every way, and one stops on a failure and must still leave its writes in the file. Both pass after the change, from .fest, from .fnb and compiled. 3,164 checks and 46 cases pass under gcc 13 with AddressSanitizer and UBSan and under clang 18; the new checks fill the buffer several times, cross its edge with a large write, and open and close handles in mixed order. Two deliberate faults, no writing out on a failure and none before a read, each made tests fail. valgrind, with descriptor tracking, and gcc's `-fanalyzer` report nothing. The `files` benchmark went from 7.1x to 1.4x of C.
+
+**Not covered.** Nothing tests a write the operating system refuses. A program stopped by a signal such as Ctrl+C doesn't write its buffers out yet; that belongs with stopping a server cleanly (3.16).
+
 ## Questions settled while the specification was drafted
 
 Every question raised during drafting, by topic, with where its answer lives in specification.md.

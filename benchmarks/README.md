@@ -30,18 +30,18 @@ Measured on 2026-12-12, on a 2-core Intel Xeon at 2.3 GHz running Linux, with gc
 
 | Program | C | Festina | Ratio | From source |
 |---|---:|---:|---:|---:|
-| `collatz` | 518 | 769 | 1.5x | 834 |
-| `pi` | 316 | 316 | 1.0x | 353 |
-| `text` | 80 | 84 | 1.1x | 102 |
-| `lines` | 188 | 191 | 1.0x | 216 |
-| `files` | 38 | 271 | 7.1x | 291 |
-| `hello` | 2 | 1 | - | 15 |
+| `collatz` | 519 | 768 | 1.5x | 831 |
+| `pi` | 318 | 314 | 1.0x | 354 |
+| `text` | 79 | 82 | 1.0x | 101 |
+| `lines` | 189 | 191 | 1.0x | 208 |
+| `files` | 38 | 55 | 1.4x | 77 |
+| `hello` | 1 | 1 | 1.0x | 15 |
 
 ## What the numbers say
 
 - **Decimals, printing and growing text run at the speed of C.**
-- **Integer arithmetic costs about half again as much, and the cost is the overflow checks.** Festina stops a program whose integer result doesn't fit; C lets it wrap or go wrong silently. The same C program with the same checks written in (`__builtin_mul_overflow` and `__builtin_add_overflow`) took 821 ms with gcc and about 695 ms with clang on this machine, either side of Festina's 769.
-- **Many small writes to a file are seven times slower than C's**, because C's library gathers them in a buffer and Festina hands each one to the operating system (specification.md 3.8). One large write costs the same in both.
+- **Integer arithmetic costs about half again as much, and the cost is the overflow checks.** Festina stops a program whose integer result doesn't fit; C lets it wrap or go wrong silently. The same C program with the same checks written in (`__builtin_mul_overflow` and `__builtin_add_overflow`) took 821 ms with gcc and about 695 ms with clang on this machine, either side of Festina's 768.
+- **A million small writes to a file take about half again as long as C's.** Both gather writes in a buffer (specification.md 3.8); what is left is the cost of each `write` statement reaching the runtime.
 - **Running from source adds 15 to 70 ms** for checking and compiling, most of it LLVM starting up.
 
 These are six small programs on one machine. They show where time goes; they are not a claim about programs in general.

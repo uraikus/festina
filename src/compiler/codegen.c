@@ -835,9 +835,11 @@ LLVMModuleRef compile_program(LLVMContextRef context, const FnbProgram *program,
     ctx.ptr = LLVMPointerTypeInContext(context, 0);
     LLVMTypeRef fields[3] = {ctx.ptr, ctx.i64, ctx.i64};
     ctx.text = LLVMStructTypeInContext(context, fields, 3, 0);
-    /* libfestrt's FestFile: a path, its length, a descriptor and a state. */
-    LLVMTypeRef file_fields[4] = {ctx.ptr, ctx.i64, ctx.i32, ctx.i32};
-    ctx.file = LLVMStructTypeInContext(context, file_fields, 4, 0);
+    /* libfestrt's FestFile: a path, its length, a descriptor, a state, a
+     * buffer, how full it is, and links to the other open files. */
+    LLVMTypeRef file_fields[8] = {ctx.ptr, ctx.i64, ctx.i32, ctx.i32,
+                                  ctx.ptr, ctx.i64, ctx.ptr, ctx.ptr};
+    ctx.file = LLVMStructTypeInContext(context, file_fields, 8, 0);
 
     /* The loader has checked every slot, so the table only needs room for
      * as many slots as there are operands. */

@@ -31,9 +31,12 @@ int32_t festrt_run(void (*program)(void), const char *file, bool lines)
 
 /* Stops the program: the message goes to standard error after whatever
  * the program has printed so far. Location 0 means no line is known. */
+static void write_out_files_quietly(void);
+
 static _Noreturn void fail(uint32_t location, const char *message)
 {
     fflush(stdout);
+    write_out_files_quietly(); /* what the program wrote stays written (3.8) */
     if (location == 0 && source_lines) {
         fprintf(stderr, "%s: %s\n", source_file, message);
     } else {
@@ -637,20 +640,70 @@ static bool write_all(int descriptor, const char *data, uint64_t length)
     return true;
 }
 
+/* Every open file, so that what handles have gathered can be written out
+ * before any file is read, and when the program stops. */
+static FestFile *open_files = NULL;
+
+/* Hands the operating system what the handle has gathered. */
+static bool write_out(FestFile *file)
+{
+    uint64_t waiting = file->buffered;
+    file->buffered = 0;
+    return waiting == 0 || write_all(file->descriptor, file->buffer, waiting);
+}
+
+/* Writes out every handle, so the files on disk are as the program left
+ * them. Stops the program on a write the operating system refuses. */
+static void write_out_files(uint32_t location)
+{
+    for (FestFile *file = open_files; file != NULL; file = file->next) {
+        if (!write_out(file)) {
+            fail_file(location, true, file->path, file->path_length, errno);
+        }
+    }
+}
+
+/* The same when the program is already stopping: nothing more can be
+ * reported, so a refused write is passed over. */
+static void write_out_files_quietly(void)
+{
+    for (FestFile *file = open_files; file != NULL; file = file->next) {
+        (void)write_out(file);
+    }
+}
+
 void festrt_file_assign(FestFile *file, uint32_t uses)
 {
     file->path = NULL;
     file->path_length = 0;
     file->descriptor = -1;
     file->state = uses & (FESTRT_FILE_READ | FESTRT_FILE_WRITE | FESTRT_FILE_APPEND);
+    file->buffer = NULL;
+    file->buffered = 0;
+    file->next = file->previous = NULL;
 }
 
 static void close_file(FestFile *file)
 {
-    if (file->state & FILE_OPEN) {
-        close_descriptor(file->descriptor);
-        file->state &= ~FILE_OPEN;
-        file->descriptor = -1;
+    if (!(file->state & FILE_OPEN)) {
+        return;
+    }
+    bool written = write_out(file);
+    int error = errno;
+    if (file->previous != NULL) {
+        file->previous->next = file->next;
+    } else {
+        open_files = file->next;
+    }
+    if (file->next != NULL) {
+        file->next->previous = file->previous;
+    }
+    file->next = file->previous = NULL;
+    close_descriptor(file->descriptor);
+    file->state &= ~FILE_OPEN;
+    file->descriptor = -1;
+    if (!written) {
+        fail_file(0, true, file->path, file->path_length, error);
     }
 }
 
@@ -681,16 +734,24 @@ void festrt_file_free(FestFile *file)
 {
     close_file(file);
     free(file->path);
+    free(file->buffer);
     file->path = NULL;
     file->path_length = 0;
+    file->buffer = NULL;
+    file->buffered = 0;
     file->state = 0;
     file->descriptor = 0;
 }
 
 void festrt_file_clear(FestFile *file)
 {
+    close_file(file); /* what was gathered reaches the file first */
     volatile char *bytes = file->path;
     for (uint64_t i = 0; i < file->path_length; i++) {
+        bytes[i] = 0;
+    }
+    bytes = file->buffer;
+    for (uint64_t i = 0; bytes != NULL && i < FESTRT_FILE_BUFFER; i++) {
         bytes[i] = 0;
     }
     festrt_file_free(file);
@@ -711,11 +772,19 @@ static void need_open(FestFile *file, bool writing, uint32_t location)
     }
     file->descriptor = descriptor;
     file->state |= FILE_OPEN;
+    file->buffered = 0;
+    file->previous = NULL;
+    file->next = open_files;
+    if (open_files != NULL) {
+        open_files->previous = file;
+    }
+    open_files = file;
 }
 
 void festrt_file_read(FestFile *file, FestText *text, uint32_t location)
 {
     need_open(file, false, location);
+    write_out_files(location); /* a read sees everything written so far */
     if (!read_all(file->descriptor, text)) {
         fail_file(location, false, file->path, file->path_length, errno);
     }
@@ -725,9 +794,29 @@ void festrt_file_write(FestFile *file, const char *data, uint64_t length, bool a
                        uint32_t location)
 {
     need_open(file, true, location);
-    /* An append goes to the end wherever the handle's position is. */
-    if ((append && lseek(file->descriptor, 0, SEEK_END) < 0 && errno != ESPIPE) ||
-        !write_all(file->descriptor, data, length)) {
+    /* An append goes to the end wherever the handle's position is. A
+     * handle that is only appended to is opened so that every write does;
+     * any other first writes out what it has gathered, then moves there. */
+    bool only_appends = !(file->state & (FESTRT_FILE_READ | FESTRT_FILE_WRITE));
+    if (append && !only_appends &&
+        (!write_out(file) || (lseek(file->descriptor, 0, SEEK_END) < 0 && errno != ESPIPE))) {
+        fail_file(location, true, file->path, file->path_length, errno);
+    }
+    if (file->buffer == NULL) {
+        file->buffer = malloc(FESTRT_FILE_BUFFER); /* without one, writes go straight out */
+    }
+    if (file->buffer != NULL && length < FESTRT_FILE_BUFFER) {
+        if (file->buffered + length > FESTRT_FILE_BUFFER && !write_out(file)) {
+            fail_file(location, true, file->path, file->path_length, errno);
+        }
+        if (length > 0) {
+            memcpy(file->buffer + file->buffered, data, (size_t)length);
+        }
+        file->buffered += length;
+        return;
+    }
+    /* Too large to gather: after what came before it, it goes straight out. */
+    if (!write_out(file) || !write_all(file->descriptor, data, length)) {
         fail_file(location, true, file->path, file->path_length, errno);
     }
 }
@@ -735,6 +824,7 @@ void festrt_file_write(FestFile *file, const char *data, uint64_t length, bool a
 void festrt_path_read(const char *path, uint64_t path_length, FestText *text,
                       uint32_t location)
 {
+    write_out_files(location); /* a read sees everything written so far */
     int descriptor = open_path(path, path_length, FESTRT_FILE_READ, location);
     if (descriptor < 0) {
         fail_file(location, false, path, path_length, errno);
@@ -750,6 +840,9 @@ void festrt_path_read(const char *path, uint64_t path_length, FestText *text,
 void festrt_path_write(const char *path, uint64_t path_length, const char *data,
                        uint64_t length, bool append, uint32_t location)
 {
+    /* Writes through handles come first, so the order on disk is the order
+     * of the program's statements. */
+    write_out_files(location);
     int descriptor = open_path(path, path_length, append ? FESTRT_FILE_APPEND : FESTRT_FILE_WRITE,
                                location);
     if (descriptor < 0) {

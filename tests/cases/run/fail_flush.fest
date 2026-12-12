@@ -1,0 +1,14 @@
+comment what was written through a handle is in the file even when the
+comment program stops on a failure
+assign $out as a file
+set $out to fail_flush.txt
+assign $n as an integer
+set $n to 3
+while $n greater than or equal to 0 do start
+    assign $q as an integer
+    set $q to 12
+    divide $q by $n
+    write $q to $out
+    free $q
+    subtract 1 from $n
+end

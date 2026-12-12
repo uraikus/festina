@@ -56,13 +56,20 @@ void festrt_append_boolean(FestText *text, bool value);
 #define FESTRT_FILE_APPEND 4u
 
 /* A file slot: a path, and the open file once it has been used. All zero
- * is a slot with no path. */
-typedef struct {
+ * is a slot with no path. The compiler lays out the same record
+ * (src/compiler/codegen.c), so the two must change together. */
+typedef struct FestFile {
     char *path; /* as the program gave it; not zero-terminated */
     uint64_t path_length;
     int32_t descriptor; /* valid while `state` says the file is open */
     uint32_t state;     /* the FESTRT_FILE_ uses, and whether it is open */
+    char *buffer;       /* writes gathered for the file, FESTRT_FILE_BUFFER bytes */
+    uint64_t buffered;  /* how many of them are waiting */
+    struct FestFile *next, *previous; /* the other open files */
 } FestFile;
+
+/* How much a handle gathers before handing it to the operating system. */
+#define FESTRT_FILE_BUFFER 65536
 
 void festrt_file_assign(FestFile *file, uint32_t uses);
 /* Points the handle at a path, closing the file it had open. */

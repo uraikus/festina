@@ -1,0 +1,33 @@
+comment a handle's writes are seen by every later read in the program
+assign $a as a file
+assign $b as a file
+set $a to buffered_a.txt
+set $b to buffered_b.txt
+assign $i as an integer
+assign $t as text
+comment start the appended file afresh, so the program can run twice
+write $t to file buffered_b.txt
+while $i less than 3 do start
+    write $i to $a
+    append $i to $b
+    add 1 to $i
+end
+set $t from file buffered_a.txt
+print $t
+set $t from file buffered_b.txt
+print $t
+write $i to $a
+assign $r as a file
+set $r to buffered_a.txt
+set $t from $r
+print $t
+write $i to file buffered_b.txt
+append $i to $b
+set $t from file buffered_b.txt
+print $t
+assign $rw as a file
+set $rw to buffered_a.txt
+set $t from $rw
+write $t to $rw
+set $t from file buffered_a.txt
+print $t

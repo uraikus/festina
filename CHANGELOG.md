@@ -14,6 +14,10 @@ All notable changes to Festina are tracked here. Dates are in
   decisions behind it are entries 289 onward of
   [decisions.md](decisions.md). Source files are `.fest`, literal
   source `.festl`, and compiled FNB files `.fnb`.
+- **File handles buffer their writes** (decisions.md #417): many small
+  writes through a handle are now about as fast as one large one. A
+  program still reads back exactly what it wrote; a program killed
+  from outside can lose the last piece written through a handle.
 - **Growing text is fast** (decisions.md #414): setting text to its
   own value followed by more now adds to it in place. Building a long
   text a piece at a time took time in proportion to the square of its
