@@ -1365,6 +1365,7 @@ report.fest, line 12: can't convert 'abc' to an integer.
 | A condition whose comparison is no comparison opcode, or sets bits it shouldn't | `its condition is damaged.` |
 | An ELSE outside an IF, a second ELSE, or an END with nothing to close | `ELSE has no IF to belong to.` or `END has nothing to close.` |
 | A block still open where the file ends, reported without an instruction | `a block is never closed.` |
+| While reverse transpiling: text that .festl has no way to spell (section 8) | `its text can't be written in .festl.` |
 | A slot assigned while assigned, or assigned or used where only some paths assign it | `memory 2 is already assigned.`, `memory 2 might already be assigned here.` or `memory 2 might not be assigned here.` |
 | A file slot used in a way its assign's flags don't allow | `memory 2 isn't opened for reading.`, `… for writing.` or `… for appending.` |
 | A slot that branches leave with different types, or whose state changes across a loop body | `memory 2 has a different state on each path.` |
@@ -1510,7 +1511,15 @@ set memory 1 to 32
 print get memory 1 as an integer
 ```
 
-The output keeps instruction order, memory IDs, types, literal values, comparisons, logical operations and control flow. A one-statement `if`, `else`, `while`, `for each`, `without blocking` or `attempt` body comes out on the same line, and a longer body as `start` … `end`, indented by 4 spaces. Keywords come out in lowercase. Names and comments come back only when debug metadata kept them; block labels never do.
+The output keeps instruction order, memory IDs, types, literal values, comparisons, logical operations and control flow. A one-statement `if`, `else`, `while`, `for each`, `without blocking` or `attempt` body comes out on the same line, and a longer body, an empty one, or one that is itself a block as `start` … `end`, indented by 4 spaces. An `else` that holds nothing but an `if` comes out as `else if`. Keywords come out in lowercase. Names and comments come back only when debug metadata kept them; block labels never do.
+
+**Values.** Text comes out unquoted when that reads back the same, as in `set memory 2 to Hello World`. It is put in single quotes when it is empty, starts or ends with a space, holds a tab, a `$`, or an apostrophe at the start of a word, or starts with a word that would be read as something else (`get`, `memory`, `block`, `input` or `file`). Text in a condition is always quoted. Text with a line break comes out as a block quote, and so does every text built from parts, with literal braces doubled. A decimal always shows a decimal point, as in `2.0`, and is written in full, never in scientific form, with the fewest digits that read back as the same number.
+
+**What the result promises.** Compiling the .festl again gives a program that behaves the same. For a file `festina` wrote, it gives the same bytes. The .fnb file is verified first, as it is before running.
+
+**Text .festl can't write.** A line of a block quote can't end with a carriage return or read `end quote`, and text outside a block quote can't hold a line break; `festina` never writes such a file from source. Reverse transpiling one stops with `program.fnb, instruction 4: its text can't be written in .festl.`
+
+`festina program.fnb --to-festl` writes `program.festl` beside the file, replacing one that is there.
 
 ## 9. Complete demonstration
 

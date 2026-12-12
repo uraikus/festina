@@ -1,0 +1,59 @@
+assign memory 1 as an integer
+assign memory 2 as a decimal
+assign memory 3 as text
+assign memory 4 as a boolean
+assign memory 5 as a file
+set memory 1 to -7
+set memory 2 to 2.0
+set memory 2 from get memory 1 as an integer
+set memory 3 to Hello World
+set memory 3 to '  spaced  '
+set memory 3 to ''
+set memory 3 to 'costs $5'
+set memory 3 to 'It''s ''quoted'' here'
+set memory 3 to 'get memory 1 as text'
+set memory 3 from get memory 2 as a decimal
+set memory 1 from get memory 3 as text
+set memory 4 to true
+set memory 3 from input
+set memory 3 to block quote
+{{braces}} and {get memory 1 as an integer}
+  indented
+end quote
+print block quote
+one
+
+three
+end quote
+print get memory 3 as text
+print done
+add 2 to memory 1
+subtract get memory 1 as an integer from memory 2
+multiply memory 2 by 1.5
+divide memory 1 by 3
+if get memory 1 as an integer greater than 1 and get memory 2 as a decimal less than or equal to get memory 1 as an integer then print big
+else if get memory 3 as text equals 'a b' then print block quote
+t is {get memory 3 as text}
+end quote
+else start
+    while get memory 1 as an integer less than 3 do add 1 to memory 1
+    if get memory 4 as a boolean equals true then start
+    end
+end
+while get memory 2 as a decimal does not equal 0.5 do start
+    set memory 2 to 0.5
+    if get memory 4 as a boolean does not equal false then start
+        print one
+        print two
+    end
+    else print three
+end
+write get memory 3 as text to file ~/notes and more.txt
+append get memory 1 as an integer to file it's.txt
+set memory 5 to logs/app.log
+set memory 5 from get memory 3 as text
+set memory 3 from get memory 5 as a file
+append get memory 2 as a decimal to memory 5
+set memory 3 from file notes.txt
+clear memory 5
+free memory 3

@@ -8,6 +8,7 @@
 #include "fnb.h"
 #include "phase1.h"
 #include "phase2.h"
+#include "reverse.h"
 #include "run.h"
 
 static char *read_file(const char *path, size_t *length)
@@ -78,8 +79,9 @@ static int write_file(const char *path, const void *data, size_t length)
 
 enum { MODE_TO_FESTL, MODE_SAVE_FNB, MODE_RUN, MODE_SAVE_AND_RUN };
 
-/* Loads and runs an .fnb file; its failures name the instruction. */
-static int run_fnb(const char *path)
+/* Loads an .fnb file, then runs it, where failures name the instruction,
+ * or writes the .festl it stands for beside it. */
+static int use_fnb(const char *path, bool to_festl)
 {
     size_t length = 0;
     char *bytes = read_file(path, &length);
@@ -91,6 +93,17 @@ static int run_fnb(const char *path)
     diagnostics_init(&diagnostics);
     FnbProgram program;
     int ok = fnb_load(path, (const uint8_t *)bytes, length, &program, &diagnostics);
+    if (ok && to_festl) {
+        char *festl = NULL;
+        size_t festl_length = 0;
+        ok = reverse_transpile(path, &program, &festl, &festl_length, &diagnostics);
+        if (ok) {
+            char *output = with_ending(path, ".festl");
+            ok = write_file(output, festl, festl_length);
+            free(output);
+        }
+        free(festl);
+    }
     for (size_t i = 0; i < diagnostics.count; i++) {
         fprintf(stderr, "%s\n", diagnostics.items[i]);
     }
@@ -98,7 +111,7 @@ static int run_fnb(const char *path)
         fprintf(stderr, "festina: out of memory.\n");
     }
     diagnostics_free(&diagnostics);
-    if (ok) {
+    if (ok && !to_festl) {
         char *error = NULL;
         ok = run_program(&program, NULL, path, &error);
         if (!ok) {
@@ -189,7 +202,10 @@ int main(int argc, char **argv)
         return transpile(argv[1], MODE_RUN);
     }
     if (argc == 2 && ends_with(argv[1], ".fnb")) {
-        return run_fnb(argv[1]);
+        return use_fnb(argv[1], false);
+    }
+    if (argc == 3 && strcmp(argv[2], "--to-festl") == 0 && ends_with(argv[1], ".fnb")) {
+        return use_fnb(argv[1], true);
     }
     if (argc == 3 && strcmp(argv[2], "--to-festl") == 0 && ends_with(argv[1], ".fest")) {
         return transpile(argv[1], MODE_TO_FESTL);
@@ -202,7 +218,7 @@ int main(int argc, char **argv)
         return transpile(argv[1], MODE_SAVE_FNB);
     }
     fprintf(stderr, "usage: festina <program>.fest | .festl | .fnb    run a program\n"
-                    "       festina <program>.fest --to-festl\n"
+                    "       festina <program>.fest | .fnb --to-festl\n"
                     "       festina <program>.fest | .festl --save-fnb [--no-run]\n"
                     "       festina doctor                           check this machine\n");
     return 2;

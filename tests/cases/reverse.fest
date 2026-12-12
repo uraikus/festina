@@ -1,0 +1,62 @@
+comment every statement the reverse transpiler writes
+assign $n as an integer
+assign $d as a decimal
+assign $t as text
+assign $ok as a boolean
+assign $f as a file
+set $n to -7
+set $d to 2
+set $d to $n
+set $t to Hello World
+set $t to '  spaced  '
+set $t to ''
+set $t to costs $$5
+set $t to It's 'quoted' here
+set $t to 'get memory 1 as text'
+set $t from $d
+set $n from $t
+set $ok to TRUE
+set $t from input
+set $t to block quote
+  {braces} and $n
+    indented
+  end quote
+print block quote
+one
+
+three
+end quote
+print $t
+print done
+add 2 to $n
+subtract $n from $d
+multiply $d by 1.5
+divide $n by 3
+if $n greater than 1 and $d less than or equal to $n then print big
+else if $t equals 'a b' then start
+    print block quote
+    t is $t
+    end quote
+end
+else start
+    while $n less than 3 do add 1 to $n
+    if $ok equals true then start
+    end
+end
+while $d does not equal 0.5 do start
+    set $d to 0.5
+    if $ok does not equal false then start
+        print one
+        print two
+    end
+    else print three
+end
+write $t to file ~/notes and more.txt
+append $n to file 'it''s.txt'
+set $f to logs/app.log
+set $f from $t
+set $t from $f
+append $d to $f
+set $t from file notes.txt
+clear $f
+free $t

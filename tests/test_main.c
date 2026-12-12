@@ -16,6 +16,7 @@ int main(void)
     test_phase2();
     test_fnb_load();
     test_runtime();
+    test_reverse();
     printf("%d checks, %d failed\n", check_count, check_failures);
     return check_failures == 0 ? 0 : 1;
 }

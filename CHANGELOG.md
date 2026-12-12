@@ -69,6 +69,10 @@ All notable changes to Festina are tracked here. Dates are in
   write-only, read-write or append-only to match how the program uses
   it. Failures name the file and the reason, such as
   `can't read notes.txt: it doesn't exist.`
+- **Reverse transpilation** (decisions.md #412):
+  `festina program.fnb --to-festl` writes the literal .festl a
+  compiled program stands for. Compiling that .festl again gives the
+  same bytes.
 - **`festina doctor`** (decisions.md #409) checks that this machine can
   run Festina programs (the LLVM version, native code generation, a
   test program through the JIT, and a linker) and says how to fix

@@ -42,6 +42,7 @@ void test_phase2(void);
 void test_fnb_load(void);
 void test_runtime(void);
 void test_flow(void);
+void test_reverse(void);
 void test_blocks(void);
 
 #endif

@@ -756,6 +756,31 @@ Asked for: continue with the build order.
 
 **Not covered.** Nothing tests `~/` through a running program, only through the function that resolves it; permission failures and a path that is a folder have messages but no tests. Reading a file doesn't check that it is UTF-8; text from input isn't checked either, and one rule should cover both. Windows needs its own file calls.
 
+412. BUILD STEP 14: REVERSE TRANSPILATION
+
+Asked for: continue with the build order.
+
+**Specification first.** Section 8 said what the output keeps; three things were added before any code: how each value is written, what the result promises, and the one failure.
+
+**What the result promises.** Compiling the .festl again gives a program that behaves the same; for a file `festina` wrote, it gives the same bytes. The second half is what the tests hold it to. A file made another way can come back different in form and equal in meaning: parts that are all constant text come back as one text, for example.
+
+**How values are written.**
+
+- Text is unquoted when that reads back the same, and in single quotes when it is empty, starts or ends with a space, holds a tab or another control character, a `$`, or an apostrophe at the start of a word, or starts with `get`, `memory`, `block`, `input` or `file`. Quoting is always safe, so the unquoted form is only there to be readable.
+- Text in a condition and text being converted with `from` is always quoted, so `set memory 1 from '12'` stays a conversion of text and isn't read as the number 12.
+- Text with a line break, and all text built from parts, is a block quote, with braces doubled and its lines at the block's indentation.
+- A decimal always shows a point, as in `2.0`, so it reads back as a decimal wherever it stands. It is written in full, since the lexer takes no scientific form, with the fewest digits that give the same number: the largest decimal takes 309 digits.
+
+**Blocks.** A body of one statement stays on its line. An empty body, a longer one, or one that is itself an `if` or a loop gets `start` and `end`. An ELSE holding nothing but an IF comes out as `else if`. The writer finds each block's ELSE and END in one pass and then walks the instructions with a stack, so thousands of nested blocks need no deep recursion.
+
+**Text .festl can't spell.** A block quote line can't end with a carriage return or read `end quote`, and text outside a block quote can't hold a line break. No source produces these, so they only come from files made another way; such a file stops with `its text can't be written in .festl.` rather than writing something that reads back wrong.
+
+**The command.** `festina program.fnb --to-festl` verifies the file as it would before running it, then writes `program.festl` beside it.
+
+**Verified.** The case and its expected output were written first. 3,147 checks and 35 cases pass under gcc 13 with AddressSanitizer and UBSan and under clang 18. `scripts/test.sh` now turns every run case's .fnb back into .festl and compiles it again: all 21 give the same bytes. Two deliberate faults, in the rule for words that must be quoted and in the carriage return check, each made tests fail. valgrind and gcc's `-fanalyzer` (-O1 and -O2) report nothing. Every byte past the header of two compiled programs was changed two ways, 7,238 files: none crashed the reverse transpiler; of the 1,285 the loader accepted, one held text .festl can't spell and was refused, and the other 1,284 gave .festl that compiled. 267 of those compiled to different bytes; 266 gave the same .festl a second time, and the one that didn't was all-constant parts becoming one text.
+
+**Not covered.** Names and comments from debug metadata, which FNB doesn't carry yet. Opcodes of later steps will each need their line here.
+
 ## Questions settled while the specification was drafted
 
 Every question raised during drafting, by topic, with where its answer lives in specification.md.

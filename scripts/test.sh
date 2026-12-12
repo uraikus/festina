@@ -1,11 +1,13 @@
 #!/bin/sh
 # Builds festina and its tests, then runs the unit tests and the cases in
 # tests/cases: each name.fest must give name.festl (and the bytes in
-# name.fnbhex, when there is one), or the errors in name.errors. Each
+# name.fnbhex, when there is one), or the errors in name.errors; a case
+# with name.reversed must give that .festl back from its .fnb. Each
 # tests/cases/run/name.fest is run, as .fest and again as .fnb, with
 # name.in as its input when there is one: it must print name.out, and
 # either succeed or fail with the message in name.err (name.fnberr, when
-# there is one, for the .fnb run).
+# there is one, for the .fnb run). Each .fnb is also turned back into
+# .festl, which must compile to the same bytes.
 #   CC=clang scripts/test.sh     choose the compiler (default: cc)
 #   SANITIZE=0 scripts/test.sh   build without AddressSanitizer and UBSan
 #   LLVM_CONFIG=llvm-config-19 scripts/test.sh   choose the LLVM (18 or newer)
@@ -67,6 +69,20 @@ for source in tests/cases/*.fest; do
     cp "$source" "build/cases/$name.fest"
     status=0
     (cd build/cases && ../festina "$name.fest" --to-festl 2>"$name.stderr") || status=$?
+    if [ -f "tests/cases/$name.reversed" ]; then
+        # The .festl that reverse transpiling the program's .fnb gives.
+        mkdir -p build/cases/reversed
+        (cd build/cases && ../festina "$name.fest" --save-fnb --no-run &&
+            mv "$name.fnb" "reversed/$name.fnb" && cd reversed &&
+            ../../festina "$name.fnb" --to-festl) >"build/cases/$name.stderr" 2>&1 || true
+        if ! cmp -s "tests/cases/$name.reversed" "build/cases/reversed/$name.festl"; then
+            echo "case $name: wrong reverse-transpiled .festl"
+            cat "build/cases/$name.stderr"
+            diff "tests/cases/$name.reversed" "build/cases/reversed/$name.festl" || true
+            failed=$((failed + 1))
+        fi
+        continue
+    fi
     if [ -f "tests/cases/$name.festl" ]; then
         if [ "$status" != 0 ] || ! cmp -s "tests/cases/$name.festl" "build/cases/$name.festl"; then
             echo "case $name: wrong .festl (exit $status)"
@@ -117,6 +133,19 @@ for source in tests/cases/run/*.fest; do
     run_case "$name.fest" "tests/cases/run/$name.err"
     # The saved .fnb must behave the same, naming instructions on failure.
     (cd build/cases && ../festina "$name.fest" --save-fnb --no-run) || true
+    # Reverse transpiling the .fnb and compiling the result gives the same
+    # bytes back (specification.md 8).
+    if [ -f "build/cases/$name.fnb" ]; then
+        mkdir -p build/cases/reverse
+        cp "build/cases/$name.fnb" "build/cases/reverse/$name.fnb"
+        if ! (cd build/cases/reverse && ../../festina "$name.fnb" --to-festl &&
+            ../../festina "$name.festl" --save-fnb --no-run) >"build/cases/$name.reverse" 2>&1 ||
+            ! cmp -s "build/cases/$name.fnb" "build/cases/reverse/$name.fnb"; then
+            echo "reverse $name.fnb: the .festl it gives doesn't compile back to the same file"
+            cat "build/cases/$name.reverse"
+            failed=$((failed + 1))
+        fi
+    fi
     if [ -f "tests/cases/run/$name.fnberr" ]; then
         run_case "$name.fnb" "tests/cases/run/$name.fnberr"
     elif [ ! -f "tests/cases/run/$name.err" ]; then
