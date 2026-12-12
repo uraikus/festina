@@ -6,6 +6,7 @@
 #include "contexts.h"
 #include "flow.h"
 #include "fnb.h"
+#include "routes.h"
 
 typedef enum {
     FORM_ASSIGN,        /* a slot, which gets the opcode's type */
@@ -139,6 +140,8 @@ static const OpcodeInfo opcodes[] = {
 
     {OP_OPEN_PORT, "OPEN_PORT", FORM_NUMBER, 0, 0, CONSTANT | ENV, 0},
     {OP_ON_REQUEST, "ON_REQUEST", FORM_NONE, 0, 0, 0, 0},
+    {OP_ON_ROUTE, "ON_ROUTE", FORM_TEXT_CONSTANT, 0, 0, 0, 0},
+    {OP_USE_ROUTE, "USE_ROUTE", FORM_NONE, 0, 0, 0, 0},
     {OP_SET_STATUS, "SET_STATUS", FORM_NUMBER, 0, 0, CONSTANT | ENV, 0},
     {OP_SET_HEADER, "SET_HEADER", FORM_NAME_VALUE, 0, 0, CONSTANT | ENV, 0},
     {OP_RESPOND_TEXT, "RESPOND_TEXT", FORM_SLOT, FNB_TEXT, 0, ENV, 0},
@@ -394,6 +397,7 @@ typedef struct {
      * rules was broken: the first is reported, as everything here is. */
     Contexts contexts;
     bool context_failed;
+    RouteSet routes; /* the paths of the ON_ROUTE blocks so far */
     uint64_t *operands; /* the instruction's operands, for the contexts */
     size_t operand_capacity;
 } Loader;
@@ -689,6 +693,19 @@ static void context_problem(void *context, ContextProblem problem, size_t index,
     case CONTEXT_PORT_UNANSWERED:
         diagnostics_add_plain(l->out, HERE "OPEN_PORT in a program with no ON_REQUEST.", file, at);
         break;
+    case CONTEXT_ROUTE_INSIDE:
+        diagnostics_add_plain(l->out, HERE "ON_ROUTE belongs outside every block.", file, at);
+        break;
+    case CONTEXT_USE_ROUTE_OUTSIDE:
+        diagnostics_add_plain(l->out, HERE "USE_ROUTE belongs inside ON_REQUEST, and not in a block inside it.",
+                              file, at);
+        break;
+    case CONTEXT_USE_WITHOUT_ROUTES:
+        diagnostics_add_plain(l->out, HERE "USE_ROUTE in a program with no ON_ROUTE.", file, at);
+        break;
+    case CONTEXT_ROUTES_UNUSED:
+        diagnostics_add_plain(l->out, HERE "ON_ROUTE in a program with no USE_ROUTE.", file, at);
+        break;
     case CONTEXT_REQUEST_TWICE:
     case CONTEXT_REQUEST_INSIDE:
         diagnostics_add_plain(l->out, HERE "a program has one ON_REQUEST, outside every block.",
@@ -802,6 +819,30 @@ static bool check_operands(Loader *l)
     }
     if (opcode == OP_NONBLOCKING || opcode == OP_ON_REQUEST) {
         flow_block(&l->flow);
+        return true;
+    }
+    if (opcode == OP_ON_ROUTE) {
+        /* Its path follows the rules of 3.16, and no route before it has
+         * the same shape. */
+        uint64_t packed = fnb_operand(&instruction, 0);
+        if (!text_constant(l, packed)) {
+            return false;
+        }
+        size_t path_length, other = 0;
+        char piece[64];
+        const char *path = fnb_constant_text(program, packed, &path_length);
+        RouteProblem problem = routes_add(&l->routes, path, path_length, l->index, &other, piece);
+        if (problem == ROUTE_SAME_SHAPE) {
+            return FAIL(l, HERE "this route has the same shape as the one at instruction %lu.",
+                        l->file, (unsigned long)l->index, (unsigned long)other);
+        }
+        if (problem != ROUTE_OK) {
+            return FAIL(l, HERE "its path is no route's path.", l->file, (unsigned long)l->index);
+        }
+        flow_block(&l->flow);
+        return true;
+    }
+    if (opcode == OP_USE_ROUTE) {
         return true;
     }
     if (opcode == OP_WAIT) {
@@ -1001,6 +1042,7 @@ bool fnb_load(const char *file, const uint8_t *bytes, size_t length, FnbProgram 
     loader.out = out;
     loader.program = program;
     flow_init(&loader.flow);
+    routes_init(&loader.routes);
     contexts_init(&loader.contexts, context_problem, &loader);
     bool ok = true;
     for (loader.index = 0; ok && loader.index < program->instruction_count; loader.index++) {
@@ -1014,12 +1056,14 @@ bool fnb_load(const char *file, const uint8_t *bytes, size_t length, FnbProgram 
         contexts_finish(&loader.contexts, program->instruction_count);
         ok = !loader.context_failed;
     }
-    if (loader.flow.out_of_memory || loader.contexts.out_of_memory) {
+    if (loader.flow.out_of_memory || loader.contexts.out_of_memory ||
+        loader.routes.out_of_memory) {
         out->out_of_memory = true;
         ok = false;
     }
     flow_free(&loader.flow);
     contexts_free(&loader.contexts);
+    routes_free(&loader.routes);
     free(loader.operands);
     return ok;
 }

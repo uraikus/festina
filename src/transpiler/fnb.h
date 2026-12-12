@@ -124,6 +124,8 @@ typedef enum {
     OP_UNLOCK = 0x0C04,
     OP_OPEN_PORT = 0x0D01,
     OP_ON_REQUEST = 0x0D02, /* opens the request block, which END closes */
+    OP_ON_ROUTE = 0x0D03,   /* opens a route's block; its operand is the route's path */
+    OP_USE_ROUTE = 0x0D04,
     OP_SET_STATUS = 0x0D05,
     OP_SET_HEADER = 0x0D06,
     OP_RESPOND_TEXT = 0x0D11, /* the RESPOND opcodes follow the PRINT ones */

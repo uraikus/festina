@@ -44,8 +44,12 @@ typedef enum {
     CONTEXT_SET_AFTER_RESPONSE,  /* the http code or a header set after the response */
     CONTEXT_REQUEST_TWICE,       /* a second `on request`; `other_index` is the first */
     CONTEXT_REQUEST_INSIDE,      /* `on request` inside another block */
-    CONTEXT_PORT_UNANSWERED      /* a port is opened, at `index`, in a program with
+    CONTEXT_PORT_UNANSWERED,     /* a port is opened, at `index`, in a program with
                                     no `on request` */
+    CONTEXT_ROUTE_INSIDE,        /* `on route` inside another block */
+    CONTEXT_USE_ROUTE_OUTSIDE,   /* `use route` anywhere but in `on request` itself */
+    CONTEXT_USE_WITHOUT_ROUTES,  /* `use route`, at `index`, with no `on route` */
+    CONTEXT_ROUTES_UNUSED        /* an `on route`, at `index`, and no `use route` */
 } ContextProblem;
 
 typedef void (*ContextReport)(void *context, ContextProblem problem, size_t index,
@@ -82,6 +86,9 @@ typedef struct {
     size_t request_at;    /* the ON_REQUEST instruction, once one has been read */
     bool has_request;
     bool has_port;
+    bool in_route;   /* the block being answered in is a route's */
+    bool has_route, has_use;
+    size_t route_at, use_at; /* the first ON_ROUTE and the first USE_ROUTE */
     size_t port_at; /* the first OPEN_PORT instruction */
     bool out_of_memory;
 } Contexts;

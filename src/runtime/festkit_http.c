@@ -218,12 +218,13 @@ static int hex_digit(char c)
                                   : -1;
 }
 
-/* Undoes `+` and percent encoding, in place; returns the new length. */
-static size_t decode(char *text, size_t length)
+/* Undoes percent encoding, and `+` for a space where `plus` says so, in
+ * place; returns the new length. */
+static size_t decode_as(char *text, size_t length, bool plus)
 {
     size_t made = 0;
     for (size_t i = 0; i < length; i++) {
-        if (text[i] == '+') {
+        if (text[i] == '+' && plus) {
             text[made++] = ' ';
         } else if (text[i] == '%' && i + 2 < length && hex_digit(text[i + 1]) >= 0 &&
                    hex_digit(text[i + 2]) >= 0) {
@@ -234,6 +235,11 @@ static size_t decode(char *text, size_t length)
         }
     }
     return made;
+}
+
+static size_t decode(char *text, size_t length)
+{
+    return decode_as(text, length, true);
 }
 
 void festkit_http_parameter(const char *query, size_t query_length, const char *name,
@@ -954,6 +960,55 @@ void festkit_http_request_text(FestContext *context, FestText *text, int32_t sou
     if (piece != NULL) {
         festrt_text_set(text, connection->in + piece->start, piece->length);
     }
+}
+
+/* Finds piece `index` of the request's path; returns how many pieces
+ * there are. A path is split at its slashes, after the one it starts with,
+ * and a slash at the very end adds no piece. */
+static int64_t find_piece(const Connection *connection, int64_t index, size_t *start,
+                          size_t *length)
+{
+    const char *path = connection->in + connection->request.path.start;
+    size_t size = connection->request.path.length;
+    int64_t count = 0;
+    for (size_t at = 1; at < size;) {
+        size_t end = at;
+        while (end < size && path[end] != '/') {
+            end++;
+        }
+        if (count == index) {
+            *start = at;
+            *length = end - at;
+        }
+        count++;
+        at = end + 1;
+    }
+    return count;
+}
+
+int64_t festkit_http_piece_count(FestContext *context)
+{
+    const Connection *connection = festrt_context_data(context);
+    size_t start, length;
+    return connection != NULL ? find_piece(connection, -1, &start, &length) : 0;
+}
+
+void festkit_http_piece(FestContext *context, int64_t index, FestText *text)
+{
+    const Connection *connection = festrt_context_data(context);
+    size_t start = 0, length = 0;
+    festrt_text_set(text, "", 0);
+    if (connection == NULL || index < 0 || find_piece(connection, index, &start, &length) <= index ||
+        length == 0) {
+        return;
+    }
+    char *scratch = malloc(length);
+    if (scratch == NULL) {
+        festrt_fail(0, "out of memory.");
+    }
+    memcpy(scratch, connection->in + connection->request.path.start + start, length);
+    festrt_text_set(text, scratch, decode_as(scratch, length, false));
+    free(scratch);
 }
 
 void festkit_http_set_status(FestContext *context, int64_t status, uint32_t location)

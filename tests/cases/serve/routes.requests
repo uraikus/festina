@@ -1,0 +1,33 @@
+GET / HTTP/1.1\r\n\r\n
+GET /health HTTP/1.1\r\n\r\n
+# a slash at the very end makes no difference, and the query is not compared
+GET /health/ HTTP/1.1\r\n\r\n
+GET /health?x=1 HTTP/1.1\r\n\r\n
+GET /Health HTTP/1.1\r\n\r\n
+GET /health/more HTTP/1.1\r\n\r\n
+# an exact piece wins over a parameter
+GET /api/users/me HTTP/1.1\r\n\r\n
+GET /api/users/7 HTTP/1.1\r\n\r\n
+GET /api/users/ HTTP/1.1\r\n\r\n
+GET /api/users//posts/1 HTTP/1.1\r\n\r\n
+GET /api/users/ann/posts/hello%20there HTTP/1.1\r\n\r\n
+# an exact piece is chosen over a parameter at the first piece where they differ
+GET /api/users/list HTTP/1.1\r\n\r\n
+GET /api/things/list HTTP/1.1\r\n\r\n
+GET /api/users/me/posts/2 HTTP/1.1\r\n\r\n
+# the path's piece comes before the query's parameter of the same name
+GET /echo/path?uid=fromquery HTTP/1.1\r\n\r\n
+GET /echo/query?other=second HTTP/1.1\r\n\r\n
+GET /echo/a%2Fb HTTP/1.1\r\n\r\n
+GET /a%20b/1 HTTP/1.1\r\n\r\n
+# an exact piece that leads nowhere gives way to the parameter
+GET /x/a/b HTTP/1.1\r\n\r\n
+GET /x/a/c HTTP/1.1\r\n\r\n
+GET /x/a/d HTTP/1.1\r\n\r\n
+GET /x/a HTTP/1.1\r\n\r\n
+GET /file/notes HTTP/1.1\r\n\r\n
+HEAD /order HTTP/1.1\r\n\r\n
+DELETE /health HTTP/1.1\r\n\r\n
+GET /nothing/here HTTP/1.1\r\n\r\n
+many 300:GET /api/users/me HTTP/1.1\r\n\r\n
+GET /count HTTP/1.1\r\n\r\n

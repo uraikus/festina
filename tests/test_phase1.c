@@ -229,7 +229,7 @@ static void not_built_yet(void)
 {
     fails("for each text in $names do print this\n", 1,
           "\"for each\" can't be transpiled yet.");
-    fails("on route '/a' start\nend\n", 1, "\"on\" can't be transpiled yet.");
+    fails("on error start\nend\n", 1, "\"on\" can't be transpiled yet.");
     fails("connect to sqlite app.db\n", 1, "\"connect\" can't be transpiled yet.");
     fails("assign $a as text\nset $a to get random uuid\n", 2,
           "\"get\" starts a kind of value that can't be transpiled yet. If it is meant as text, "

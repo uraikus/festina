@@ -51,7 +51,7 @@
     F(festkit_http_open_port) F(festkit_http_on_request) F(festkit_http_request_text)    \
     F(festkit_http_set_status) F(festkit_http_set_header) F(festkit_http_respond)        \
     F(festkit_http_respond_status) F(festkit_http_file_start)                            \
-    F(festkit_http_file_finish)
+    F(festkit_http_file_finish) F(festkit_http_piece_count) F(festkit_http_piece)
 
 static char *copy_text(const char *text)
 {

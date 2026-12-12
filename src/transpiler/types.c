@@ -750,6 +750,7 @@ static void read_events(State *s, const BlockTracker *blocks, const Token *token
             break;
         case BLOCK_NONBLOCKING:
         case BLOCK_REQUEST:
+        case BLOCK_ROUTE:
             flow_block(&s->flow);
             break;
         case BLOCK_ELSE:
@@ -760,6 +761,7 @@ static void read_events(State *s, const BlockTracker *blocks, const Token *token
         case BLOCK_CLOSE_WHILE:
         case BLOCK_CLOSE_NONBLOCKING:
         case BLOCK_CLOSE_REQUEST:
+        case BLOCK_CLOSE_ROUTE:
             s->after = event->line;
             s->close_line = event->line;
             flow_end(&s->flow, &handler);

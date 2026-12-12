@@ -536,6 +536,10 @@ static void put_statement(Reverser *r, const FnbInstruction *instruction)
             put_number(r, instruction);
             return;
         }
+        if (opcode == OP_USE_ROUTE) {
+            put_text(&r->output, "use route");
+            return;
+        }
         if (opcode == OP_SET_STATUS) {
             put_text(&r->output, "set the http code to ");
             put_number(r, instruction);
@@ -655,7 +659,7 @@ static bool opens_block(const Reverser *r, size_t index)
 {
     uint16_t opcode = fnb_instruction(r->program, index).opcode;
     return opcode == OP_IF || opcode == OP_WHILE || opcode == OP_NONBLOCKING ||
-           opcode == OP_ON_REQUEST;
+           opcode == OP_ON_REQUEST || opcode == OP_ON_ROUTE;
 }
 
 /* Writes what follows `then`, `do` or `else` for a body that runs from
@@ -739,7 +743,7 @@ static bool pair_blocks(Reverser *r)
         r->else_at[i] = SIZE_MAX;
         r->end_at[i] = SIZE_MAX;
         if (opcode == OP_IF || opcode == OP_WHILE || opcode == OP_NONBLOCKING ||
-            opcode == OP_ON_REQUEST) {
+            opcode == OP_ON_REQUEST || opcode == OP_ON_ROUTE) {
             open[depth++] = i;
         } else if (opcode == OP_ELSE && depth > 0) {
             r->else_at[open[depth - 1]] = i;
@@ -777,12 +781,19 @@ static void write_program(Reverser *r)
             open_body(r, frame, i + 1, r->else_at[i] != SIZE_MAX ? r->else_at[i] : r->end_at[i]);
             break;
         }
-        case OP_ON_REQUEST: {
+        case OP_ON_REQUEST:
+        case OP_ON_ROUTE: {
             if (r->end_at[i] == SIZE_MAX) {
                 break; /* the loader rules this out */
             }
             begin(r);
-            put_text(&r->output, "on request start\n");
+            if (instruction.opcode == OP_ON_ROUTE) {
+                put_text(&r->output, "on route ");
+                put_literal(r, fnb_operand(&instruction, 0), false); /* always in quotes */
+                put_text(&r->output, " start\n");
+            } else {
+                put_text(&r->output, "on request start\n");
+            }
             Frame *frame = &r->frames[r->frame_count++];
             frame->end = r->end_at[i];
             frame->label = 0;

@@ -240,6 +240,31 @@ static void statements(void)
                           "end\n";
     CHECK_STR(reversed(program), program);
 
+    /* Routes: the path is always written in quotes. */
+    const char *routed = "open port 8080\n"
+                         "on route '/users/:id' start\n"
+                         "    respond with the id parameter\n"
+                         "end\n"
+                         "on request start\n"
+                         "    if the path equals '/' then respond with home\n"
+                         "    else use route\n"
+                         "end\n"
+                         "on route '/it''s/a b/' start\n"
+                         "    respond with status 204\n"
+                         "end\n"
+                         "on route '/' start\n"
+                         "    respond with root\n"
+                         "end\n";
+    CHECK_STR(reversed(routed), routed);
+    CHECK_STR(reversed("open port 80\non route '/a/:x' start\n    respond with a\nend\n"
+                       "on route '/a/:y/' start\n    respond with b\nend\n"
+                       "on request start\n    use route\nend\n"),
+              "failed: app.festl, line 5: this route has the same shape as the one on line 2.");
+    CHECK_STR(reversed("open port 80\non route /a start\n    respond with a\nend\n"
+                       "on request start\n    use route\nend\n"),
+              "failed: app.festl, line 2: \"on route\" needs a path in single quotes, then "
+              "\"start\".");
+
     /* Text that would read as something else is put in quotes. */
     CHECK_STR(reversed("print 'the path'\nprint 'the end'\nprint 'status 5'\n"),
               "print 'the path'\nprint 'the end'\nprint 'status 5'\n");
@@ -385,6 +410,57 @@ static void loader(void)
     EMIT0(OP_END);
     CHECK_STR(loaded(true), "app.fnb, instruction 3: a program has one ON_REQUEST, outside "
                             "every block.");
+
+    /* Routes: a path that follows the rules, and a shape no other has. */
+    static const struct {
+        const char *path, *message;
+    } paths[] = {
+        {"/users/:id", ""},
+        {"/", ""},
+        {"users", "app.fnb, instruction 4: its path is no route's path."},
+        {"/a//b", "app.fnb, instruction 4: its path is no route's path."},
+        {"/:", "app.fnb, instruction 4: its path is no route's path."},
+        {"/:1", "app.fnb, instruction 4: its path is no route's path."},
+        {"/:a/:a", "app.fnb, instruction 4: its path is no route's path."},
+        {"/a\nb", "app.fnb, instruction 4: its path is no route's path."},
+        {"/first/:other/",
+         "app.fnb, instruction 4: this route has the same shape as the one at instruction 1."},
+    };
+    for (size_t i = 0; i < sizeof paths / sizeof paths[0]; i++) {
+        fnb_writer_free(&writer);
+        fnb_writer_init(&writer);
+        EMIT(OP_OPEN_PORT, FNB_VALUE_CONSTANT, 8080);
+        EMIT(OP_ON_ROUTE, 0, fnb_text(&writer, "/first/:one", 11));
+        EMIT(OP_RESPOND_STATUS, FNB_VALUE_CONSTANT, 204);
+        EMIT0(OP_END);
+        EMIT(OP_ON_ROUTE, 0, fnb_text(&writer, paths[i].path, strlen(paths[i].path)));
+        EMIT(OP_RESPOND_STATUS, FNB_VALUE_CONSTANT, 204);
+        EMIT0(OP_END);
+        EMIT0(OP_ON_REQUEST);
+        EMIT0(OP_USE_ROUTE);
+        CHECK_STR(loaded(false), paths[i].message);
+    }
+    begin();
+    EMIT0(OP_USE_ROUTE);
+    CHECK_STR(loaded(false), "app.fnb, instruction 3: USE_ROUTE in a program with no ON_ROUTE.");
+    fnb_writer_free(&writer);
+    fnb_writer_init(&writer);
+    EMIT(OP_OPEN_PORT, FNB_VALUE_CONSTANT, 8080);
+    EMIT(OP_ON_ROUTE, 0, fnb_text(&writer, "/a", 2));
+    EMIT0(OP_USE_ROUTE);
+    EMIT(OP_RESPOND_STATUS, FNB_VALUE_CONSTANT, 204);
+    EMIT0(OP_END);
+    EMIT0(OP_ON_REQUEST);
+    CHECK_STR(loaded(true), "app.fnb, instruction 2: USE_ROUTE belongs inside ON_REQUEST, and "
+                            "not in a block inside it.");
+    fnb_writer_free(&writer);
+    fnb_writer_init(&writer);
+    EMIT(OP_OPEN_PORT, FNB_VALUE_CONSTANT, 8080);
+    EMIT(OP_ON_ROUTE, 0, fnb_text(&writer, "/a", 2));
+    EMIT(OP_RESPOND_STATUS, FNB_VALUE_CONSTANT, 204);
+    EMIT0(OP_END);
+    EMIT0(OP_ON_REQUEST);
+    CHECK_STR(loaded(true), "app.fnb, instruction 1: ON_ROUTE in a program with no USE_ROUTE.");
 
     /* Outside ON_REQUEST. */
     fnb_writer_free(&writer);

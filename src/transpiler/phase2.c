@@ -14,6 +14,7 @@
 #include "lexer.h"
 #include "lines.h"
 #include "registry.h"
+#include "routes.h"
 #include "types.h"
 #include "values.h"
 #include "variables.h"
@@ -68,6 +69,7 @@ typedef struct {
     /* The names phase 1 gave the slots, so errors can use them; NULL when
      * the text was written as .festl. */
     const VariableRegistry *names;
+    RouteSet routes; /* the paths of the `on route` blocks so far, by line */
     /* What turns the PRINT opcode of the block quote being read into the
      * one its statement wants: 0, or OP_RESPOND_FROM_PRINT. */
     unsigned quote_base;
@@ -1149,6 +1151,61 @@ static void open_nonblocking(Phase2 *p, const Token *tokens, size_t from, size_t
     flow_block(&p->flow);
 }
 
+/* `on route <path> start`: the path is tokens[at], in single quotes. */
+static void open_route(Phase2 *p, const Token *tokens, size_t at)
+{
+    static const char needs[] = "\"on route\" needs a path in single quotes, then \"start\".";
+    if (tokens[at].kind != TOKEN_QUOTED) {
+        error(p, "%s", needs);
+    } else {
+        Value path = {VALUE_LITERAL, 0, TYPE_TEXT, LITERAL_TEXT, at, at + 1, 0, false};
+        const Token *saved = p->tokens;
+        p->tokens = tokens;
+        uint64_t packed = literal_text(p, &path);
+        p->tokens = saved;
+        /* The text as stored: quotes off, and '' as one apostrophe. */
+        size_t length = (size_t)(packed >> 32);
+        const char *text = (const char *)p->writer.constants + (size_t)(packed & 0xFFFFFFFFu);
+        size_t other = 0;
+        char piece[64];
+        size_t line = source_line(p, p->line_number);
+        switch (p->out_of_memory ? ROUTE_OK
+                                 : routes_add(&p->routes, text, length, line, &other, piece)) {
+        case ROUTE_OK:
+            break;
+        case ROUTE_NO_SLASH:
+            error(p, "a route's path starts with \"/\", as in '/users/:id'.");
+            break;
+        case ROUTE_EMPTY_PIECE:
+            error(p, "a route's path can't have an empty piece, as in '/users//list'.");
+            break;
+        case ROUTE_BAD_NAME:
+            error(p, "\"%s\" can't be a parameter: after the colon comes a name of letters, "
+                     "digits and underscores that starts with a letter.",
+                  piece);
+            break;
+        case ROUTE_NAME_TWICE:
+            error(p, "the parameter \"%s\" is named twice in this route.", piece);
+            break;
+        case ROUTE_BAD_TEXT:
+            error(p, "a route's path can't hold \"?\", \"#\" or a tab.");
+            break;
+        case ROUTE_SAME_SHAPE:
+            error(p, "this route has the same shape as the one on line %lu.", (unsigned long)other);
+            break;
+        }
+        if (p->routes.out_of_memory) {
+            p->out_of_memory = true;
+        }
+        emit1(p, OP_ON_ROUTE, 0, packed);
+        flow_block(&p->flow);
+        return;
+    }
+    /* The block is still opened, so that its `end` is matched. */
+    emit1(p, OP_ON_ROUTE, 0, fnb_text(&p->writer, "/", 1));
+    flow_block(&p->flow);
+}
+
 static void statement_wait(Phase2 *p)
 {
     if (p->count != 3 || p->tokens[2].kind != TOKEN_WORD) {
@@ -1512,8 +1569,25 @@ static void context_problem(void *context, ContextProblem problem, size_t index,
                         "a \"respond\" inside a loop could run more than once, or not at all.");
         break;
     case CONTEXT_RESPOND_MISSING:
+        diagnostics_add(p->out, p->file, line, "\"%s\" doesn't respond on every path.",
+                        other_index != 0 ? "on route" : "on request");
+        break;
+    case CONTEXT_ROUTE_INSIDE:
+        diagnostics_add(p->out, p->file, line, "\"on route\" can't be inside another block.");
+        break;
+    case CONTEXT_USE_ROUTE_OUTSIDE:
         diagnostics_add(p->out, p->file, line,
-                        "\"on request\" doesn't respond on every path.");
+                        "\"use route\" only works inside \"on request\", and not in a block "
+                        "inside it.");
+        break;
+    case CONTEXT_USE_WITHOUT_ROUTES:
+        diagnostics_add(p->out, p->file, line,
+                        "\"use route\" needs \"on route\" blocks to choose from.");
+        break;
+    case CONTEXT_ROUTES_UNUSED:
+        diagnostics_add(p->out, p->file, line,
+                        "no \"use route\" hands requests to the routes: add one inside \"on "
+                        "request\".");
         break;
     case CONTEXT_SET_AFTER_RESPONSE:
         diagnostics_add(p->out, p->file, line,
@@ -1563,6 +1637,13 @@ static void compile_statement(Phase2 *p, LineReader *reader, TokenList *scratch)
         break;
     case KW_RESPOND:
         block_quote = statement_respond(p);
+        break;
+    case KW_USE_ROUTE:
+        if (p->count != 2) {
+            error(p, "\"use route\" stands alone: the request itself says which route.");
+        } else {
+            emit(p, OP_USE_ROUTE, 0, NULL, 0);
+        }
         break;
     case KW_ADD:
     case KW_SUBTRACT:
@@ -1633,10 +1714,14 @@ static void compile_events(Phase2 *p, const BlockTracker *blocks, const Token *t
             emit(p, OP_ON_REQUEST, 0, NULL, 0);
             flow_block(&p->flow);
             break;
+        case BLOCK_ROUTE:
+            open_route(p, tokens, event->from);
+            break;
         case BLOCK_CLOSE_IF:
         case BLOCK_CLOSE_WHILE:
         case BLOCK_CLOSE_NONBLOCKING:
-        case BLOCK_CLOSE_REQUEST: {
+        case BLOCK_CLOSE_REQUEST:
+        case BLOCK_CLOSE_ROUTE: {
             size_t written = p->writer.current_line;
             p->line_number = event->line; /* where the block ended */
             p->writer.current_line = source_line(p, event->line);
@@ -1769,6 +1854,7 @@ static bool run(const char *file, const char *festl, size_t length, const size_t
     }
     free(p.handles);
     free(p.labels);
+    routes_free(&p.routes);
     contexts_free(&p.contexts);
     bool ok = out->count == before && !p.out_of_memory && !out->out_of_memory;
     if (ok && !fnb_finish(&p.writer, fnb, fnb_length)) {

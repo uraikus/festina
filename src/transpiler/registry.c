@@ -42,6 +42,7 @@ static const Phrase phrases[] = {
     {{"extract"}, "extract", KW_EXTRACT, OPCAT_DUAL},
     {{"remove"}, "remove", KW_REMOVE, OPCAT_DUAL},
     {{"respond"}, "respond", KW_RESPOND, OPCAT_DUAL},
+    {{"use", "route"}, "use route", KW_USE_ROUTE, OPCAT_DUAL},
     {{"lock"}, "lock", KW_LOCK, OPCAT_DUAL},
     {{"unlock"}, "unlock", KW_UNLOCK, OPCAT_DUAL},
     {{"wait", "for"}, "wait for", KW_WAIT_FOR, OPCAT_DUAL},

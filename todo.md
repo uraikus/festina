@@ -6,17 +6,16 @@ Open work only. The reasoning behind every closed item is in [decisions.md](deci
 
 Each step is written specification first, tests second and implementation last.
 
-1. Routes with `on route` and `use route`.
-2. Databases: `connect` and `query` for SQLite and PostgreSQL, with things, groups and for each loops.
-3. Random values with `get random`, from the system's secure source.
-4. TLS with Mbed TLS: HTTP and HTTPS requests, HTTPS serving and encrypted PostgreSQL.
-5. Error handling with `attempt` and `on error`.
-6. Tasks with `define task` and `run`.
-7. Patterns with `define pattern` and `search for`.
-8. Splitting and joining text with `split … by` and `join … by`.
-9. Programs of several files with .fuse: `include`, `share memory`, `share tasks`, `use kit` and `auto kit`.
+1. Databases: `connect` and `query` for SQLite and PostgreSQL, with things, groups and for each loops.
+2. Random values with `get random`, from the system's secure source.
+3. TLS with Mbed TLS: HTTP and HTTPS requests, HTTPS serving and encrypted PostgreSQL.
+4. Error handling with `attempt` and `on error`.
+5. Tasks with `define task` and `run`.
+6. Patterns with `define pattern` and `search for`.
+7. Splitting and joining text with `split … by` and `join … by`.
+8. Programs of several files with .fuse: `include`, `share memory`, `share tasks`, `use kit` and `auto kit`.
 
-Kits (specification.md 3.27) come with what they hold: the http kit is built; the sqlite, postgres and json kits come with step 2 and the tls kit with step 4. `use kit` and `auto kit` come with step 9, and until then every program gets the kits its statements need.
+Kits (specification.md 3.27) come with what they hold: the http kit is built; the sqlite, postgres and json kits come with step 1 and the tls kit with step 3. `use kit` and `auto kit` come with step 8, and until then every program gets the kits its statements need.
 
 Milestone 1 covers text, numbers, assign, set and print. Milestone 2 adds comparisons, conditionals, loops, arithmetic and input. Milestone 3 runs both JIT and AOT, ahead of the benchmarks. Milestone 4 adds environment variables, non-blocking blocks and request handling. Milestone 5 adds SQLite and PostgreSQL databases, and random values. Milestone 6 adds Mbed TLS, for HTTP requests, HTTPS serving and encrypted PostgreSQL. Milestone 7 adds error handling with attempt and on error.
 
@@ -56,6 +55,8 @@ Open work in `src/compiler/` and `src/runtime/`:
 - **The limits are fixed**: 64 KB of headers, 16 MB of body, a minute of silence, 10,000 connections.
 - **A handler that never ends** holds its connection for ever; there is no time limit on a request.
 - **Without tests.** The one-minute limit, a body near 16 MB, IPv6, running out of descriptors, and stopping while requests are in progress, which was tried by hand.
+- **When the request block is handed to the kit** has no test: it must be after the last route's block, which only shows when the main program pauses between the two.
+- **Text that starts with `the`.** `print the route is done` is refused, since `the` begins a request's property. Decide whether such text should read as text when the words after it name no property (decisions.md #424).
 - **Reasons.** Only the common http codes have their own words in the status line; the rest get their class, such as `Client Error`.
 
 ## Benchmarks

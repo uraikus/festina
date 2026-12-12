@@ -912,6 +912,14 @@ static bool write_line(Phase1 *p)
         return false;
     case KW_RESPOND:
         return statement_respond(p);
+    case KW_USE_ROUTE:
+        p->concurrent = true;
+        if (p->count != 2) {
+            error(p, "\"use route\" stands alone: the request itself says which route.");
+        } else {
+            put_text(&p->buffer, "use route\n");
+        }
+        return false;
     case KW_ADD:
     case KW_SUBTRACT:
     case KW_MULTIPLY:
@@ -1082,8 +1090,23 @@ bool transpile_phase1_mapped(const char *file, const char *source, size_t length
                     }
                     put_text(&p.buffer, "\n");
                     break;
+                case BLOCK_ROUTE:
+                    p.concurrent = true;
+                    if (tokens.items[event->from].kind != TOKEN_QUOTED) {
+                        error(&p, "\"on route\" needs a path in single quotes, then \"start\".");
+                        break;
+                    }
+                    put_text(&p.buffer, "on route ");
+                    put(&p.buffer, text + tokens.items[event->from].start,
+                        tokens.items[event->from].length);
+                    put_text(&p.buffer, " start\n");
+                    break;
                 case BLOCK_OTHER:
-                    not_yet(&p, text_of_first(&p));
+                    if (tokens.count > 1 && token_is(text, &tokens.items[1], "route")) {
+                        error(&p, "\"on route\" needs a path in single quotes, then \"start\".");
+                    } else {
+                        not_yet(&p, text_of_first(&p));
+                    }
                     break;
                 case BLOCK_STATEMENT:
                     p.tokens = tokens.items + event->from;

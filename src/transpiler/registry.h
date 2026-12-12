@@ -43,6 +43,7 @@ typedef enum {
     KW_EXTRACT,
     KW_REMOVE,
     KW_RESPOND,
+    KW_USE_ROUTE,
     KW_LOCK,
     KW_UNLOCK,
     KW_WAIT_FOR,

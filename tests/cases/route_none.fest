@@ -1,0 +1,4 @@
+open port 8080
+on request start
+    use route
+end

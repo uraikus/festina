@@ -1041,6 +1041,35 @@ Asked for: "You can continue on", to the next step of the build order.
 
 **Not covered.** The tenth planted fault: a second response is ignored by the kit, but the transpiler rules a second response out, so no program can show it. The one-minute limit on a silent connection has no test, nor has a body near 16 MB, nor IPv6, nor running out of descriptors. Stopping while requests are in progress was tried by hand: the server exited with 0 and answered the requests it had read, and those it hadn't read yet got nothing. The kit uses epoll, so it builds on Linux only; macOS needs kqueue.
 
+424. BUILD STEP 20: ROUTES
+
+Asked for: "Go ahead", to the next step of the build order.
+
+**What was built.** `on route '<path>' start` … `end`, and `use route` inside `on request`, as specification 3.16 already described them: pieces and `:name` parameters, an exact piece before a parameter, no difference for a slash at the end, 404 when nothing matches, the route responding in place of the request, and every mistake the specification lists caught while transpiling.
+
+**The matcher is written out as code.** For each `use route` the compiler builds the choice among the program's routes as branches: at each piece, the exact pieces some route has there are compared in turn, then the parameter. Nothing is looked up in a table while running, as 6.6 asks.
+
+**A route's parameter needs nothing at run time.** Which piece of the path `:uid` stands at is known when the route is compiled, so `the uid parameter` inside that route compiles to reading that piece. A name the route's path doesn't have is read from the query, as elsewhere.
+
+**A route is a context of its own.** The request starts it as it would a non-blocking block and waits for it. That is what lets a route wait for a file or a lock, and it meant nothing new was needed in `libfestrt`. The rules of #419 apply to routes as they stand.
+
+**Points the specification left open, and the reading taken.** All are in 3.16.
+
+- Requests are answered from the last of the `on request` and `on route` blocks on. A route may stand below `on request`, and it must be in place, with the slots above it assigned, before a request can reach it.
+- When what follows an exact piece matches no route, the parameter at that place is tried after all: with `/x/a/b` and `/x/:p/c`, `/x/a/c` goes to the second. Stopping at the first exact piece would answer 404 for a path a route plainly matches.
+- A piece of the path is compared and handed over with its percent-encoding undone. So `%2F` inside a piece stays inside that piece.
+- A route's path can't have an empty piece, `?`, `#` or a tab. `'/'` is the route for `/`.
+- `use route` goes in `on request` itself: not in a non-blocking block or a loop inside it, and not in a route.
+- A parameter's name is matched as written, capitals included.
+
+**FNB.** ON\_ROUTE is 0x0D03, with the path as its operand, and USE\_ROUTE 0x0D04, with none.
+
+**Checked.** 7,960 unit checks and 85 cases pass with gcc 13 under the sanitizers and with clang 18; the analyzer is clean on the files changed. A served case with twelve routes sends 28 kinds of request, from .fest, from .fnb and as a native executable; the native one gives the same answers under valgrind and helgrind, which report nothing. 2,984 copies of its .fnb with one bit changed went through the loader and the reverse transpiler with no crash, and the 214 the loader accepted all compiled to native code. Eight planted faults: seven were caught, one of them only after a request was added whose route has to wait.
+
+**Not covered.** The eighth planted fault: telling the kit the request block is ready before the last route has ended. It only matters when the main program pauses between the two and a request arrives just then, which no test here can time.
+
+**Noticed again.** I wrote `print the route is done` in a test and it was refused, the third time in three steps that plain text starting with `the` has caught me. The message is clear now (#420), but people will write this often. One way out, for the owner to decide: treat text after `print` or `respond with` that starts with `the` as text unless the words after it name a request property.
+
 ## Questions settled while the specification was drafted
 
 Every question raised during drafting, by topic, with where its answer lives in specification.md.

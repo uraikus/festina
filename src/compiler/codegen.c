@@ -1,5 +1,7 @@
 #include "codegen.h"
 
+#include "routes.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,6 +22,8 @@ typedef struct {
     bool loop;
     bool block; /* NONBLOCKING and ON_REQUEST: its body is a function of its own */
     bool request; /* ON_REQUEST: the function is handed to the http kit */
+    bool route;   /* ON_ROUTE: the function is one `use route` may call */
+    size_t opened; /* the instruction that opened it */
     bool has_else;
     LLVMBasicBlockRef head;  /* WHILE: where its condition is tested */
     LLVMBasicBlockRef other; /* where a false condition goes */
@@ -59,6 +63,23 @@ typedef struct {
     size_t owned_count, owned_capacity;
 } Function;
 
+/* One piece of a route's path, and one route (specification.md 3.16). */
+typedef struct {
+    const char *text; /* without the colon of a parameter */
+    size_t length;
+    bool parameter;
+} RoutePiece;
+
+typedef struct {
+    size_t index; /* its ON_ROUTE instruction */
+    LLVMValueRef function;
+    /* In the main program's frame: a pointer to what the route's function
+     * is started with, filled where the route's block ends. */
+    LLVMValueRef outer_slot;
+    RoutePiece *pieces;
+    size_t piece_count;
+} Route;
+
 typedef struct {
     LLVMContextRef context;
     LLVMModuleRef module;
@@ -69,6 +90,14 @@ typedef struct {
     Function *functions; /* the main program, then each block that is open */
     size_t function_count, function_capacity;
     size_t serials; /* how many functions have been begun */
+    Route *routes; /* every ON_ROUTE, in order */
+    size_t route_count;
+    const Route *route; /* the one whose block is being compiled */
+    /* The request block's function and what it is started with, kept until
+     * the last of the request and route blocks has ended: requests are
+     * answered from there on, when every route is ready. */
+    LLVMValueRef request_function, request_outer;
+    size_t last_handler; /* the last ON_REQUEST or ON_ROUTE instruction */
     const FnbProgram *program;
     const size_t *lines;
     size_t index; /* the instruction being compiled */
@@ -384,6 +413,28 @@ static LLVMValueRef build_parts(CompilerContext *ctx, const FnbInstruction *inst
 static LLVMValueRef source_text(CompilerContext *ctx, unsigned source, uint64_t name,
                                 LLVMValueRef *length)
 {
+    /* Inside a route, a parameter the route's path names is that piece of
+     * the request's path, and comes before the query's (3.16). */
+    if (source == FNB_SOURCE_PARAMETER && ctx->route != NULL) {
+        size_t wanted_length;
+        const char *wanted = fnb_constant_text(ctx->program, name, &wanted_length);
+        for (size_t i = 0; i < ctx->route->piece_count; i++) {
+            const RoutePiece *piece = &ctx->route->pieces[i];
+            if (piece->parameter && piece->length == wanted_length &&
+                memcmp(piece->text, wanted, wanted_length) == 0) {
+                LLVMValueRef text = temporary_text(ctx);
+                CALL(ctx, "festkit_http_piece", nothing(ctx), current(ctx)->runtime,
+                     integer(ctx, i), text);
+                if (ctx->temporary_count < sizeof ctx->temporaries / sizeof ctx->temporaries[0]) {
+                    ctx->temporaries[ctx->temporary_count++] = text;
+                }
+                LLVMValueRef data_at = LLVMBuildStructGEP2(ctx->builder, ctx->text, text, 0, "");
+                LLVMValueRef length_at = LLVMBuildStructGEP2(ctx->builder, ctx->text, text, 1, "");
+                *length = LLVMBuildLoad2(ctx->builder, ctx->i64, length_at, "");
+                return LLVMBuildLoad2(ctx->builder, ctx->ptr, data_at, "");
+            }
+        }
+    }
     LLVMValueRef name_length = integer(ctx, 0);
     LLVMValueRef name_data = LLVMConstNull(ctx->ptr);
     if (source == FNB_SOURCE_ENV || source == FNB_SOURCE_PARAMETER ||
@@ -467,7 +518,8 @@ static LLVMValueRef intrinsic(CompilerContext *ctx, const char *name, LLVMTypeRe
 /* Begins a function and makes it the one being built. A coroutine starts
  * by making the frame its slots live in while it is paused, and telling
  * libfestrt that a context has begun. */
-static bool begin_function(CompilerContext *ctx, const char *name, bool coroutine, bool block)
+static bool begin_function(CompilerContext *ctx, const char *name, bool coroutine, bool block,
+                           LLVMValueRef declared)
 {
     if (ctx->function_count == ctx->function_capacity) {
         size_t capacity = ctx->function_capacity ? ctx->function_capacity * 2 : 8;
@@ -485,9 +537,12 @@ static bool begin_function(CompilerContext *ctx, const char *name, bool coroutin
     f->block = ctx->index;
     f->coroutine = coroutine;
     LLVMTypeRef parameters[2] = {ctx->ptr, ctx->ptr}; /* the starter's context, and `outer` */
-    f->function = LLVMAddFunction(
-        ctx->module, name,
-        LLVMFunctionType(LLVMVoidTypeInContext(ctx->context), parameters, block ? 2 : 0, 0));
+    f->function =
+        declared != NULL
+            ? declared
+            : LLVMAddFunction(ctx->module, name,
+                              LLVMFunctionType(LLVMVoidTypeInContext(ctx->context), parameters,
+                                               block ? 2 : 0, 0));
     if (block) {
         LLVMSetLinkage(f->function, LLVMInternalLinkage);
         f->outer = LLVMGetParam(f->function, 1);
@@ -1066,6 +1121,7 @@ static Frame *open_frame(CompilerContext *ctx)
     }
     Frame *frame = &ctx->frames[ctx->frame_count++];
     memset(frame, 0, sizeof *frame);
+    frame->opened = ctx->index;
     return frame;
 }
 
@@ -1210,8 +1266,202 @@ static void compile_on_request(CompilerContext *ctx, const FnbInstruction *instr
     if (frame != NULL) {
         frame->block = true;
         frame->request = true;
-        begin_function(ctx, "festina_request", true, true);
+        begin_function(ctx, "festina_request", true, true, NULL);
     }
+}
+
+static Route *route_at(CompilerContext *ctx, size_t index)
+{
+    for (size_t i = 0; i < ctx->route_count; i++) {
+        if (ctx->routes[i].index == index) {
+            return &ctx->routes[i];
+        }
+    }
+    return NULL;
+}
+
+/* A route's block is a coroutine too: a context the request's own starts
+ * and waits for. Its function was declared before anything was compiled,
+ * since `use route` may come before the route. */
+static void compile_on_route(CompilerContext *ctx, const FnbInstruction *instruction)
+{
+    (void)instruction;
+    Route *route = route_at(ctx, ctx->index);
+    Frame *frame = open_frame(ctx);
+    if (frame != NULL && route != NULL) {
+        frame->block = true;
+        frame->route = true;
+        if (begin_function(ctx, NULL, true, true, route->function)) {
+            ctx->route = route;
+        }
+    }
+}
+
+/* Tells the http kit the request block is ready, once the last of the
+ * request and route blocks has ended. */
+static void serve_from_here(CompilerContext *ctx, size_t opened)
+{
+    if (opened == ctx->last_handler && ctx->request_function != NULL) {
+        CALL(ctx, "festkit_http_on_request", nothing(ctx), runtime_of(ctx),
+             ctx->request_function, ctx->request_outer);
+    }
+}
+
+/* Writes out the choice among `routes`, which all match the request's
+ * path up to piece `depth`: an exact piece is tried before a parameter,
+ * and when what follows an exact piece matches nothing, the parameter is
+ * tried after all. `fail` is where to go when none of them matches. */
+static void choose_route(CompilerContext *ctx, const Route **routes, size_t count, size_t depth,
+                         LLVMValueRef pieces, LLVMValueRef piece, LLVMBasicBlockRef fail,
+                         LLVMBasicBlockRef done)
+{
+    LLVMValueRef runtime = current(ctx)->runtime;
+    LLVMBasicBlockRef ends = LLVMAppendBasicBlockInContext(ctx->context, ctx->function, "ends");
+    LLVMBasicBlockRef more = LLVMAppendBasicBlockInContext(ctx->context, ctx->function, "more");
+    LLVMBuildCondBr(ctx->builder,
+                    LLVMBuildICmp(ctx->builder, LLVMIntEQ, pieces, integer(ctx, depth), ""), ends,
+                    more);
+
+    /* The path ends here: the route that ends here too is the one. */
+    LLVMPositionBuilderAtEnd(ctx->builder, ends);
+    const Route *whole = NULL;
+    size_t longer = 0;
+    for (size_t i = 0; i < count; i++) {
+        if (routes[i]->piece_count == depth) {
+            whole = routes[i];
+        } else {
+            longer++;
+        }
+    }
+    if (whole != NULL) {
+        /* The route's block runs as a context the request started, and the
+         * request waits for it, then carries on. */
+        LLVMValueRef slot = reach(ctx, ctx->function_count - 1, whole->outer_slot,
+                                  ctx->functions[0].serial);
+        LLVMValueRef outer = LLVMBuildLoad2(ctx->builder, ctx->ptr, slot, "");
+        LLVMTypeRef parameters[2] = {ctx->ptr, ctx->ptr};
+        LLVMValueRef arguments[2] = {runtime, outer};
+        LLVMBuildCall2(ctx->builder,
+                       LLVMFunctionType(LLVMVoidTypeInContext(ctx->context), parameters, 2, 0),
+                       whole->function, arguments, 2, "");
+        pause_when(ctx, CALL(ctx, "festrt_wait", ctx->i1, runtime, integer(ctx, whole->index)));
+        LLVMBuildBr(ctx->builder, done);
+    } else {
+        LLVMBuildBr(ctx->builder, fail);
+    }
+
+    LLVMPositionBuilderAtEnd(ctx->builder, more);
+    const Route **group = longer > 0 ? malloc(longer * sizeof *group) : NULL;
+    bool *taken = longer > 0 ? calloc(count, sizeof *taken) : NULL;
+    if (group == NULL || taken == NULL) {
+        ctx->out_of_memory = ctx->out_of_memory || longer > 0;
+        free(group);
+        free(taken);
+        LLVMBuildBr(ctx->builder, fail);
+        return;
+    }
+    size_t parameters_here = 0;
+    for (size_t i = 0; i < count; i++) {
+        taken[i] = routes[i]->piece_count == depth;
+        if (!taken[i] && routes[i]->pieces[depth].parameter) {
+            parameters_here++;
+        }
+    }
+    LLVMBasicBlockRef parameter =
+        parameters_here > 0 ? LLVMAppendBasicBlockInContext(ctx->context, ctx->function, "any")
+                            : NULL;
+    LLVMBasicBlockRef otherwise = parameter != NULL ? parameter : fail;
+    CALL(ctx, "festkit_http_piece", nothing(ctx), runtime, integer(ctx, depth), piece);
+    LLVMValueRef data_at = LLVMBuildStructGEP2(ctx->builder, ctx->text, piece, 0, "");
+    LLVMValueRef length_at = LLVMBuildStructGEP2(ctx->builder, ctx->text, piece, 1, "");
+    LLVMValueRef data = LLVMBuildLoad2(ctx->builder, ctx->ptr, data_at, "");
+    LLVMValueRef length = LLVMBuildLoad2(ctx->builder, ctx->i64, length_at, "");
+    /* Each exact piece that some route has here, with the routes that have it. */
+    for (size_t i = 0; i < count; i++) {
+        if (taken[i] || routes[i]->pieces[depth].parameter) {
+            continue;
+        }
+        const RoutePiece *exact = &routes[i]->pieces[depth];
+        size_t members = 0;
+        for (size_t k = i; k < count; k++) {
+            const RoutePiece *other = taken[k] ? NULL : &routes[k]->pieces[depth];
+            if (other != NULL && !other->parameter && other->length == exact->length &&
+                memcmp(other->text, exact->text, exact->length) == 0) {
+                group[members++] = routes[k];
+                taken[k] = true;
+            }
+        }
+        LLVMValueRef constant =
+            LLVMConstStringInContext(ctx->context, exact->text, (unsigned)exact->length, 1);
+        LLVMValueRef global = LLVMAddGlobal(ctx->module, LLVMTypeOf(constant), "piece");
+        LLVMSetInitializer(global, constant);
+        LLVMSetGlobalConstant(global, 1);
+        LLVMSetLinkage(global, LLVMPrivateLinkage);
+        LLVMValueRef order = CALL(ctx, "festrt_text_compare", ctx->i32, data, length, global,
+                                  integer(ctx, exact->length));
+        LLVMBasicBlockRef same = LLVMAppendBasicBlockInContext(ctx->context, ctx->function, "same");
+        LLVMBasicBlockRef next = LLVMAppendBasicBlockInContext(ctx->context, ctx->function, "next");
+        LLVMBuildCondBr(ctx->builder,
+                        LLVMBuildICmp(ctx->builder, LLVMIntEQ, order, LLVMConstInt(ctx->i32, 0, 0),
+                                      ""),
+                        same, next);
+        LLVMPositionBuilderAtEnd(ctx->builder, same);
+        choose_route(ctx, group, members, depth + 1, pieces, piece, otherwise, done);
+        LLVMPositionBuilderAtEnd(ctx->builder, next);
+    }
+    LLVMBuildBr(ctx->builder, otherwise);
+    if (parameter != NULL) {
+        /* A parameter stands for any one piece that isn't empty. The piece
+         * is read again: the tries above may have read further ones. */
+        size_t members = 0;
+        for (size_t i = 0; i < count; i++) {
+            if (routes[i]->piece_count > depth && routes[i]->pieces[depth].parameter) {
+                group[members++] = routes[i];
+            }
+        }
+        LLVMPositionBuilderAtEnd(ctx->builder, parameter);
+        CALL(ctx, "festkit_http_piece", nothing(ctx), runtime, integer(ctx, depth), piece);
+        LLVMValueRef found = LLVMBuildLoad2(ctx->builder, ctx->i64, length_at, "");
+        LLVMBasicBlockRef filled = LLVMAppendBasicBlockInContext(ctx->context, ctx->function, "filled");
+        LLVMBuildCondBr(ctx->builder,
+                        LLVMBuildICmp(ctx->builder, LLVMIntNE, found, integer(ctx, 0), ""), filled,
+                        fail);
+        LLVMPositionBuilderAtEnd(ctx->builder, filled);
+        choose_route(ctx, group, members, depth + 1, pieces, piece, fail, done);
+    }
+    free(group);
+    free(taken);
+}
+
+/* `use route`: the route whose path matches the request's is chosen by
+ * code written out here from the program's routes, with no table to look
+ * anything up in while running (6.6). No match is answered with 404. */
+static void compile_use_route(CompilerContext *ctx, const FnbInstruction *instruction)
+{
+    (void)instruction;
+    Function *f = current(ctx);
+    if (!f->coroutine || ctx->function_count < 2) {
+        return; /* the loader has seen it inside ON_REQUEST */
+    }
+    const Route **all = ctx->route_count > 0 ? malloc(ctx->route_count * sizeof *all) : NULL;
+    if (all == NULL) {
+        ctx->out_of_memory = ctx->out_of_memory || ctx->route_count > 0;
+        return;
+    }
+    for (size_t i = 0; i < ctx->route_count; i++) {
+        all[i] = &ctx->routes[i];
+    }
+    LLVMValueRef piece = temporary_text(ctx);
+    LLVMValueRef pieces = CALL(ctx, "festkit_http_piece_count", ctx->i64, f->runtime);
+    LLVMBasicBlockRef none = LLVMAppendBasicBlockInContext(ctx->context, ctx->function, "none");
+    LLVMBasicBlockRef done = LLVMAppendBasicBlockInContext(ctx->context, ctx->function, "routed");
+    choose_route(ctx, all, ctx->route_count, 0, pieces, piece, none, done);
+    free(all);
+    LLVMPositionBuilderAtEnd(ctx->builder, none);
+    CALL(ctx, "festkit_http_respond_status", nothing(ctx), f->runtime, integer(ctx, 404));
+    LLVMBuildBr(ctx->builder, done);
+    LLVMPositionBuilderAtEnd(ctx->builder, done);
+    CALL(ctx, "festrt_text_free", nothing(ctx), piece);
 }
 
 static void compile_nonblocking(CompilerContext *ctx, const FnbInstruction *instruction)
@@ -1222,18 +1472,20 @@ static void compile_nonblocking(CompilerContext *ctx, const FnbInstruction *inst
         frame->block = true;
         char name[48];
         snprintf(name, sizeof name, "festina_block_%lu", (unsigned long)ctx->index);
-        begin_function(ctx, name, true, true);
+        begin_function(ctx, name, true, true, NULL);
     }
 }
 
 /* Where a non-blocking block ends: its function is complete, and the
  * context around it starts it. The block runs until it first has to wait,
  * and then the starter carries on (3.15). */
-static void start_block(CompilerContext *ctx, bool request)
+static void start_block(CompilerContext *ctx, const Frame *frame)
 {
     if (ctx->function_count < 2) {
         return;
     }
+    const Route *route = frame->route ? ctx->route : NULL;
+    ctx->route = frame->route ? NULL : ctx->route;
     Function *block = current(ctx);
     LLVMValueRef function = block->function;
     Capture *captures = block->captures;
@@ -1254,8 +1506,18 @@ static void start_block(CompilerContext *ctx, bool request)
         }
     }
     free(captures);
-    if (request) {
-        CALL(ctx, "festkit_http_on_request", nothing(ctx), runtime_of(ctx), function, outer);
+    if (frame->request) {
+        ctx->request_function = function;
+        ctx->request_outer = outer;
+        serve_from_here(ctx, frame->opened);
+        return;
+    }
+    if (frame->route) {
+        /* `use route` finds what to start the route with here. */
+        if (route != NULL) {
+            LLVMBuildStore(ctx->builder, outer, route->outer_slot);
+        }
+        serve_from_here(ctx, frame->opened);
         return;
     }
     /* With too many runs going already, the starter waits for one to end
@@ -1314,7 +1576,7 @@ static void compile_end(CompilerContext *ctx, const FnbInstruction *instruction)
     }
     Frame frame = ctx->frames[--ctx->frame_count];
     if (frame.block) {
-        start_block(ctx, frame.request);
+        start_block(ctx, &frame);
         return;
     }
     /* A loop goes back to its test; an IF falls through to what follows. */
@@ -1387,6 +1649,8 @@ static const InstructionHandler instruction_table[TABLE_SIZE] = {
     [OP_UNLOCK] = compile_lock,
     [OP_OPEN_PORT] = compile_open_port,
     [OP_ON_REQUEST] = compile_on_request,
+    [OP_ON_ROUTE] = compile_on_route,
+    [OP_USE_ROUTE] = compile_use_route,
     [OP_SET_STATUS] = compile_set_status,
     [OP_SET_HEADER] = compile_set_header,
     [OP_RESPOND_TEXT] = compile_respond,
@@ -1461,12 +1725,61 @@ LLVMModuleRef compile_program(LLVMContextRef context, const FnbProgram *program,
     }
 
     ctx.module = LLVMModuleCreateWithNameInContext("festina", context);
-    if (!begin_function(&ctx, FESTINA_MAIN, concurrent, false)) {
+    if (!begin_function(&ctx, FESTINA_MAIN, concurrent, false, NULL)) {
         LLVMDisposeModule(ctx.module);
         free(ctx.slots);
         free(ctx.cleared);
         free(ctx.functions);
         return NULL;
+    }
+
+    /* Routes are declared before anything is compiled: `use route` may
+     * come before the routes it chooses among. */
+    for (size_t i = 0; i < program->instruction_count; i++) {
+        uint16_t opcode = fnb_instruction(program, i).opcode;
+        ctx.route_count += opcode == OP_ON_ROUTE;
+        if (opcode == OP_ON_ROUTE || opcode == OP_ON_REQUEST) {
+            ctx.last_handler = i;
+        }
+    }
+    ctx.routes = ctx.route_count > 0 ? calloc(ctx.route_count, sizeof *ctx.routes) : NULL;
+    size_t declared = 0;
+    for (size_t i = 0; ctx.routes != NULL && i < program->instruction_count; i++) {
+        FnbInstruction instruction = fnb_instruction(program, i);
+        if (instruction.opcode != OP_ON_ROUTE) {
+            continue;
+        }
+        Route *route = &ctx.routes[declared++];
+        size_t path_length, at = 0, start, size;
+        const char *path = fnb_constant_text(program, fnb_operand(&instruction, 0), &path_length);
+        char name[48];
+        snprintf(name, sizeof name, "festina_route_%lu", (unsigned long)i);
+        LLVMTypeRef parameters[2] = {ctx.ptr, ctx.ptr};
+        route->index = i;
+        route->function = LLVMAddFunction(
+            ctx.module, name, LLVMFunctionType(LLVMVoidTypeInContext(context), parameters, 2, 0));
+        route->outer_slot = LLVMBuildAlloca(ctx.allocas, ctx.ptr, "route");
+        LLVMBuildStore(ctx.allocas, LLVMConstNull(ctx.ptr), route->outer_slot);
+        while (routes_next_piece(path, path_length, &at, &start, &size)) {
+            route->piece_count++;
+        }
+        route->pieces = route->piece_count > 0 ? calloc(route->piece_count, sizeof *route->pieces)
+                                               : NULL;
+        if (route->piece_count > 0 && route->pieces == NULL) {
+            ctx.out_of_memory = true;
+            route->piece_count = 0;
+        }
+        at = 0;
+        for (size_t k = 0; k < route->piece_count &&
+                           routes_next_piece(path, path_length, &at, &start, &size);
+             k++) {
+            bool parameter = size > 0 && path[start] == ':';
+            route->pieces[k] = (RoutePiece){path + start + parameter, size - parameter, parameter};
+        }
+    }
+    if (ctx.route_count > 0 && ctx.routes == NULL) {
+        ctx.out_of_memory = true;
+        ctx.route_count = 0;
     }
 
     for (ctx.index = 0; ctx.index < program->instruction_count; ctx.index++) {
@@ -1492,6 +1805,10 @@ LLVMModuleRef compile_program(LLVMContextRef context, const FnbProgram *program,
     free(ctx.cleared);
     free(ctx.frames);
     free(ctx.functions);
+    for (size_t i = 0; i < ctx.route_count; i++) {
+        free(ctx.routes[i].pieces);
+    }
+    free(ctx.routes);
     if (ctx.out_of_memory) {
         LLVMDisposeModule(ctx.module);
         return NULL;

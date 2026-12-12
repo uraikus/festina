@@ -278,12 +278,14 @@ static void close_block(Contexts *c, ContextFrame *frame)
     close_part(c, frame);
     c->held_count = frame->held_start;
     if (block->request) {
-        /* Every path through it has sent its one response. */
+        /* Every path through it has sent its one response; `other_index`
+         * says whether it is a route. */
         if (flow_get(&c->running, RESPONDED).status != FLOW_LIVE) {
-            report(c, CONTEXT_RESPOND_MISSING, c->now, 0, 0, 0);
+            report(c, CONTEXT_RESPOND_MISSING, c->now, 0, 0, c->in_route ? 1 : 0);
         }
         flow_set(&c->running, RESPONDED, FLOW_NONE, 0);
         c->request_frame = 0;
+        c->in_route = false;
     }
     /* A context waits for the blocks it started before it ends. */
     for (uint32_t child = block->first_child; child != 0;
@@ -413,6 +415,29 @@ static void open_request(Contexts *c, ContextFrame *frame)
     }
 }
 
+/* `on route`: a block that answers the requests `use route` hands it, so
+ * it runs as they do: many at once, until the program stops. */
+static void open_route(Contexts *c, ContextFrame *frame)
+{
+    if (frame->context != 0 || c->open_count > frame->open_base) {
+        report(c, CONTEXT_ROUTE_INSIDE, c->now, 0, 0, 0);
+    }
+    if (!c->has_route) {
+        c->has_route = true;
+        c->route_at = c->now;
+    }
+    size_t before = c->block_count;
+    open_block(c, frame);
+    if (c->block_count > before) {
+        c->blocks[before].request = true;
+        c->blocks[before].multi = true;
+        if (c->request_frame == 0) {
+            c->request_frame = c->frame_count;
+            c->in_route = true;
+        }
+    }
+}
+
 /* A response, or the http code or a header set before it. */
 static void answer(Contexts *c, bool responds)
 {
@@ -491,6 +516,22 @@ void contexts_instruction(Contexts *c, size_t index, uint16_t opcode, uint16_t f
     case OP_ON_REQUEST:
         c->used = true;
         open_request(c, frame);
+        break;
+    case OP_ON_ROUTE:
+        c->used = true;
+        open_route(c, frame);
+        break;
+    case OP_USE_ROUTE:
+        if (!c->has_use) {
+            c->has_use = true;
+            c->use_at = index;
+        }
+        /* The route responds, so this is the request's response (3.16). */
+        if (c->request_frame == 0 || c->in_route || c->frame_count != c->request_frame) {
+            report(c, CONTEXT_USE_ROUTE_OUTSIDE, index, 0, 0, 0);
+        } else {
+            answer(c, true);
+        }
         break;
     case OP_SET_STATUS:
     case OP_SET_HEADER:
@@ -793,6 +834,12 @@ void contexts_finish(Contexts *c, size_t count)
         }
         free(scratch);
         free(touched);
+    }
+    if (c->has_use && !c->has_route) {
+        report(c, CONTEXT_USE_WITHOUT_ROUTES, c->use_at, 0, 0, 0);
+    }
+    if (c->has_route && !c->has_use) {
+        report(c, CONTEXT_ROUTES_UNUSED, c->route_at, 0, 0, 0);
     }
     if (c->has_port && !c->has_request) {
         report(c, CONTEXT_PORT_UNANSWERED, c->port_at, 0, 0, 0);

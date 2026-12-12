@@ -100,6 +100,10 @@ All notable changes to Festina are tracked here. Dates are in
   `set the http code` and `set the <name> header` shape the response.
   That every request gets exactly one response is checked before the
   program runs. A server stops cleanly on Ctrl+C.
+- **Routes** (decisions.md #424): `on route '/users/:id'` blocks, and
+  `use route` inside `on request` to hand a request to the one that
+  matches. `the id parameter` reads the piece of the path. No match is
+  answered with 404.
 - **The http kit** (decisions.md #423): serving is a static library of
   its own, `libfestkit_http.a`, linked only into programs that open a
   port.

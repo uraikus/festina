@@ -1,0 +1,297 @@
+HTTP/1.1 200 OK
+connection: keep-alive
+content-length: 4
+content-type: text/plain; charset=utf-8
+
+home
+--
+HTTP/1.1 200 OK
+connection: keep-alive
+content-length: 2
+content-type: text/plain; charset=utf-8
+x-router: festina
+
+ok
+--
+HTTP/1.1 200 OK
+connection: keep-alive
+content-length: 2
+content-type: text/plain; charset=utf-8
+x-router: festina
+
+ok
+--
+HTTP/1.1 200 OK
+connection: keep-alive
+content-length: 2
+content-type: text/plain; charset=utf-8
+x-router: festina
+
+ok
+--
+HTTP/1.1 404 Not Found
+connection: keep-alive
+content-length: 0
+x-router: festina
+
+--
+HTTP/1.1 404 Not Found
+connection: keep-alive
+content-length: 0
+x-router: festina
+
+--
+HTTP/1.1 200 OK
+connection: keep-alive
+content-length: 6
+content-type: text/plain; charset=utf-8
+x-router: festina
+
+myself
+--
+HTTP/1.1 200 OK
+connection: keep-alive
+content-length: 4
+content-type: text/plain; charset=utf-8
+x-router: festina
+
+user
+--
+HTTP/1.1 404 Not Found
+connection: keep-alive
+content-length: 0
+x-router: festina
+
+--
+HTTP/1.1 404 Not Found
+connection: keep-alive
+content-length: 0
+x-router: festina
+
+--
+HTTP/1.1 200 OK
+connection: keep-alive
+content-length: 21
+content-type: text/plain; charset=utf-8
+x-router: festina
+
+ann wrote hello there
+--
+HTTP/1.1 200 OK
+connection: keep-alive
+content-length: 4
+content-type: text/plain; charset=utf-8
+x-router: festina
+
+user
+--
+HTTP/1.1 202 Accepted
+connection: keep-alive
+content-length: 6
+content-type: text/plain; charset=utf-8
+x-router: festina
+
+things
+--
+HTTP/1.1 200 OK
+connection: keep-alive
+content-length: 10
+content-type: text/plain; charset=utf-8
+x-router: festina
+
+me wrote 2
+--
+HTTP/1.1 200 OK
+connection: keep-alive
+content-length: 4
+content-type: text/plain; charset=utf-8
+x-router: festina
+
+path
+--
+HTTP/1.1 200 OK
+connection: keep-alive
+content-length: 6
+content-type: text/plain; charset=utf-8
+x-router: festina
+
+second
+--
+HTTP/1.1 200 OK
+connection: keep-alive
+content-length: 3
+content-type: text/plain; charset=utf-8
+x-router: festina
+
+a/b
+--
+HTTP/1.1 200 OK
+connection: keep-alive
+content-length: 6
+content-type: text/plain; charset=utf-8
+x-router: festina
+
+spaced
+--
+HTTP/1.1 200 OK
+connection: keep-alive
+content-length: 5
+content-type: text/plain; charset=utf-8
+x-router: festina
+
+exact
+--
+HTTP/1.1 200 OK
+connection: keep-alive
+content-length: 1
+content-type: text/plain; charset=utf-8
+x-router: festina
+
+a
+--
+HTTP/1.1 404 Not Found
+connection: keep-alive
+content-length: 0
+x-router: festina
+
+--
+HTTP/1.1 404 Not Found
+connection: keep-alive
+content-length: 0
+x-router: festina
+
+--
+HTTP/1.1 200 OK
+connection: keep-alive
+content-length: 2163
+content-type: application/octet-stream
+x-router: festina
+
+comment routes: exact pieces before parameters, and what the request does around them
+assign $served as an integer
+open port get FESTINA_TEST_HTTP_PORT from env
+
+on route '/health' start
+    respond with ok
+end
+
+on request start
+    if the path equals '/' then respond with home
+    else if the method equals 'DELETE' then respond with status 405
+    else start
+        set the x-router header to festina
+        use route
+        comment what comes after use route runs once the route has answered
+        lock $served
+        add 1 to $served
+        unlock $served
+        if the path equals '/order' then print after the route
+    end
+end
+
+on route '/order' start
+    comment the request waits for a route that has to wait
+    respond with file routes.fest
+    print 'the route is done'
+end
+
+on route '/api/users/:uid' start
+    respond with block quote
+    user
+    end quote
+end
+
+on route '/api/users/me' start
+    respond with myself
+end
+
+on route '/api/users/:uid/posts/:post' start
+    assign $who as text
+    assign $what as text
+    set $who to the uid parameter
+    set $what to the post parameter
+    respond with block quote
+    $who wrote $what
+    end quote
+    free $who
+    free $what
+end
+
+on route '/api/:kind/list' start
+    set the http code to 202
+    respond with the kind parameter
+end
+
+on route '/echo/:uid' start
+    comment a piece of the path comes before a parameter of the query
+    if the uid parameter equals 'query' then respond with the other parameter
+    else respond with the uid parameter
+end
+
+on route '/count' start
+    assign $now as an integer
+    lock $served
+    set $now to $served
+    unlock $served
+    respond with $now
+    free $now
+end
+
+on route '/file/:name' start
+    comment a route can wait, as any block can
+    without blocking start reader
+        print the name parameter
+    end reader
+    wait for reader
+    respond with file routes.fest
+end
+
+on route '/a b/:x' start
+    respond with spaced
+end
+
+comment when what follows an exact piece matches nothing, the parameter is tried after all
+on route '/x/a/b' start
+    respond with exact
+end
+
+on route '/x/:p/c' start
+    respond with the p parameter
+end
+--
+HTTP/1.1 200 OK
+connection: keep-alive
+content-length: 2163
+content-type: application/octet-stream
+x-router: festina
+
+--
+HTTP/1.1 405 Method Not Allowed
+connection: keep-alive
+content-length: 0
+
+--
+HTTP/1.1 404 Not Found
+connection: keep-alive
+content-length: 0
+x-router: festina
+
+--
+HTTP/1.1 200 OK
+connection: keep-alive
+content-length: 6
+content-type: text/plain; charset=utf-8
+x-router: festina
+
+myself
+--
+300 of 300 connections got that answer
+--
+HTTP/1.1 200 OK
+connection: keep-alive
+content-length: 3
+content-type: text/plain; charset=utf-8
+x-router: festina
+
+324
+--

@@ -49,6 +49,11 @@ void festkit_http_on_request(FestContext *context, void (*handler)(FestContext *
  * FNB's code for it (specification.md 5.6). */
 void festkit_http_request_text(FestContext *context, FestText *text, int32_t source,
                                const char *name, uint64_t name_length);
+/* The pieces of the request's path, between its slashes, for `use route`
+ * and a route's parameters: how many there are, where a slash at the very
+ * end adds none, and one of them with its percent encoding undone. */
+int64_t festkit_http_piece_count(FestContext *context);
+void festkit_http_piece(FestContext *context, int64_t index, FestText *text);
 void festkit_http_set_status(FestContext *context, int64_t status, uint32_t location);
 void festkit_http_set_header(FestContext *context, const char *name, uint64_t name_length,
                              const char *value, uint64_t value_length);
