@@ -32,7 +32,7 @@ Festina source comes in two forms. People write .fest; transpiling runs in two p
 | --- | --- | --- |
 | .fest | People | `$names`, blank lines and `comment` lines; slots are read by naming them, and `get` appears only in `get … from env` and `get random …` |
 | .festl | Phase 1 and the reverse transpiler | `memory N` only, every read spelled `get memory N as <type>`, no blank lines or comments |
-| .fuse | People | A list of .fest files that make up one program, and what they share (3.26) |
+| .fuse | People | A list of .fest files that make up one program, what they share, and the kits it uses (3.26, 3.27) |
 
 Phase 1 removes blank lines and comments, replaces each `$name` with `memory N`, writes each inferred type into its `assign`, and spells out every read with `get … as <type>`. Phase 2 then maps each .festl line straight to its opcodes, with no inference left to do.
 
@@ -409,7 +409,9 @@ print Backup started
 
 Here "Backup started" prints while the copy is still running.
 
-**How blocks take turns.** A block starts running at once and keeps going until it has to wait: for a file, for a lock, or for another block. Only then does the context that started it carry on, and from there on each context runs until its own next wait. So between two waits, a context's statements are never mixed with another's. In this version a block waits when it reads or writes a file by its path; the other statements with non-blocking variants (file handles, input and the network) join them as they are built.
+**How blocks take turns.** A block starts running at once and keeps going until it has to wait: for a file, for a lock, for another block, or to start a block when too many are going (below). Only then does the context that started it carry on, and from there on each context runs until its own next wait. So between two waits, a context's statements are never mixed with another's. In this version a block waits when it reads or writes a file by its path; the other statements with non-blocking variants (file handles, input and the network) join them as they are built.
+
+**How many at once.** At most 1,024 contexts go at once. A `without blocking` that would start one more waits there until a run ends, so a loop that starts blocks faster than they finish holds steady instead of using more and more memory. This is one more place a context can wait. If everything going is itself waiting, the block starts all the same, so the limit never stops a program.
 
 **A block's own slots.** A slot assigned inside a block belongs to that run of the block, and must be freed or cleared before the block ends. A slot assigned outside the block can be read and set inside it, but not assigned, freed or cleared there.
 
@@ -522,7 +524,7 @@ end
 
 **Ports and handling.** A program has at most one `on request` block, and it serves every open port; `the port` tells which port a request arrived on. Each request runs as its own context, so a slow request never holds up the others, and the lock rules in 3.15 apply to slots that requests share with each other or with the main program. Opening a port that is already in use fails while running. A program that opens a port keeps serving after its last line until it is stopped, for example with Ctrl+C; it then finishes the requests in progress and exits.
 
-**HTTPS.** A port serves HTTPS when `open port` names a certificate and key, using the Mbed TLS library built into `libfestrt` (6):
+**HTTPS.** A port serves HTTPS when `open port` names a certificate and key, using the Mbed TLS library in the TLS kit (3.27):
 
 ```
 open port 443 with certificate /etc/festina/cert.pem and key /etc/festina/key.pem
@@ -585,7 +587,7 @@ set $first_user to index 1 of $users
 
 A query gives a group of things, one thing per row (3.19), and `index 1 of` picks the first. Inside `without blocking`, `query` uses its non-blocking form, so a slow query never holds up the rest of the program.
 
-**Libraries and encryption.** SQLite's own library is built into `libfestrt`, and PostgreSQL uses a client built into `libfestrt`, so programs still need nothing installed. The PostgreSQL client encrypts with the Mbed TLS library, also in `libfestrt` (6).
+**Libraries and encryption.** SQLite's own library is in the SQLite kit, and PostgreSQL uses a client in the PostgreSQL kit (3.27), so programs still need nothing installed. The PostgreSQL client encrypts with the Mbed TLS library, in the TLS kit.
 
 - **Remote servers.** A connection to a server off the local machine must be encrypted, and the server's certificate is checked against the system's trusted roots and the host name, as PostgreSQL's strictest setting, `sslmode=verify-full`, does. PostgreSQL's own client defaults to `prefer`, which quietly falls back to no encryption; Festina does not.
 - **Local servers.** For `localhost`, `127.0.0.1`, `::1` or a local socket, the connection is encrypted when the server offers it and plain otherwise, since the data never leaves the machine.
@@ -708,7 +710,7 @@ print get random number between 1 and 6
 
 ### 3.21 HTTP requests
 
-Programs can send HTTP and HTTPS requests to other servers. HTTPS uses the Mbed TLS library built into `libfestrt` (6).
+Programs can send HTTP and HTTPS requests to other servers. HTTPS uses the Mbed TLS library in the TLS kit (3.27).
 
 `request <method> <address>` sends one request. Like `query`, it can stand alone, or give its reply to `set … from`:
 
@@ -1019,6 +1021,8 @@ share tasks from '~/shared/logging.fest' with all
 | `share memory from <path> with all` | The same, between that file and every other |
 | `share tasks from <path> with <path>` | The second file can run the tasks the first defines |
 | `share tasks from <path> with all` | Every file can run them |
+| `use kit <name>` | The program uses that kit (3.27) |
+| `auto kit` | The program uses every kit its statements need (3.27) |
 | `comment …` | Ignored, like blank lines |
 
 `of` may be written in place of `from`. Words ignore case, and each statement is one line.
@@ -1039,7 +1043,40 @@ share tasks from '~/shared/logging.fest' with all
 
 **Running.** Every command of section 7 takes a .fuse file: `festina app.fuse` runs the program, `festina app.fuse --to-festl` writes `app.festl`, and `festina app.fuse --compile` builds `app`.
 
-**Mistakes caught by the transpiler.** A file that can't be read; a file included twice; a `share` that names a file not included, or the same file twice; a line that is none of the statements above; and a .fuse file that includes nothing. A .fuse file includes .fest files only.
+**Mistakes caught by the transpiler.** A file that can't be read; a file included twice; a `share` that names a file not included, or the same file twice; a line that is none of the statements above; a .fuse file that includes nothing; a `use kit` that names no kit, or the same kit twice; and a statement that needs a kit the .fuse file doesn't use (3.27). A .fuse file includes .fest files only.
+
+### 3.27 Kits
+
+The runtime is in parts. `libfestrt` holds what every program needs: text, numbers, files, input, the environment, things and groups with their JSON form, random values, and non-blocking blocks. Each larger part is a kit, a static library of its own, so a program, or another program that Festina is embedded in, carries only the kits it uses.
+
+| Kit | What it holds | Statements that need it |
+| --- | --- | --- |
+| `http` | Serving and sending HTTP | `open port`, `on request`, `on route`, `use route`, `respond`, the request's parts read with `the`, and `request` (3.16, 3.21) |
+| `tls` | Encryption, with the Mbed TLS library | `open port … with certificate`, a `request` to an `https://` address, and an encrypted PostgreSQL connection |
+| `postgres` | The PostgreSQL client | `connect to postgres`, and `query` on such a connection (3.18) |
+| `sqlite` | The SQLite library | `connect to sqlite`, and `query` on such a connection (3.18) |
+
+More kits follow the same pattern as they are built, such as one for drawing windows and one for sound.
+
+**Choosing kits.** The .fuse file decides (3.26):
+
+```
+include app.fest
+use kit http
+use kit postgres
+```
+
+`use kit <name>` takes one kit by line. A statement that needs a kit the .fuse file doesn't use is a compile error, on the statement's own line: `app.fest, line 3: "open port" needs the http kit. Add "use kit http" to app.fuse.`
+
+**`auto kit`** has the transpiler work the kits out from the program's statements, by the table above. Where the text can't settle it, the kit is taken: `tls` comes with any `request` whose address isn't written out as `http://`, and with any `connect to postgres`, since whether the connection is encrypted is only known while running. `auto kit` and `use kit` may both appear; the program then uses the kits named and the kits worked out.
+
+**Without a .fuse file.** A program run or compiled from a single .fest, .festl or .fnb file has no .fuse file to decide, so it gets `auto kit`.
+
+**A kit that turns out to be missing.** With kits named by hand, the tls kit can be left out of a program that sends requests or uses PostgreSQL. If such a program then reaches for encryption while running, it stops with `app.fest, line 9: this needs the tls kit, which this program was built without.`
+
+**What a kit changes.** Nothing in the language, in .festl or in FNB: the same statements compile to the same opcodes. Kits decide what is linked. `festina` itself holds every kit, so running a program and compiling it check the same rules and behave the same.
+
+**Mistakes caught by the transpiler.** A `use kit` with no name, with more than one, or with a name that is no kit: `app.fuse, line 4: "sound" is no kit. The kits are http, tls, postgres and sqlite.` A kit named twice. A statement that needs a kit the .fuse file doesn't use.
 
 ## 4. Opcode categories and keyword registry
 
@@ -1166,7 +1203,7 @@ The transpiler, written in C, works in two phases: phase 1 turns .fest into .fes
 
 ### 5.1 Responsibilities
 
-Fusing, for a .fuse file, before phase 1: read each included .fest file, give each its own variable registry, join the registries of files that share memory, and hand phase 1 the files in order as one program whose lines remember their file (3.26).
+Fusing, for a .fuse file, before phase 1: read each included .fest file, give each its own variable registry, join the registries of files that share memory, and hand phase 1 the files in order as one program whose lines remember their file (3.26). The kits the .fuse file names, or the ones worked out for `auto kit`, are checked against the program's statements and handed on to the link (3.27).
 
 Phase 1, .fest to .festl:
 
@@ -1588,7 +1625,7 @@ The prototype compiles the main program as one function, and each non-blocking b
 
 The backend uses only LLVM's C API, with no C++ bridge: ORC LLJIT from `llvm-c/LLJIT.h` for JIT, `LLVMRunPasses` with `default<O2>` for optimization, and `LLVMTargetMachineEmitToFile` for AOT object files, which the system linker then links into an executable.
 
-**Native executables.** `--compile` writes the program as one object file, with a `main` that runs it, and links that with `libfestrt.a`, the runtime as a static library, which sits in the same folder as the `festina` executable. The link is done by the system's C compiler driver, `cc`, so `--compile` needs one installed; it links the system's thread library too, for the file pool of 6.6. JIT code is tuned to the processor it runs on; a compiled executable is built for the platform's baseline processor, so it runs on any machine of the same kind. The object file is position-independent, as current linkers expect.
+**Native executables.** `--compile` writes the program as one object file, with a `main` that runs it, and links that with `libfestrt.a`, the runtime as a static library, which sits in the same folder as the `festina` executable. The link is done by the system's C compiler driver, `cc`, so `--compile` needs one installed; it links the system's thread library too, for the file pool of 6.6. Each kit the program uses (3.27) is one more static library beside `festina`, named `libfestkit_http.a`, `libfestkit_tls.a`, `libfestkit_postgres.a` and `libfestkit_sqlite.a`, and only those are linked. `libfestrt` reaches a kit only through the functions compiled code calls, so a program that uses no kit links none, and another program can embed `libfestrt` with just the kits it needs. JIT code is tuned to the processor it runs on; a compiled executable is built for the platform's baseline processor, so it runs on any machine of the same kind. The object file is position-independent, as current linkers expect.
 
 ### 6.6 Non-blocking execution
 
@@ -1616,7 +1653,7 @@ One executable, `festina`, picks its path from the file extension.
 | `festina doctor` | Check that this machine can run Festina programs, and say how to fix what can't |
 | festina app.fest --allow-unencrypted-postgres | Run, allowing unencrypted connections to PostgreSQL servers off the local machine; compiled programs accept the same flag |
 
-A compiled executable needs no Festina compiler: `libfestrt` is linked into it, so it runs with nothing installed.
+A compiled executable needs no Festina compiler: `libfestrt` and the kits the program uses (3.27) are linked into it, so it runs with nothing installed.
 
 **`--compile`** writes the executable beside the program, under its name without the ending: `report.fest` gives `report`, replacing a file of that name. It checks the program exactly as running it would, and writes nothing when the program has errors. A run-time failure in the executable reads as it does under `festina`: by line, with the source's file name, when it was compiled from .fest or .festl, and by instruction when it was compiled from .fnb. The executable exits with 0, or with 1 after a failure.
 
@@ -1628,6 +1665,7 @@ When `--compile` can't finish, it says why and exits with 1: `festina: can't fin
 ok    LLVM 18.1.3
 ok    native code for x86_64-pc-linux-gnu
 ok    a test program compiled and ran
+ok    a non-blocking block paused and went on
 ok    linker found: cc (needed by --compile)
 ok    runtime library found: /usr/local/bin/libfestrt.a (needed by --compile)
 ```
@@ -1793,6 +1831,7 @@ Run it from source with `festina example.fest` or from FNB with `festina example
 | Ports | One on request block for every open port; requests run at the same time; serves until stopped |
 | Routes | on route \<path> blocks outside on request, chosen by use route; :name pieces are parameters; 404 when none matches; the route responds |
 | Programs of several files | A .fuse file includes .fest files and says which share memory and tasks; each file's names are its own otherwise; fused into one program before phase 1 |
+| Kits | The runtime's larger parts are separate static libraries: http, tls, postgres and sqlite. A .fuse file names them with `use kit`, or `auto kit` to have them worked out; a program without a .fuse file gets the kits its statements need |
 | HTTPS | Built in with Mbed TLS: open port N with certificate \<path> and key \<path>, PEM files reloaded when they change; a reverse proxy still works |
 | Environment names | Ignore case; missing reads as empty text; env has \<name> tests for one |
 | Databases | One at a time: connect to sqlite \<path> or postgres \<connection string>; query runs SQL |

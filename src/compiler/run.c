@@ -25,6 +25,8 @@
 
 #include "codegen.h"
 #include "festrt.h"
+#include "fnb.h"
+#include "phase2.h"
 
 /* The libfestrt functions compiled code may call. In JIT mode libfestrt is
  * part of festina itself, so each is handed to the JIT by address. */
@@ -42,7 +44,7 @@
     F(festrt_decimal_to_integer) F(festrt_read_input_text) F(festrt_read_input_integer)  \
     F(festrt_read_input_decimal) F(festrt_read_input_boolean)                           \
     F(festrt_frame_alloc) F(festrt_frame_free) F(festrt_context_start)                   \
-    F(festrt_context_end) F(festrt_wait) F(festrt_wait_all) F(festrt_lock)               \
+    F(festrt_context_end) F(festrt_start_wait) F(festrt_wait) F(festrt_wait_all) F(festrt_lock)               \
     F(festrt_unlock) F(festrt_path_read_start) F(festrt_path_read_finish)                \
     F(festrt_path_write_start) F(festrt_path_write_finish)
 
@@ -477,6 +479,39 @@ static bool jit_self_test(char **error)
     return ok;
 }
 
+/* Runs a program in which a block has to wait for a lock, so that it is
+ * paused and resumed: the path every non-blocking block takes. */
+static bool block_self_test(char **error)
+{
+    static const char source[] = "assign memory 1 as an integer\n"
+                                 "lock memory 1\n"
+                                 "without blocking start waiter\n"
+                                 "    lock memory 1\n"
+                                 "    add 1 to memory 1\n"
+                                 "    unlock memory 1\n"
+                                 "end waiter\n"
+                                 "add 1 to memory 1\n"
+                                 "unlock memory 1\n"
+                                 "wait for waiter\n";
+    Diagnostics diagnostics;
+    diagnostics_init(&diagnostics);
+    uint8_t *fnb = NULL;
+    size_t fnb_length = 0;
+    FnbProgram program;
+    bool ok = transpile_phase2("doctor", source, sizeof source - 1, NULL, 0, &fnb, &fnb_length,
+                               &diagnostics) &&
+              fnb_load("doctor", fnb, fnb_length, &program, &diagnostics);
+    if (!ok) {
+        *error = copy_text(diagnostics.count > 0 ? diagnostics.items[0]
+                                                 : "the test program didn't compile");
+    } else {
+        ok = run_program(&program, NULL, "doctor", error);
+    }
+    diagnostics_free(&diagnostics);
+    free(fnb);
+    return ok;
+}
+
 bool run_doctor(void)
 {
     char line[256];
@@ -505,6 +540,16 @@ bool run_doctor(void)
                      "The JIT could not run code here. Some locked-down systems forbid "
                      "memory that is both written and run; there, build programs with "
                      "`festina program.fest --compile` on a machine that can.") &&
+              healthy;
+
+    error = NULL;
+    bool paused = ran && block_self_test(&error);
+    snprintf(line, sizeof line, "a non-blocking block paused and went on%s%s",
+             error ? ": " : "", error ? error : "");
+    free(error);
+    healthy = report(paused, line,
+                     "This LLVM can't build the coroutines non-blocking blocks are made of. "
+                     "Install your system's full LLVM package, version 18 or newer.") &&
               healthy;
 
     /* Only --compile needs a linker and the runtime library, so a missing

@@ -1,0 +1,33 @@
+comment more runs than may go at once: the program waits to start the rest
+assign $count as an integer
+assign $n as an integer
+assign $seed as text
+write $seed to file background_crowd.txt
+while $n less than 3000 do start
+    without blocking start worker
+        assign $read as text
+        set $read from file background_crowd.txt
+        lock $count
+        add 1 to $count
+        unlock $count
+        free $read
+    end worker
+    add 1 to $n
+end
+wait for worker
+print $count
+
+comment when every run is waiting for a lock the starter holds, it starts more all the same
+set $n to 0
+lock $count
+while $n less than 1500 do start
+    without blocking start held
+        lock $count
+        add 1 to $count
+        unlock $count
+    end held
+    add 1 to $n
+end
+unlock $count
+wait for held
+print $count

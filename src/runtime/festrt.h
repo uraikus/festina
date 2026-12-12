@@ -159,6 +159,11 @@ FestContext *festrt_context_start(FestContext *parent, void *handle, uint64_t bl
 /* Ends it, after it has waited for everything it started. */
 void festrt_context_end(FestContext *context);
 
+/* Before a context starts a block: when FESTRT_RUNS_MOST contexts are
+ * going already, it waits for one to end, unless nothing else can go on. */
+#define FESTRT_RUNS_MOST 1024
+bool festrt_start_wait(FestContext *context);
+
 /* `wait for`: until no run of `block` that this context started is left. */
 bool festrt_wait(FestContext *context, uint64_t block);
 /* Where a context ends: until nothing it started is left. */

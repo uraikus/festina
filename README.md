@@ -42,6 +42,8 @@ end
   `$name` inside SQL is a bound parameter.
 - **JSON**, which converts to and from things and groups with `from`.
 - **Non-blocking blocks**, with locks checked while compiling.
+- **Kits**: HTTP, TLS, PostgreSQL and SQLite are separate parts of the
+  runtime, so a program carries only the ones it uses.
 - **Error handling** with `attempt` and `on error`.
 - **Secure values**: `clear` zeroes memory the optimizer can't skip, and
   `get random …` draws from the operating system's secure source.
@@ -53,7 +55,7 @@ end
 | `.fest` | Source code, as people write it |
 | `.festl` | Literal source: every slot numbered and every read spelled out |
 | `.fnb` | FNB, the compiled binary instruction format |
-| `.fuse` | A program of several .fest files: which to include, and what they share |
+| `.fuse` | A program of several .fest files: which to include, what they share, and which kits it uses |
 
 One executable, `festina`, runs any of them, converts between the
 first three, and compiles any of them into a native executable.

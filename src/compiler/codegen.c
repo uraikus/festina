@@ -1123,6 +1123,11 @@ static void start_block(CompilerContext *ctx)
         }
     }
     free(captures);
+    /* With too many runs going already, the starter waits for one to end
+     * (3.15). */
+    if (current(ctx)->coroutine) {
+        pause_when(ctx, CALL(ctx, "festrt_start_wait", ctx->i1, current(ctx)->runtime));
+    }
     LLVMTypeRef parameters[2] = {ctx->ptr, ctx->ptr};
     LLVMValueRef arguments[2] = {current(ctx)->runtime != NULL ? current(ctx)->runtime
                                                                : LLVMConstNull(ctx->ptr),

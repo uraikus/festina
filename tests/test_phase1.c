@@ -232,7 +232,8 @@ static void not_built_yet(void)
     fails("on request start\nend\n", 1, "\"on\" can't be transpiled yet.");
     fails("open port 8080\n", 1, "\"open\" can't be transpiled yet.");
     fails("assign $a as text\nset $a to get random uuid\n", 2,
-          "this value can't be transpiled yet.");
+          "\"get\" starts a kind of value that can't be transpiled yet. If it is meant as text, "
+          "put the text in single quotes.");
     fails("print from input\n", 1, "this value can't be transpiled yet.");
     fails("assign $g as a group of text\n", 1, "\"a group of\" can't be transpiled yet.");
 }

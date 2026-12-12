@@ -17,6 +17,8 @@ Each step is written specification first, tests second and implementation last.
 9. Splitting and joining text with `split … by` and `join … by`.
 10. Programs of several files with .fuse: `include`, `share memory` and `share tasks`.
 
+Kits (specification.md 3.27) come with what they hold: the http kit with step 1, the sqlite and postgres kits with step 3, the tls kit with step 5. `use kit` and `auto kit` come with step 10, and until then every program gets the kits its statements need.
+
 Milestone 1 covers text, numbers, assign, set and print. Milestone 2 adds comparisons, conditionals, loops, arithmetic and input. Milestone 3 runs both JIT and AOT, ahead of the benchmarks. Milestone 4 adds environment variables, non-blocking blocks and request handling. Milestone 5 adds SQLite and PostgreSQL databases, and random values. Milestone 6 adds Mbed TLS, for HTTP requests, HTTPS serving and encrypted PostgreSQL. Milestone 7 adds error handling with attempt and on error.
 
 ## Backend
@@ -36,12 +38,10 @@ Open work in `src/compiler/` and `src/runtime/`:
 
 - **What still holds everyone up inside a block.** File handles and input. Only a file read or written by its path is handed to the pool (specification.md 3.15); the network comes with ports.
 - **The event system for sockets** (specification.md 6.6) comes with ports; the queue has no way yet to wait for one.
-- **Nothing holds back a loop that starts blocks.** Each run takes memory until it ends, so a loop that starts millions without waiting runs out. Decide whether starting a block should wait when too many are running.
-- **`festina doctor`** doesn't try a non-blocking block, so an LLVM without the coroutine passes would only show when a program is run.
+- **The limit of 1,024 contexts** is fixed in `festrt.h`. Nothing measures whether a starter that waited is let go as soon as a run ends.
 - **Without tests.** The pool's fall-back when no thread can be started, and `the program is waiting for something that can never happen.`, which no program that passes the checks can reach.
 - **Failures.** `wait for` a block that failed, and locks given back when an attempt fails, wait for `attempt` and `on error` (specification.md 3.22).
 - **Where a lock left behind is reported.** After `else`, it is the `else` line, not the `end` before it.
-- **Words of the language inside unquoted text.** `print one wrote its file` is refused as a value that can't be transpiled yet, because of `file`; so are `first` and `the`. The message should say which word, and that quotes fix it.
 - **Windows** needs its own threads in place of POSIX ones.
 
 ## Benchmarks

@@ -1,0 +1,4 @@
+print the program goes on
+assign $t as text
+set $t to the end
+print 'the program goes on'

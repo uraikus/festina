@@ -25,6 +25,10 @@ All notable changes to Festina are tracked here. Dates are in
 - **Assigning a slot that is already assigned is an error**
   (decisions.md #410): free or clear it first.
 
+- A value that starts with a word of the language, such as
+  `print the program goes on`, now gets a message that names the word
+  and says to put text in single quotes (decisions.md #420).
+
 ### Added
 
 - **The tokenizer, the keyword registry and the first-word rule**
@@ -89,6 +93,15 @@ All notable changes to Festina are tracked here. Dates are in
   program runs, and so is a lock that isn't given back. Inside a block,
   reading or writing a file by its path no longer holds up the rest of
   the program.
+- **A limit on running blocks** (decisions.md #420): at most 1,024
+  contexts go at once, and a `without blocking` past that waits for one
+  to end.
+- **`festina doctor`** (decisions.md #420) also runs a non-blocking
+  block that is paused and resumed.
+- **Kits in the specification** (decisions.md #421): the HTTP, TLS,
+  PostgreSQL and SQLite parts of the runtime are to be separate static
+  libraries, chosen in a .fuse file with `use kit <name>` or worked out
+  with `auto kit`. Not built yet.
 - **Environment variables** (decisions.md #418): `get <name> from env`
   wherever text is read, and the condition `env has <name>`. Names
   ignore case.

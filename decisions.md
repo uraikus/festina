@@ -954,11 +954,45 @@ Asked for: go ahead with non-blocking blocks; and, asked how a block should run 
 - A loop's test wasn't counted as part of the loop, so a test that read a slot a block in the loop changes passed without a lock. Found by a test written for it; fixed.
 - A block inside a block that is waited for in each turn of a loop was taken to run many times at once, which asked for locks that weren't needed. Found by planting a fault and seeing no test fail; a test was added and it is right now.
 - `unlock` looked at every waiting context each time. 65,561 runs of one block waiting for one lock took more than 30 seconds; now it stops once nothing more can be handed out, and the same program takes 2.3 seconds.
-- `print one wrote its file`, `set $text to first` and `print the program goes on` are refused as values that can't be transpiled yet, because `file`, `first` and `the` are words of the language. Unquoted text that happens to hold such a word reads badly as an error; noted in todo.md.
+- `print the program goes on` is refused as a value that can't be transpiled yet, because `the` starts a kind of value. The message didn't say so; see #420. (This entry first blamed `file` and `first` as well. That was a misreading of which line the error was on: only `the` did it.)
 
 **Checked.** 3,468 unit checks and 64 cases pass with gcc 13 under the address and undefined-behaviour sanitizers, and with clang 18. Eleven new cases; the six that run do so from .fest, from .fnb, as a native executable, and through .festl and back to the same bytes. gcc's analyzer with `-Wall -Wextra -Wconversion -Wshadow -Werror` is clean at -O1 and -O2. Under valgrind the compiled `background`, `background_many` and `background_locks` programs leave no leak and no error, and helgrind and drd report nothing; each also gave the same output 40 times in a row. Fifteen planted faults, in the rules, the loader, the code generator and the runtime, were each caught by a test, after the one test mentioned above was added. 9,376 copies of two compiled programs with one byte changed were run and written back as .festl: none crashed in festina. 34 used memory without end: 6, run with no limit, were stopped by the operating system, and 28, run under a 3 GB limit, stopped with `out of memory.` 11 ran past 30 seconds. The six of these that were read back as .festl were all loops whose bound or step the change had altered.
 
-**Not covered.** `the program is waiting for something that can never happen.` can't be reached by a program that passes the checks, so only the planted faults showed it. The pool's fall-back when no thread can be started has no test. A loop that starts blocks without waiting for them has nothing to hold it back, and uses memory until it runs out. `festina doctor` doesn't try a non-blocking block. Windows has no POSIX threads. `attempt` and `on error` are not built, so a failure in a block always stops the program.
+**Not covered.** `the program is waiting for something that can never happen.` can't be reached by a program that passes the checks, so only the planted faults showed it. The pool's fall-back when no thread can be started has no test. A loop that starts blocks without waiting for them had nothing to hold it back, and `festina doctor` didn't try a non-blocking block; #420 changes both. Windows has no POSIX threads. `attempt` and `on error` are not built, so a failure in a block always stops the program.
+
+420. A LIMIT ON RUNS, A CLEARER MESSAGE, AND ONE MORE DOCTOR CHECK
+
+Asked for: "Add your suggestions", the three made after #419.
+
+**At most 1,024 contexts go at once.** A `without blocking` that would start one more waits until a run ends. A loop that starts blocks without end, which used memory until the system stopped it, now holds at 69 MB. The limit gives way when everything going is itself waiting, as when the starter holds a lock they all want: otherwise the limit would stop a program that is correct. 1,024 is a judgment: far more than the file pool can work on at once, and small enough that the memory is of no account. It is one number in `festrt.h`.
+
+**This adds a place where a context can wait**, the `without blocking` line itself. The rules of 3.15 don't depend on where waits fall, so nothing else changes.
+
+**A value that starts with a word of the language.** `print the program goes on` now gives `"the" starts a kind of value that can't be transpiled yet. If it is meant as text, put the text in single quotes.` It names the word, and says what to do. The same message serves a value that really is one of the unbuilt kinds, such as `get random uuid`.
+
+**`festina doctor` runs a non-blocking block** that has to wait for a lock, so it is paused and resumed: `ok    a non-blocking block paused and went on`. An LLVM without the coroutine passes shows here and not in the middle of someone's program.
+
+**Checked.** 3,468 checks and 66 cases, with gcc under the sanitizers and with clang; the analyzer is clean on the files changed. A new case starts 3,000 runs that each read a file, then 1,500 that all wait for a lock the program holds; valgrind and helgrind report nothing on it. Three planted faults: two were caught. The third, taking out the release of a waiting starter when a run ends, was not: starters are then let go only when nothing else can go on, which is slower and gives the same output. No test measures that.
+
+421. KITS
+
+Asked for: the HTTP functions as a static module of their own, and the same for PostgreSQL and SQLite, so a smaller runtime can be embedded with only what a program uses; such modules are called kits; for now http, tls, postgres and sqlite; the .fuse file decides them with `use kit http`; and an `auto kit` that has the transpiler infer them.
+
+**What was written.** Specification 3.27, and the two new statements in 3.26. None of the four kits' contents is built yet, so this is specification only; the kits become libraries as ports, databases and TLS are built, and the build order is unchanged.
+
+**The core.** `libfestrt` keeps what every program needs: text, numbers, files, input, the environment, things and groups with JSON, random values, and non-blocking blocks.
+
+**Points left open, and the reading taken.** Each can be changed.
+
+- A program without a .fuse file gets `auto kit`. A single .fest file has nowhere to name kits, and would otherwise be unable to open a port.
+- A .fuse file that names no kit and has no `auto kit` uses none, and a statement that needs one is an error that says which line to add.
+- `auto kit` and `use kit` together give the kits named and the kits worked out.
+- Where the text can't settle whether encryption is needed, `auto kit` takes the tls kit: with a `request` whose address isn't written out as `http://`, and with any `connect to postgres`.
+- With kits named by hand, a program can leave tls out and still send requests; if it then needs encryption while running, it stops and says the kit is missing.
+- Kits change nothing in the language, .festl or FNB. `festina` holds every kit, so a .fnb file compiled later on its own gets `auto kit`.
+- The libraries sit beside `festina` as `libfestkit_<name>.a`.
+
+**Other candidates.** JSON could be a kit, since a program with no things or groups never needs it; it is left in the core because converting things to text is part of `print`. Patterns need no kit: they compile to code. A window kit and a sound kit, which the owner named, would follow the same pattern.
 
 ## Questions settled while the specification was drafted
 

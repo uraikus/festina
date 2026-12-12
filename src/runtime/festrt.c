@@ -982,18 +982,20 @@ struct FestContext {
     FestStarted *started;
     size_t started_count, started_capacity;
     uint64_t running; /* runs of any block it started that haven't ended */
-    enum { WAITS_NOT, WAITS_BLOCK, WAITS_ALL, WAITS_LOCK, WAITS_JOB } waits;
+    enum { WAITS_NOT, WAITS_BLOCK, WAITS_ALL, WAITS_LOCK, WAITS_JOB, WAITS_START } waits;
     uint64_t waits_block;
     void **wanted; /* the slots of the lock it waits for */
     uint64_t wanted_count;
     FestJob *job;      /* the file work it asked for, once done */
-    FestContext *next; /* in the ready queue, or among those waiting for a lock */
+    FestContext *next; /* in the ready queue, or among those waiting for a lock
+                          or to start a block */
 };
 
 /* Only the thread that runs the program touches any of these. */
 static uint64_t live_contexts = 0;
 static FestContext *ready_first = NULL, *ready_last = NULL;
 static FestContext *lock_first = NULL, *lock_last = NULL;
+static FestContext *start_first = NULL, *start_last = NULL; /* waiting to start a block */
 static void **held = NULL; /* every slot some context has locked */
 static size_t held_count = 0, held_capacity = 0;
 static uint64_t jobs_out = 0; /* handed to the pool and not yet taken back */
@@ -1051,6 +1053,21 @@ static FestStarted *started_of(FestContext *context, uint64_t block, bool make)
     return made;
 }
 
+/* Lets the context that has waited longest to start a block go on. */
+static bool let_one_start(void)
+{
+    FestContext *context = start_first;
+    if (context == NULL) {
+        return false;
+    }
+    start_first = context->next;
+    if (start_first == NULL) {
+        start_last = NULL;
+    }
+    make_ready(context);
+    return true;
+}
+
 FestContext *festrt_context_start(FestContext *parent, void *handle, uint64_t block)
 {
     FestContext *context = calloc(1, sizeof *context);
@@ -1086,6 +1103,25 @@ void festrt_context_end(FestContext *context)
     free(context->started);
     free(context);
     live_contexts--;
+    if (live_contexts <= FESTRT_RUNS_MOST) {
+        let_one_start();
+    }
+}
+
+bool festrt_start_wait(FestContext *context)
+{
+    if (live_contexts <= FESTRT_RUNS_MOST) {
+        return false;
+    }
+    context->waits = WAITS_START;
+    context->next = NULL;
+    if (start_last != NULL) {
+        start_last->next = context;
+    } else {
+        start_first = context;
+    }
+    start_last = context;
+    return true;
 }
 
 bool festrt_wait(FestContext *context, uint64_t block)
@@ -1452,6 +1488,9 @@ static void run_contexts(void)
             resume(context->handle);
         } else if (jobs_out > 0) {
             collect_job();
+        } else if (let_one_start()) {
+            /* Everything going is waiting, perhaps for what this one holds:
+             * the limit gives way rather than stop the program. */
         } else {
             fail(0, "the program is waiting for something that can never happen.");
         }

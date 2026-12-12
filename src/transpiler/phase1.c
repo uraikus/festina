@@ -288,6 +288,23 @@ static void put_block_quote(Phase1 *p, LineReader *reader, TokenList *scratch, s
     put_text(&p->buffer, "end quote\n");
 }
 
+/* A value phase 1 can't write yet. Most often it is plain text that
+ * happens to start with a word of the language, so the message names the
+ * word and says how to write the text. */
+static void value_not_yet(Phase1 *p, size_t from)
+{
+    KeywordMatch match;
+    if (from < p->count && p->tokens[from].kind == TOKEN_WORD &&
+        registry_match(p->line, p->tokens, p->count, from, &match)) {
+        error(p,
+              "\"%s\" starts a kind of value that can't be transpiled yet. If it is meant "
+              "as text, put the text in single quotes.",
+              keyword_text(match.keyword));
+    } else {
+        error(p, "this value can't be transpiled yet.");
+    }
+}
+
 static void not_yet(Phase1 *p, const char *what)
 {
     error(p, "\"%s\" can't be transpiled yet.", what);
@@ -345,7 +362,7 @@ static bool statement_set(Phase1 *p)
     ValueShape shape = value_shape(p->registry, p->line, p->tokens, connector + 1, p->count,
                                    from, &source);
     if (shape == SHAPE_LATER) {
-        error(p, "this value can't be transpiled yet.");
+        value_not_yet(p, connector + 1);
         return false;
     }
     if (shape == SHAPE_INPUT && type == TYPE_FILE) {
@@ -403,7 +420,7 @@ static bool statement_print(Phase1 *p)
     uint32_t slot = 0;
     ValueShape shape = value_shape(p->registry, p->line, p->tokens, 1, p->count, false, &slot);
     if (shape == SHAPE_LATER || word_at(p, 1, "from")) {
-        error(p, "this value can't be transpiled yet."); /* `print from input` too */
+        value_not_yet(p, 1); /* `print from input` too */
         return false;
     }
     if (shape == SHAPE_BLOCK_QUOTE) {
