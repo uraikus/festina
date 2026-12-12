@@ -7,7 +7,14 @@
 
 #include "registry.h"
 
-typedef enum { FRAME_IF, FRAME_ELSE, FRAME_WHILE, FRAME_NONBLOCKING, FRAME_OTHER } FrameKind;
+typedef enum {
+    FRAME_IF,
+    FRAME_ELSE,
+    FRAME_WHILE,
+    FRAME_NONBLOCKING,
+    FRAME_REQUEST,
+    FRAME_OTHER
+} FrameKind;
 
 struct BlockFrame {
     FrameKind kind;
@@ -90,6 +97,7 @@ static void close_top(BlockTracker *t, size_t line)
         event(t,
               frame->kind == FRAME_WHILE         ? BLOCK_CLOSE_WHILE
               : frame->kind == FRAME_NONBLOCKING ? BLOCK_CLOSE_NONBLOCKING
+              : frame->kind == FRAME_REQUEST     ? BLOCK_CLOSE_REQUEST
               : frame->kind == FRAME_OTHER       ? BLOCK_CLOSE_OTHER
                                                  : BLOCK_CLOSE_IF,
               line, 0, 0, false);
@@ -346,9 +354,12 @@ void blocks_line(BlockTracker *t, size_t line_number, const char *line, const To
         } else if (count >= 3 && token_is(line, &tokens[count - 2], "start")) {
             start = count - 2;
         }
-        event(t, start < count ? BLOCK_OTHER : BLOCK_STATEMENT, line_number, 0, count, false);
+        /* `on request start`, with a label or none, is the one built so far. */
+        bool request = match.keyword == KW_ON && start == 2 && token_is(line, &tokens[1], "request");
+        event(t, request ? BLOCK_REQUEST : start < count ? BLOCK_OTHER : BLOCK_STATEMENT,
+              line_number, 0, count, request);
         if (start < count) {
-            BlockFrame *frame = push(t, FRAME_OTHER, line_number);
+            BlockFrame *frame = push(t, request ? FRAME_REQUEST : FRAME_OTHER, line_number);
             if (frame != NULL) {
                 read_start(t, frame, line_number, line, tokens, count, start);
             }

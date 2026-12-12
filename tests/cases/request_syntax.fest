@@ -1,0 +1,14 @@
+assign $t as text
+assign $d as a decimal
+open port
+open port $d
+open port eighty
+respond
+respond with
+respond with status
+respond with status $t
+respond with file
+set the http code to $t
+set the bad:name header to x
+set the x header to $d
+open port 8080

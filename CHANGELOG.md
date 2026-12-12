@@ -93,15 +93,26 @@ All notable changes to Festina are tracked here. Dates are in
   program runs, and so is a lock that isn't given back. Inside a block,
   reading or writing a file by its path no longer holds up the rest of
   the program.
+- **Ports and requests** (decisions.md #423): `open port` and
+  `on request` serve HTTP. Inside the block, `the path`, `the method`,
+  `the body`, `the <name> parameter`, `the <name> header` and the rest
+  read the request; `respond with` sends a value, a status or a file;
+  `set the http code` and `set the <name> header` shape the response.
+  That every request gets exactly one response is checked before the
+  program runs. A server stops cleanly on Ctrl+C.
+- **The http kit** (decisions.md #423): serving is a static library of
+  its own, `libfestkit_http.a`, linked only into programs that open a
+  port.
 - **A limit on running blocks** (decisions.md #420): at most 1,024
   contexts go at once, and a `without blocking` past that waits for one
   to end.
 - **`festina doctor`** (decisions.md #420) also runs a non-blocking
   block that is paused and resumed.
 - **Kits in the specification** (decisions.md #421): the HTTP, TLS,
-  PostgreSQL and SQLite parts of the runtime are to be separate static
+  PostgreSQL, SQLite and JSON parts of the runtime are separate static
   libraries, chosen in a .fuse file with `use kit <name>` or worked out
-  with `auto kit`. Not built yet.
+  with `auto kit`. The http kit is built; `use kit` and the other
+  kits are not yet (decisions.md #422).
 - **Environment variables** (decisions.md #418): `get <name> from env`
   wherever text is read, and the condition `env has <name>`. Names
   ignore case.

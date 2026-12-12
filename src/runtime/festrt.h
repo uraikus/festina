@@ -187,4 +187,43 @@ void festrt_path_write_start(FestContext *context, const char *path, uint64_t pa
 void festrt_path_write_finish(FestContext *context, const char *path, uint64_t path_length,
                               uint32_t location);
 
+/* ---- What kits build on (specification.md 3.27). libfestrt calls into a
+ * kit only through the functions a kit hands it here, so a program that
+ * uses no kit links none. ---- */
+
+/* Stops the program in the usual way, with "file, line N: message". */
+_Noreturn void festrt_fail(uint32_t location, const char *message);
+
+/* The next context to start carries `data`, as does every context started
+ * inside it, and `ended` is called with it when that first context ends.
+ * A kit sets this just before it starts a coroutine, such as a request's. */
+void festrt_set_starting(void *data, void (*ended)(void *data));
+void *festrt_context_data(const FestContext *context);
+
+/* Whether one more context may start now (see festrt_start_wait). */
+bool festrt_room_to_start(void);
+
+/* The main program's context, found from any context. */
+FestContext *festrt_root(FestContext *context);
+/* Keeps a context from ending, as a block it started would, until the
+ * matching release: a program that serves doesn't end at its last line. */
+void festrt_hold(FestContext *context);
+void festrt_release(FestContext *context);
+
+/* Gives libfestrt something else to wait for when no context is ready.
+ * `poll` deals with what has happened, starting contexts if it needs to;
+ * when `wait` is set it first waits until something does, or until
+ * `wake`, a descriptor, can be read. It returns whether the kit still has
+ * anything to wait for. */
+void festrt_set_poller(bool (*poll)(int wake, bool wait));
+/* The descriptor a signal handler may write one byte to, to end a wait;
+ * -1 before a poller is set. */
+int festrt_wake_descriptor(void);
+
+/* Reads a file by its path on the pool, without stopping the program when
+ * it fails. `start` returns whether the caller must pause; `finish` gives
+ * 0 with the file's bytes in `text`, or what went wrong, as an errno. */
+bool festrt_file_start(FestContext *context, const char *path, uint64_t path_length);
+int festrt_file_finish(FestContext *context, FestText *text);
+
 #endif

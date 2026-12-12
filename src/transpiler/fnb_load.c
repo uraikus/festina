@@ -20,7 +20,10 @@ typedef enum {
     FORM_CONDITIONS,    /* three operands per condition, and a block opens */
     FORM_NONE,          /* no operands: ELSE, END and NONBLOCKING */
     FORM_WAIT,          /* the index of a NONBLOCKING instruction */
-    FORM_SLOTS          /* one or more slots of any type: LOCK and UNLOCK */
+    FORM_SLOTS,         /* one or more slots of any type: LOCK and UNLOCK */
+    FORM_NUMBER,        /* a whole number: an integer slot, a constant, or text read
+                           from the environment or the request */
+    FORM_NAME_VALUE     /* a name as a text constant, then a text value */
 } OperandForm;
 
 typedef struct {
@@ -35,7 +38,8 @@ typedef struct {
 
 #define CONSTANT FNB_VALUE_CONSTANT
 #define WIDEN FNB_VALUE_WIDEN
-#define ENV FNB_VALUE_FROM_ENV /* its text value may come from the environment */
+#define ENV FNB_VALUE_SOURCE_MASK /* its text value may come from the environment or the
+                                    request being answered */
 
 static const OpcodeInfo opcodes[] = {
     {OP_MEMORY_ASSIGN + FNB_TEXT, "MEMORY_ASSIGN_TEXT", FORM_ASSIGN, FNB_TEXT, 0, 0, 0},
@@ -132,6 +136,19 @@ static const OpcodeInfo opcodes[] = {
     {OP_WAIT, "WAIT", FORM_WAIT, 0, 0, 0, 0},
     {OP_LOCK, "LOCK", FORM_SLOTS, 0, 0, 0, 0},
     {OP_UNLOCK, "UNLOCK", FORM_SLOTS, 0, 0, 0, 0},
+
+    {OP_OPEN_PORT, "OPEN_PORT", FORM_NUMBER, 0, 0, CONSTANT | ENV, 0},
+    {OP_ON_REQUEST, "ON_REQUEST", FORM_NONE, 0, 0, 0, 0},
+    {OP_SET_STATUS, "SET_STATUS", FORM_NUMBER, 0, 0, CONSTANT | ENV, 0},
+    {OP_SET_HEADER, "SET_HEADER", FORM_NAME_VALUE, 0, 0, CONSTANT | ENV, 0},
+    {OP_RESPOND_TEXT, "RESPOND_TEXT", FORM_SLOT, FNB_TEXT, 0, ENV, 0},
+    {OP_RESPOND_TEXT_CONSTANT, "RESPOND_TEXT_CONSTANT", FORM_TEXT_CONSTANT, 0, 0, 0, 0},
+    {OP_RESPOND_TEXT_PARTS, "RESPOND_TEXT_PARTS", FORM_PARTS, 0, 0, 0, 0},
+    {OP_RESPOND_INTEGER, "RESPOND_INTEGER", FORM_SLOT, FNB_INTEGER, 0, 0, 0},
+    {OP_RESPOND_DECIMAL, "RESPOND_DECIMAL", FORM_SLOT, FNB_DECIMAL, 0, 0, 0},
+    {OP_RESPOND_BOOLEAN, "RESPOND_BOOLEAN", FORM_SLOT, FNB_BOOLEAN, 0, 0, 0},
+    {OP_RESPOND_FILE, "RESPOND_FILE", FORM_TEXT_CONSTANT, 0, 0, 0, 0},
+    {OP_RESPOND_STATUS, "RESPOND_STATUS", FORM_NUMBER, 0, 0, CONSTANT | ENV, 0},
 };
 
 static const OpcodeInfo *info_of(uint16_t opcode)
@@ -196,6 +213,16 @@ void fnb_slot_uses(uint16_t opcode, uint16_t flags, const uint64_t *operands, si
     case FORM_SLOT_CONSTANT:
         visit(context, (uint32_t)operands[0], FNB_USE_WRITE);
         break;
+    case FORM_NUMBER:
+        if (!named && !(flags & CONSTANT)) {
+            visit(context, (uint32_t)operands[0], FNB_USE_READ);
+        }
+        break;
+    case FORM_NAME_VALUE:
+        if (count > 1 && !named && !(flags & CONSTANT)) {
+            visit(context, (uint32_t)operands[1], FNB_USE_READ);
+        }
+        break;
     case FORM_CONDITIONS:
         for (size_t i = 0; i + 2 < count; i += FNB_CONDITION_OPERANDS) {
             uint64_t comparison = operands[i];
@@ -220,6 +247,41 @@ void fnb_slot_uses(uint16_t opcode, uint16_t flags, const uint64_t *operands, si
             visit(context, (uint32_t)operands[i + 1], FNB_USE_READ);
         }
     }
+}
+
+bool fnb_reads_request(uint16_t opcode, uint16_t flags, const uint64_t *operands, size_t count)
+{
+    const OpcodeInfo *info = info_of(opcode);
+    if (info == NULL) {
+        return false;
+    }
+    if (info->form != FORM_CONDITIONS) {
+        return ((flags & ENV) >> FNB_VALUE_SOURCE_SHIFT) > FNB_SOURCE_ENV;
+    }
+    for (size_t i = 0; i + 2 < count; i += FNB_CONDITION_OPERANDS) {
+        uint64_t comparison = operands[i];
+        if (comparison != OP_INPUT_REMAINS && comparison != OP_ENV_HAS &&
+            (((comparison >> FNB_LEFT_SOURCE_SHIFT) & 0xF) > FNB_SOURCE_ENV ||
+             ((comparison >> FNB_RIGHT_SOURCE_SHIFT) & 0xF) > FNB_SOURCE_ENV)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* The characters HTTP allows in a header's name; a parameter's name is
+ * held to the same, which keeps both one plain word in source. */
+bool fnb_request_name(const char *name, size_t length)
+{
+    for (size_t i = 0; i < length; i++) {
+        char c = name[i];
+        bool allowed = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                       (c != '\0' && strchr("!#$%&*+-.^_`|~", c) != NULL);
+        if (!allowed) {
+            return false;
+        }
+    }
+    return length > 0;
 }
 
 static uint64_t little(const uint8_t *at, size_t bytes)
@@ -404,6 +466,28 @@ static bool text_constant(Loader *l, uint64_t packed)
     return true;
 }
 
+/* The operand of a value that comes from `source`: a name where the
+ * source has one, and nothing otherwise. */
+static bool source_operand(Loader *l, unsigned source, uint64_t operand)
+{
+    if (source == FNB_SOURCE_ENV) {
+        return text_constant(l, operand);
+    }
+    if (source == FNB_SOURCE_PARAMETER || source == FNB_SOURCE_HEADER) {
+        if (!text_constant(l, operand)) {
+            return false;
+        }
+        size_t length;
+        const char *name = fnb_constant_text(l->program, operand, &length);
+        if (fnb_request_name(name, length)) {
+            return true;
+        }
+    } else if (source >= FNB_SOURCE_METHOD && source <= FNB_SOURCE_LAST && operand == 0) {
+        return true;
+    }
+    return FAIL(l, HERE "the instruction is damaged.", l->file, (unsigned long)l->index);
+}
+
 static bool constant(Loader *l, uint64_t value, unsigned type)
 {
     double decimal;
@@ -475,7 +559,7 @@ static bool check_conditions(Loader *l, const FnbInstruction *instruction)
         unsigned right_source = (unsigned)((comparison >> FNB_RIGHT_SOURCE_SHIFT) & 0xF);
         /* A side that comes from the environment is text, and is neither a
          * constant nor widened. */
-        if (left_source > FNB_SOURCE_ENV || right_source > FNB_SOURCE_ENV ||
+        if (left_source > FNB_SOURCE_LAST || right_source > FNB_SOURCE_LAST ||
             ((left_source || right_source) && type != FNB_TEXT) ||
             (left_source && (left_constant || left_widen)) ||
             (right_source && (right_constant || right_widen))) {
@@ -491,14 +575,30 @@ static bool check_conditions(Loader *l, const FnbInstruction *instruction)
             return FAIL(l, HERE "its condition is damaged.", l->file, (unsigned long)l->index);
         }
         uint32_t slot;
-        if (!(left_constant ? constant(l, left, type)
-                            : typed_slot(l, left, left_widen ? (unsigned)FNB_INTEGER : type,
-                                         &slot)) ||
-            !(right_constant ? constant(l, right, type)
-                             : typed_slot(l, right, right_widen ? (unsigned)FNB_INTEGER : type,
-                                          &slot))) {
+        if (!(left_source      ? source_operand(l, left_source, left)
+              : left_constant ? constant(l, left, type)
+                              : typed_slot(l, left, left_widen ? (unsigned)FNB_INTEGER : type,
+                                           &slot)) ||
+            !(right_source      ? source_operand(l, right_source, right)
+              : right_constant ? constant(l, right, type)
+                               : typed_slot(l, right, right_widen ? (unsigned)FNB_INTEGER : type,
+                                            &slot))) {
             return false;
         }
+    }
+    return true;
+}
+
+/* A header's name, as a text constant. */
+static bool header_name(Loader *l, uint64_t operand)
+{
+    if (!text_constant(l, operand)) {
+        return false;
+    }
+    size_t length;
+    const char *name = fnb_constant_text(l->program, operand, &length);
+    if (!fnb_request_name(name, length)) {
+        return FAIL(l, HERE "the instruction is damaged.", l->file, (unsigned long)l->index);
     }
     return true;
 }
@@ -567,6 +667,32 @@ static void context_problem(void *context, ContextProblem problem, size_t index,
     case CONTEXT_FREED_IN_USE:
         diagnostics_add_plain(l->out, HERE "a block that uses memory %lu may still be running.",
                               file, at, memory);
+        break;
+    case CONTEXT_THE_OUTSIDE:
+    case CONTEXT_RESPOND_OUTSIDE:
+    case CONTEXT_SET_OUTSIDE:
+    case CONTEXT_RESPOND_IN_BLOCK:
+    case CONTEXT_SET_IN_BLOCK:
+        diagnostics_add_plain(l->out, HERE "%s belongs inside ON_REQUEST, and not in a block inside it.",
+                              file, at, l->info->name);
+        break;
+    case CONTEXT_RESPOND_TWICE:
+    case CONTEXT_RESPOND_MAYBE_TWICE:
+    case CONTEXT_RESPOND_IN_LOOP:
+    case CONTEXT_RESPOND_MISSING:
+        diagnostics_add_plain(l->out, HERE "a request must get one response on every path.", file,
+                              at);
+        break;
+    case CONTEXT_SET_AFTER_RESPONSE:
+        diagnostics_add_plain(l->out, HERE "%s comes after the response.", file, at, l->info->name);
+        break;
+    case CONTEXT_PORT_UNANSWERED:
+        diagnostics_add_plain(l->out, HERE "OPEN_PORT in a program with no ON_REQUEST.", file, at);
+        break;
+    case CONTEXT_REQUEST_TWICE:
+    case CONTEXT_REQUEST_INSIDE:
+        diagnostics_add_plain(l->out, HERE "a program has one ON_REQUEST, outside every block.",
+                              file, at);
         break;
     }
 }
@@ -640,6 +766,7 @@ static bool check_operands(Loader *l)
         break;
     case FORM_WRITE:
     case FORM_SLOT_CONSTANT:
+    case FORM_NAME_VALUE:
         counted = count == 2;
         break;
     case FORM_CONDITIONS:
@@ -673,7 +800,7 @@ static bool check_operands(Loader *l)
         }
         return true;
     }
-    if (opcode == OP_NONBLOCKING) {
+    if (opcode == OP_NONBLOCKING || opcode == OP_ON_REQUEST) {
         flow_block(&l->flow);
         return true;
     }
@@ -722,14 +849,19 @@ static bool check_operands(Loader *l)
     if (flags & ENV) {
         /* The value is an environment variable: its name stands where the
          * slot or constant would, and it is neither of those. */
+        unsigned source = (unsigned)(flags & ENV) >> FNB_VALUE_SOURCE_SHIFT;
         if (flags & (CONSTANT | WIDEN)) {
             return FAIL(l, HERE "the instruction is damaged.", l->file, (unsigned long)l->index);
         }
-        if (l->info->form == FORM_SLOT) {
-            return text_constant(l, operand);
+        if (l->info->form == FORM_SLOT || l->info->form == FORM_NUMBER) {
+            return source_operand(l, source, operand);
+        }
+        if (l->info->form == FORM_NAME_VALUE) {
+            return header_name(l, operand) &&
+                   source_operand(l, source, fnb_operand(&instruction, 1));
         }
         return typed_slot(l, operand, l->info->target, &slot) &&
-               text_constant(l, fnb_operand(&instruction, 1));
+               source_operand(l, source, fnb_operand(&instruction, 1));
     }
     switch (l->info->form) {
     case FORM_ASSIGN:
@@ -783,6 +915,22 @@ static bool check_operands(Loader *l)
     case FORM_SLOT_CONSTANT:
         return typed_slot(l, operand, l->info->target, &slot) &&
                text_constant(l, fnb_operand(&instruction, 1));
+    case FORM_NUMBER:
+        if (!(flags & CONSTANT)) {
+            return typed_slot(l, operand, FNB_INTEGER, &slot);
+        }
+        /* A port is 1 to 65535, and an http code 100 to 599. */
+        if (opcode == OP_OPEN_PORT ? (operand < 1 || operand > 65535)
+                                   : (operand < 100 || operand > 599)) {
+            return FAIL(l, HERE "its constant is damaged.", l->file, (unsigned long)l->index);
+        }
+        return true;
+    case FORM_NAME_VALUE:
+        if (!header_name(l, operand)) {
+            return false;
+        }
+        return (flags & CONSTANT) ? text_constant(l, fnb_operand(&instruction, 1))
+                                  : typed_slot(l, fnb_operand(&instruction, 1), FNB_TEXT, &slot);
     default:
         break;
     }

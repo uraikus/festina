@@ -6,18 +6,17 @@ Open work only. The reasoning behind every closed item is in [decisions.md](deci
 
 Each step is written specification first, tests second and implementation last.
 
-1. Ports and `on request`.
-2. Routes with `on route` and `use route`.
-3. Databases: `connect` and `query` for SQLite and PostgreSQL, with things, groups and for each loops.
-4. Random values with `get random`, from the system's secure source.
-5. TLS with Mbed TLS: HTTP and HTTPS requests, HTTPS serving and encrypted PostgreSQL.
-6. Error handling with `attempt` and `on error`.
-7. Tasks with `define task` and `run`.
-8. Patterns with `define pattern` and `search for`.
-9. Splitting and joining text with `split … by` and `join … by`.
-10. Programs of several files with .fuse: `include`, `share memory` and `share tasks`.
+1. Routes with `on route` and `use route`.
+2. Databases: `connect` and `query` for SQLite and PostgreSQL, with things, groups and for each loops.
+3. Random values with `get random`, from the system's secure source.
+4. TLS with Mbed TLS: HTTP and HTTPS requests, HTTPS serving and encrypted PostgreSQL.
+5. Error handling with `attempt` and `on error`.
+6. Tasks with `define task` and `run`.
+7. Patterns with `define pattern` and `search for`.
+8. Splitting and joining text with `split … by` and `join … by`.
+9. Programs of several files with .fuse: `include`, `share memory`, `share tasks`, `use kit` and `auto kit`.
 
-Kits (specification.md 3.27) come with what they hold: the http kit with step 1, the sqlite and postgres kits with step 3, the tls kit with step 5. `use kit` and `auto kit` come with step 10, and until then every program gets the kits its statements need.
+Kits (specification.md 3.27) come with what they hold: the http kit is built; the sqlite, postgres and json kits come with step 2 and the tls kit with step 4. `use kit` and `auto kit` come with step 9, and until then every program gets the kits its statements need.
 
 Milestone 1 covers text, numbers, assign, set and print. Milestone 2 adds comparisons, conditionals, loops, arithmetic and input. Milestone 3 runs both JIT and AOT, ahead of the benchmarks. Milestone 4 adds environment variables, non-blocking blocks and request handling. Milestone 5 adds SQLite and PostgreSQL databases, and random values. Milestone 6 adds Mbed TLS, for HTTP requests, HTTPS serving and encrypted PostgreSQL. Milestone 7 adds error handling with attempt and on error.
 
@@ -29,7 +28,7 @@ Open work in `src/compiler/` and `src/runtime/`:
 - **Input line length.** `set … from input` reads a whole line into memory, with no limit, and a file is read whole the same way.
 - **Text that isn't UTF-8.** Input and files are taken as they come. Decide one rule for both: refuse, or pass through.
 - **File failures without tests.** Permission denied, a path that is a folder, a write the operating system refuses, and `~/` through a running program.
-- **Stopping by a signal.** A program stopped with Ctrl+C doesn't write its file buffers out; do this with stopping a server cleanly (specification.md 3.16).
+- **Stopping by a signal.** A program that serves ends cleanly on Ctrl+C. One that doesn't serve still stops at once, without writing its file buffers out.
 - **Windows.** The runtime's file calls are POSIX; Windows needs its own.
 
 ## Non-blocking blocks
@@ -44,11 +43,26 @@ Open work in `src/compiler/` and `src/runtime/`:
 - **Where a lock left behind is reported.** After `else`, it is the `else` line, not the `end` before it.
 - **Windows** needs its own threads in place of POSIX ones.
 
+## Ports and requests
+
+`src/runtime/festkit_http.c` is the http kit; the rules of responding are in `src/transpiler/contexts.c`. Open:
+
+- **Linux only.** The kit watches its sockets with epoll. macOS needs kqueue and Windows its own, and until then `festina` itself doesn't build there.
+- **A body sent in chunks** is refused with 501.
+- **`the path` is not decoded.** A program that compares it with text holding a space must write `%20`. Decide whether it should be decoded, with `%2F` left alone.
+- **Things and groups as responses**, and `request` to other servers, come with the json and tls kits.
+- **`respond with file`** takes a path written out; a slot or the environment as its path is not built.
+- **`the` and `get … from env` inside a block quote** are not offered, so a response that mixes text and a property goes through a slot.
+- **The limits are fixed**: 64 KB of headers, 16 MB of body, a minute of silence, 10,000 connections.
+- **A handler that never ends** holds its connection for ever; there is no time limit on a request.
+- **Without tests.** The one-minute limit, a body near 16 MB, IPv6, running out of descriptors, and stopping while requests are in progress, which was tried by hand.
+- **Reasons.** Only the common http codes have their own words in the status line; the rest get their class, such as `Client Error`.
+
 ## Benchmarks
 
 `scripts/bench.sh` times the programs in `benchmarks/` against C. Open:
 
-- **More to measure.** Memory use, text comparison, starting and waiting for blocks, and a server under load once ports are built.
+- **More to measure.** Memory use, text comparison, starting and waiting for blocks, and a server under load.
 
 ## Native executables
 

@@ -13,8 +13,9 @@ static char seen[1024];
  * a `/` where each line ends. */
 static const char *events_of(const char *source)
 {
-    static const char *const names[] = {"if",        "else", "while", "background", "other",
-                                        "statement", "end",  "IF",    "WHILE",      "BACKGROUND",
+    static const char *const names[] = {"if",         "else",    "while",     "background",
+                                        "request",    "other",   "statement", "end",
+                                        "IF",         "WHILE",   "BACKGROUND", "REQUEST",
                                         "OTHER"};
     BlockTracker tracker;
     TokenList tokens;
@@ -75,6 +76,8 @@ static void block_forms(void)
     CHECK_STR(events_of("while $a less than 3 do start\nadd 1 to $a\nend\n"),
               "while+ / statement / end WHILE / ");
     CHECK_STR(events_of("on request start\nrespond with 1\nend\n"),
+              "request+ / statement / end REQUEST / ");
+    CHECK_STR(events_of("on route '/a' start\nrespond with 1\nend\n"),
               "other / statement / end OTHER / ");
     /* A block still open where the file ends is closed there. */
     CHECK_STR(events_of("while $a less than 3 do start\nif $a equals 1 then start\n"),

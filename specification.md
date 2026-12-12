@@ -522,7 +522,13 @@ end
 - **Matching.** Only the path is compared, never the query. A slash at the very end makes no difference: `/health` and `/health/` are the same path. When more than one route could match, the one with an exact piece wins over one with a parameter, comparing piece by piece from the left, so `/api/users/me` is chosen over `/api/users/:uid`.
 - **Mistakes caught by the transpiler.** Two routes with the same shape, such as `/users/:id` and `/users/:name`; a parameter named twice in one route; `use route` in a program with no `on route` block; and an `on route` block in a program that never says `use route`.
 
-**Ports and handling.** A program has at most one `on request` block, and it serves every open port; `the port` tells which port a request arrived on. Each request runs as its own context, so a slow request never holds up the others, and the lock rules in 3.15 apply to slots that requests share with each other or with the main program. Opening a port that is already in use fails while running. A program that opens a port keeps serving after its last line until it is stopped, for example with Ctrl+C; it then finishes the requests in progress and exits.
+**What a request is.** The server reads HTTP/1.1 and HTTP/1.0, and keeps a connection open for further requests when the client asks it to. A request's first line and headers may take 64 KB and hold 100 headers, and its body 16 MB; one that goes past is refused with status 431 or 413, one that isn't HTTP with 400, another version of HTTP with 505, and a body sent in chunks, which isn't read yet, with 501. Refusals never reach `on request`. `the path` and `the query` are given as the client sent them; `the <name> parameter` has `+` and percent encoding undone, and when a name comes twice it is the first. A `HEAD` request is answered like a `GET`, without the body. A connection that sends or takes nothing for a minute is closed.
+
+**What a response carries.** Every response has `date`, `connection`, and, unless the status allows no body, `content-length`. A response with a body is `text/plain; charset=utf-8` unless the content-type header was set; `respond with file` sets it from the file's ending when the program hasn't. Setting a header twice keeps the second value. `content-length`, `connection` and `transfer-encoding` belong to the server, and setting them does nothing. A line break in a header's value is sent as a space, so nothing a client supplies can add a header. The http code is a number from 100 to 599: written out, it is checked while transpiling; from a slot, `set the http code` fails while running when it is out of range, and `respond with status`, which never fails, sends 500.
+
+**Where the statements go.** `open port` takes a number, an integer slot, or text from the environment, and can stand anywhere; a program that opens a port must have an `on request` block. That block stands at the top level, outside every other block, and requests are answered from its line on: one that arrives earlier waits until the program has reached it. So the slots the block uses are the ones assigned above it, as with a non-blocking block (3.15), and the block can't free them. `respond`, `set the http code` and `set the … header` go in the request's own block, not in a non-blocking block inside it, and not in a loop, where one could run twice or not at all; `the` works in such a block too.
+
+**Ports and handling.** A program has at most one `on request` block, and it serves every open port; `the port` tells which port a request arrived on. Each request runs as its own context, so a slow request never holds up the others, and the lock rules in 3.15 apply to slots that requests share with each other or with the main program. Opening a port that is already in use fails while running. A program that opens a port keeps serving after its last line until it is stopped, with Ctrl+C or the signal a process manager sends to stop a program. It then takes no new connections, answers the requests that have arrived whole, lets the ones in progress finish, and exits with code 0. A second Ctrl+C stops it at once. At most 1,024 requests are handled at a time (3.15); more wait their turn.
 
 **HTTPS.** A port serves HTTPS when `open port` names a certificate and key, using the Mbed TLS library in the TLS kit (3.27):
 
@@ -1047,7 +1053,7 @@ share tasks from '~/shared/logging.fest' with all
 
 ### 3.27 Kits
 
-The runtime is in parts. `libfestrt` holds what every program needs: text, numbers, files, input, the environment, things and groups with their JSON form, random values, and non-blocking blocks. Each larger part is a kit, a static library of its own, so a program, or another program that Festina is embedded in, carries only the kits it uses.
+The runtime is in parts. `libfestrt` holds what every program needs: text, numbers, files, input, the environment, things and groups, random values, and non-blocking blocks. Each larger part is a kit, a static library of its own, so a program, or another program that Festina is embedded in, carries only the kits it uses.
 
 | Kit | What it holds | Statements that need it |
 | --- | --- | --- |
@@ -1055,6 +1061,7 @@ The runtime is in parts. `libfestrt` holds what every program needs: text, numbe
 | `tls` | Encryption, with the Mbed TLS library | `open port … with certificate`, a `request` to an `https://` address, and an encrypted PostgreSQL connection |
 | `postgres` | The PostgreSQL client | `connect to postgres`, and `query` on such a connection (3.18) |
 | `sqlite` | The SQLite library | `connect to sqlite`, and `query` on such a connection (3.18) |
+| `json` | Reading and writing JSON | Anything that turns a thing or a group into text or back (3.21): `set … from` between text and a thing or group, and `print`, `write`, `append`, `respond with` and `request … with` given a thing or a group |
 
 More kits follow the same pattern as they are built, such as one for drawing windows and one for sound.
 
@@ -1076,7 +1083,7 @@ use kit postgres
 
 **What a kit changes.** Nothing in the language, in .festl or in FNB: the same statements compile to the same opcodes. Kits decide what is linked. `festina` itself holds every kit, so running a program and compiling it check the same rules and behave the same.
 
-**Mistakes caught by the transpiler.** A `use kit` with no name, with more than one, or with a name that is no kit: `app.fuse, line 4: "sound" is no kit. The kits are http, tls, postgres and sqlite.` A kit named twice. A statement that needs a kit the .fuse file doesn't use.
+**Mistakes caught by the transpiler.** A `use kit` with no name, with more than one, or with a name that is no kit: `app.fuse, line 4: "sound" is no kit. The kits are http, tls, postgres, sqlite and json.` A kit named twice. A statement that needs a kit the .fuse file doesn't use.
 
 ## 4. Opcode categories and keyword registry
 
@@ -1275,7 +1282,7 @@ typedef struct {
 - A text constant packs its offset into the constant-data section in the low 32 bits and its length in bytes in the high 32 bits. Constant text is UTF-8 with no terminator.
 - An integer constant is a 64-bit two's-complement number, a decimal constant is an IEEE 754 double, and a boolean constant is 0 or 1.
 - In the instruction flags, bit 0 says the instruction's value operand is a constant rather than a slot ID, and bit 1 says the value is an integer slot to be widened to a decimal.
-- Bits 4 to 7 of the flags say where a text value comes from when it is neither: 0 for a slot or a constant, and 1 for an environment variable, whose name is the operand, as a text constant. MEMORY\_SET\_TEXT, the CONVERT opcodes that read text, and PRINT\_TEXT take one; so `get port from env` is a place a value comes from, not an instruction of its own. The other sources of 3.16 to 3.25 get their numbers when they are built.
+- Bits 4 to 7 of the flags say where a text value comes from when it is neither: 0 for a slot or a constant, and 1 for an environment variable, whose name is the operand, as a text constant. 2 to 10 are the properties of the request being answered (3.16): 2 the method, 3 the path, 4 the query, 5 a parameter, 6 a header, 7 the protocol, 8 the body, 9 the address and 10 the port; the operand is the name for a parameter or a header, a text constant that is one plain word, and 0 for the rest. MEMORY\_SET\_TEXT, the CONVERT opcodes that read text, PRINT\_TEXT, RESPOND\_TEXT, SET\_HEADER and the opcodes that take a whole number take one; so `get port from env` and `the path` are places a value comes from, not instructions of their own. The other sources of 3.18 to 3.25 get their numbers when they are built.
 
 ### 5.4 Conditions
 
@@ -1291,7 +1298,7 @@ WHILE uses the same condition list, and its END jumps back to test the condition
 
 A comparison of an integer with a decimal uses the decimal opcode. An integer slot sets its widening bit; a whole number written in the source is stored as a decimal constant, so a constant never sets one. A text constant is packed as in MEMORY\_SET\_TEXT.
 
-In a condition, bits 20 to 23 of the comparison operand say where the left value comes from and bits 24 to 27 the right, numbered as in an instruction's flags (5.6): 1 is an environment variable, whose name is that side's operand.
+In a condition, bits 20 to 23 of the comparison operand say where the left value comes from and bits 24 to 27 the right, numbered as in an instruction's flags (5.6): 1 is an environment variable, whose name is that side's operand, and 2 to 10 a property of the request.
 
 `input remains` is a condition with no values: its comparison operand holds INPUT\_REMAINS, and its two value operands are zero. `env has <name>` holds ENV\_HAS, with the name as its left operand, a text constant, and zero as its right.
 
@@ -1354,6 +1361,7 @@ This is the master list of FNB opcodes; the dispatch table and every example fol
 | Input | 0x0A | READ\_INPUT\_TEXT 1, READ\_INPUT\_INTEGER 2, READ\_INPUT\_DECIMAL 3, READ\_INPUT\_BOOLEAN 4, PRINT\_INPUT\_LINE 5, INPUT\_REMAINS 6 |
 | Environment | 0x0B | ENV\_HAS 1 |
 | Concurrency | 0x0C | NONBLOCKING 1, WAIT 2, LOCK 3, UNLOCK 4 |
+| Network | 0x0D | OPEN\_PORT 0x01, ON\_REQUEST 0x02, SET\_STATUS 0x05, SET\_HEADER 0x06; RESPOND\_TEXT 0x11, RESPOND\_TEXT\_CONSTANT 0x12, RESPOND\_TEXT\_PARTS 0x13, RESPOND\_INTEGER 0x14, RESPOND\_DECIMAL 0x15 and RESPOND\_BOOLEAN 0x16, each 0x0910 above the PRINT opcode for the same value; RESPOND\_FILE 0x19, RESPOND\_STATUS 0x1A. 0x03 and 0x04 are kept for ON\_ROUTE and USE\_ROUTE |
 
 The other families get their numbers when they are built.
 
@@ -1373,6 +1381,11 @@ The other families get their numbers when they are built.
 | NONBLOCKING | None; closed by END |
 | WAIT | The index of the NONBLOCKING instruction it waits for |
 | LOCK, UNLOCK | One or more slots |
+| OPEN\_PORT, SET\_STATUS, RESPOND\_STATUS | A whole number: an integer slot; a constant, with the constant flag; or text from the environment or the request, converted when it runs |
+| ON\_REQUEST | None; closed by END |
+| SET\_HEADER | The header's name as a text constant, then its value: a text slot, a constant, or text from the environment or the request |
+| The RESPOND opcodes for a value | As the PRINT opcode for the same value |
+| RESPOND\_FILE | The path, as a text constant |
 | ELSE, END | None |
 
 A part's first operand is its kind: 0 for a text constant, or the type code of a slot whose value is converted to text. Its second is the constant or the slot. A `set … to` that puts an integer slot into a decimal slot is CONVERT\_INTEGER\_TO\_DECIMAL, and a `set … from` between slots of one type is a MEMORY\_SET. A decimal arithmetic opcode whose value is an integer slot sets flag bit 1.
@@ -1493,6 +1506,20 @@ report.fest, line 12: can't convert 'abc' to an integer.
 | A use of a slot that another context can meet, outside a lock (3.15) | `$total can be used by another context at the same time, so lock it first.` |
 | A slot freed or cleared while a block that uses it may be running | `a block that uses $page may still be running; wait for it first.` |
 | `env has` without exactly one name after it | `"env has" needs one name.` |
+| A request property read, a `respond`, or the http code or a header set outside `on request` | `a request's properties, such as "the path", can only be read inside "on request".`, `"respond" only works inside "on request".` or `the http code and headers can only be set inside "on request".` |
+| A `respond`, or the http code or a header set, in a non-blocking block inside `on request` | `"respond" can't be inside a non-blocking block: the request's own block responds.` or `the http code and headers can't be set inside a non-blocking block.` |
+| A path through `on request` with no response, reported at its `end` | `"on request" doesn't respond on every path.` |
+| A `respond` where a response has been sent, or may have been | `this request has already been responded to.` or `this request might already have been responded to.` |
+| A `respond` inside a loop | `a "respond" inside a loop could run more than once, or not at all.` |
+| The http code or a header set after the response | `the http code and headers must be set before the response.` |
+| A second `on request`, or one inside another block | `a program has one "on request" block, and it is on line 6.` or `"on request" can't be inside another block.` |
+| `open port` in a program with no `on request` | `a program that opens a port needs an "on request" block to answer what arrives.` |
+| `open port`, `respond with status` or `set the http code` without a whole number | `"open port" needs a whole number.` or `"open port" needs a whole number, but $rate is a decimal.` |
+| A port or an http code written out, and out of range | `a port is a number from 1 to 65535.` or `an http code is a number from 100 to 599.` |
+| `respond` without `with`, without a value, or `respond with file` without a path | `"respond" needs "with": a value, "status" and a number, or "file" and a path.`, `"respond with" needs a value.` or `"respond with file" needs a path.` |
+| A file slot after `respond with` | `$log is a file slot. To send a file, use "respond with file" and its path.` |
+| A header's name that isn't one plain word, or a value that isn't text | `"bad:name" can't be a header's name.` or `a header's value is text, but $rate is a decimal.` |
+| A value that starts with a word of the language that begins a kind of value not built yet | `"the" starts a kind of value that can't be transpiled yet. If it is meant as text, put the text in single quotes.` |
 | `input remains` with more beside it | `"input remains" takes nothing else.` |
 | A boolean compared by size | `booleans can only be compared with "equals" or "does not equal".` |
 
@@ -1535,6 +1562,7 @@ report.fest, line 12: can't convert 'abc' to an integer.
 | A WAIT that doesn't name an earlier NONBLOCKING block started by the same context and already closed | `WAIT names no block this context started.` |
 | A slot from outside a NONBLOCKING block freed or cleared inside it | `memory 2 was assigned outside this block.` |
 | A LOCK, UNLOCK or WAIT that breaks a rule of 3.15 | `LOCK while memory 2 is locked.`, `LOCK names memory 2 twice.`, `memory 2 isn't locked here.`, `memory 2 was locked outside this block.`, `memory 2 is still locked where this block ends.`, `memory 2 is locked and never unlocked.` or `WAIT while memory 2 is locked.` |
+| A request opcode that breaks a rule of 3.16 | `RESPOND_TEXT belongs inside ON_REQUEST, and not in a block inside it.`, `a request must get one response on every path.`, `SET_STATUS comes after the response.`, `a program has one ON_REQUEST, outside every block.` or `OPEN_PORT in a program with no ON_REQUEST.` |
 | A use of a shared slot outside a lock, or a slot freed under a block that uses it | `memory 2 can be used by another context at the same time, and isn't locked.` or `a block that uses memory 2 may still be running.` |
 | A slot that branches leave with different types, or whose state changes across a loop body or a non-blocking block | `memory 2 has a different state on each path.` |
 
@@ -1548,6 +1576,8 @@ report.fest, line 12: can't convert 'abc' to an integer.
 | Dividing by zero | `can't divide by zero.` |
 | Reading input when none remains | `there is no more input to read.` |
 | Every context waiting, with nothing left that could end a wait | `the program is waiting for something that can never happen.` |
+| A port that can't be opened | `can't open port 8080: it is already in use.`, `can't open port 80: permission was denied.` or `a port is a number from 1 to 65535, not 70000.` |
+| An http code out of range, from a slot | `an http code is a number from 100 to 599, not 700.` |
 | An environment variable that exists twice, differing only in case | `the environment has both PORT and port, which differ only in case.` |
 | A file that can't be read | `can't read notes.txt: it doesn't exist.` |
 | A file that can't be written | `can't write reports/notes.txt: its folder doesn't exist.` |
@@ -1625,11 +1655,13 @@ The prototype compiles the main program as one function, and each non-blocking b
 
 The backend uses only LLVM's C API, with no C++ bridge: ORC LLJIT from `llvm-c/LLJIT.h` for JIT, `LLVMRunPasses` with `default<O2>` for optimization, and `LLVMTargetMachineEmitToFile` for AOT object files, which the system linker then links into an executable.
 
-**Native executables.** `--compile` writes the program as one object file, with a `main` that runs it, and links that with `libfestrt.a`, the runtime as a static library, which sits in the same folder as the `festina` executable. The link is done by the system's C compiler driver, `cc`, so `--compile` needs one installed; it links the system's thread library too, for the file pool of 6.6. Each kit the program uses (3.27) is one more static library beside `festina`, named `libfestkit_http.a`, `libfestkit_tls.a`, `libfestkit_postgres.a` and `libfestkit_sqlite.a`, and only those are linked. `libfestrt` reaches a kit only through the functions compiled code calls, so a program that uses no kit links none, and another program can embed `libfestrt` with just the kits it needs. JIT code is tuned to the processor it runs on; a compiled executable is built for the platform's baseline processor, so it runs on any machine of the same kind. The object file is position-independent, as current linkers expect.
+**Native executables.** `--compile` writes the program as one object file, with a `main` that runs it, and links that with `libfestrt.a`, the runtime as a static library, which sits in the same folder as the `festina` executable. The link is done by the system's C compiler driver, `cc`, so `--compile` needs one installed; it links the system's thread library too, for the file pool of 6.6. Each kit the program uses (3.27) is one more static library beside `festina`, named `libfestkit_http.a`, `libfestkit_tls.a`, `libfestkit_postgres.a`, `libfestkit_sqlite.a` and `libfestkit_json.a`, and only those are linked. `libfestrt` reaches a kit only through the functions compiled code calls, so a program that uses no kit links none, and another program can embed `libfestrt` with just the kits it needs. JIT code is tuned to the processor it runs on; a compiled executable is built for the platform's baseline processor, so it runs on any machine of the same kind. The object file is position-independent, as current linkers expect.
 
 ### 6.6 Non-blocking execution
 
-**What is built.** Each NONBLOCKING block compiles to a coroutine of its own, and so does the main program when it holds any concurrency opcode; a program without one compiles as a plain function. A coroutine's slots live in its frame, and a block reaches the slots of the contexts around it through pointers handed to it when it starts. Starting a block calls it, and it runs until its first wait. `libfestrt` keeps a queue of contexts that are ready to go on and resumes them one at a time, so compiled code never runs on two threads at once. A file read or written by path inside a block is handed to a small pool of threads, sized to the processor's cores and started on first use, and the block goes back on the queue when the work is done. The pool works on a copy of the text it writes, and what it reads goes into the slot once the block is resumed, so no thread but the program's own touches a slot. LOCK is a record of which slots are held, each known by where it is kept, which is one place for every context that shares it; LOCK takes all its slots or none, and a context that finds one held waits, in the order the contexts asked, until an UNLOCK frees what it needs. A context that reaches its end pauses until the blocks it started have ended, and only then gives up its frame. The pool uses the operating system's own threads, so nothing new is linked. Sockets, and the event system that watches them, come with ports.
+**What is built.** Each NONBLOCKING block compiles to a coroutine of its own, and so does the main program when it holds any concurrency opcode; a program without one compiles as a plain function. A coroutine's slots live in its frame, and a block reaches the slots of the contexts around it through pointers handed to it when it starts. Starting a block calls it, and it runs until its first wait. `libfestrt` keeps a queue of contexts that are ready to go on and resumes them one at a time, so compiled code never runs on two threads at once. A file read or written by path inside a block is handed to a small pool of threads, sized to the processor's cores and started on first use, and the block goes back on the queue when the work is done. The pool works on a copy of the text it writes, and what it reads goes into the slot once the block is resumed, so no thread but the program's own touches a slot. LOCK is a record of which slots are held, each known by where it is kept, which is one place for every context that shares it; LOCK takes all its slots or none, and a context that finds one held waits, in the order the contexts asked, until an UNLOCK frees what it needs. A context that reaches its end pauses until the blocks it started have ended, and only then gives up its frame. The pool uses the operating system's own threads, so nothing new is linked.
+
+**Serving.** The http kit (3.27) holds the sockets and the event system that watches them, which on Linux is epoll. `libfestrt` knows none of it: the kit hands it one function to call when no context is ready, and that function accepts connections, reads requests and writes responses, all on the program's own thread. The ON\_REQUEST block compiles to a coroutine, as a non-blocking block does, and the kit starts it once for each request that has arrived whole; the request's properties are read from the bytes it arrived in. A response is handed to the kit and goes out as the client takes it, so a handler never waits for a slow client. `respond with file` has the file read by the pool while the handler is paused. The main program doesn't end while a port is open: the kit holds it as a block it had started would.
 
 **Routes.** Each ON\_ROUTE block compiles to a private function, and USE\_ROUTE to a matcher the compiler writes out as native code from the program's routes: it walks the path piece by piece, tries exact pieces before parameters, and calls the one function that matches, or responds with 404. No routing table is looked up while running, and no pattern library is used.
 
@@ -1697,6 +1729,8 @@ print get memory 1 as an integer
 The output keeps instruction order, memory IDs, types, literal values, comparisons, logical operations and control flow. A one-statement `if`, `else`, `while`, `for each`, `without blocking` or `attempt` body comes out on the same line, and a longer body, an empty one, or one that is itself a block as `start` … `end`, indented by 4 spaces. An `else` that holds nothing but an `if` comes out as `else if`. Keywords come out in lowercase. Names and comments come back only when debug metadata kept them; block labels never do.
 
 **Values.** Text comes out unquoted when that reads back the same, as in `set memory 2 to Hello World`. It is put in single quotes when it is empty, starts or ends with a space, holds a tab, a `$`, or an apostrophe at the start of a word, or starts with a word that would be read as something else (`get`, `memory`, `block`, `input` or `file`). Text in a condition is always quoted. Text with a line break comes out as a block quote, and so does every text built from parts, with literal braces doubled. A decimal always shows a decimal point, as in `2.0`, and is written in full, never in scientific form, with the fewest digits that read back as the same number.
+
+**Text that reads as something else.** Text that starts with `the` or `status` comes out in single quotes, as text that starts with `get` or `file` does, so it reads back as text and not as a request's property or a status.
 
 **Labels.** FNB keeps no labels, so a non-blocking block that some `wait for` names gets one made from its place among the program's non-blocking blocks: `block_1` for the first, `block_2` for the second, and so on, written after `start`, after `end` and after `wait for`. A block nothing waits for gets no label.
 
@@ -1831,7 +1865,7 @@ Run it from source with `festina example.fest` or from FNB with `festina example
 | Ports | One on request block for every open port; requests run at the same time; serves until stopped |
 | Routes | on route \<path> blocks outside on request, chosen by use route; :name pieces are parameters; 404 when none matches; the route responds |
 | Programs of several files | A .fuse file includes .fest files and says which share memory and tasks; each file's names are its own otherwise; fused into one program before phase 1 |
-| Kits | The runtime's larger parts are separate static libraries: http, tls, postgres and sqlite. A .fuse file names them with `use kit`, or `auto kit` to have them worked out; a program without a .fuse file gets the kits its statements need |
+| Kits | The runtime's larger parts are separate static libraries: http, tls, postgres, sqlite and json. A .fuse file names them with `use kit`, or `auto kit` to have them worked out; a program without a .fuse file gets the kits its statements need |
 | HTTPS | Built in with Mbed TLS: open port N with certificate \<path> and key \<path>, PEM files reloaded when they change; a reverse proxy still works |
 | Environment names | Ignore case; missing reads as empty text; env has \<name> tests for one |
 | Databases | One at a time: connect to sqlite \<path> or postgres \<connection string>; query runs SQL |

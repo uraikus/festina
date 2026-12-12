@@ -1,0 +1,28 @@
+assign $a as text
+print the path
+respond with hello
+set the http code to 500
+open port 8080
+on request start
+    while the path equals '/loop' do respond with again
+    if the path equals '/a' then respond with a
+    set the x header to late
+    respond with b
+    respond with c
+    without blocking start inner
+        print the method
+        respond with status 200
+        set the http code to 201
+    end inner
+end
+on request start
+    if the path equals '/a' then respond with a
+    else if the path equals '/b' then start
+        respond with status 200
+    end
+end
+if $a equals '' then start
+    on request start
+        respond with x
+    end
+end

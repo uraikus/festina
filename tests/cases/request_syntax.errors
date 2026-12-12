@@ -1,0 +1,11 @@
+request_syntax.fest, line 3: "open port" needs a whole number.
+request_syntax.fest, line 4: "open port" needs a whole number, but $d is a decimal.
+request_syntax.fest, line 5: "open port" needs a whole number.
+request_syntax.fest, line 6: "respond" needs "with": a value, "status" and a number, or "file" and a path.
+request_syntax.fest, line 7: "respond with" needs a value.
+request_syntax.fest, line 8: "respond with status" needs a whole number.
+request_syntax.fest, line 9: "respond with status" needs a whole number, but $t is text.
+request_syntax.fest, line 10: "respond with file" needs a path.
+request_syntax.fest, line 11: "set the http code" needs a whole number, but $t is text.
+request_syntax.fest, line 12: "bad:name" can't be a header's name.
+request_syntax.fest, line 13: a header's value is text, but $d is a decimal.

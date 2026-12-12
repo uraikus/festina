@@ -32,7 +32,21 @@ typedef enum {
  * bits 4 to 7 of an instruction's flags, and bits 20 to 23 (left) and 24 to
  * 27 (right) of a condition's comparison operand (5.4 and 5.6). */
 #define FNB_SOURCE_ENV 1 /* an environment variable; the operand is its name */
-#define FNB_VALUE_FROM_ENV (FNB_SOURCE_ENV << 4)
+/* A property of the request being answered (3.16). The operand is the
+ * name for a parameter or a header, and 0 for the others. */
+#define FNB_SOURCE_METHOD 2
+#define FNB_SOURCE_PATH 3
+#define FNB_SOURCE_QUERY 4
+#define FNB_SOURCE_PARAMETER 5
+#define FNB_SOURCE_HEADER 6
+#define FNB_SOURCE_PROTOCOL 7
+#define FNB_SOURCE_BODY 8
+#define FNB_SOURCE_ADDRESS 9
+#define FNB_SOURCE_PORT 10
+#define FNB_SOURCE_LAST 10
+#define FNB_VALUE_SOURCE_SHIFT 4
+#define FNB_VALUE_SOURCE_MASK 0x00F0
+#define FNB_VALUE_FROM_ENV (FNB_SOURCE_ENV << FNB_VALUE_SOURCE_SHIFT)
 #define FNB_LEFT_SOURCE_SHIFT 20
 #define FNB_RIGHT_SOURCE_SHIFT 24
 
@@ -107,8 +121,23 @@ typedef enum {
     OP_NONBLOCKING = 0x0C01, /* opens a non-blocking block, which END closes */
     OP_WAIT = 0x0C02,        /* its operand is the index of a NONBLOCKING instruction */
     OP_LOCK = 0x0C03,        /* its operands are slots */
-    OP_UNLOCK = 0x0C04
+    OP_UNLOCK = 0x0C04,
+    OP_OPEN_PORT = 0x0D01,
+    OP_ON_REQUEST = 0x0D02, /* opens the request block, which END closes */
+    OP_SET_STATUS = 0x0D05,
+    OP_SET_HEADER = 0x0D06,
+    OP_RESPOND_TEXT = 0x0D11, /* the RESPOND opcodes follow the PRINT ones */
+    OP_RESPOND_TEXT_CONSTANT = 0x0D12,
+    OP_RESPOND_TEXT_PARTS = 0x0D13,
+    OP_RESPOND_INTEGER = 0x0D14,
+    OP_RESPOND_DECIMAL = 0x0D15,
+    OP_RESPOND_BOOLEAN = 0x0D16,
+    OP_RESPOND_FILE = 0x0D19,
+    OP_RESPOND_STATUS = 0x0D1A
 } Opcode;
+
+/* What turns a PRINT opcode into the RESPOND opcode for the same value. */
+#define OP_RESPOND_FROM_PRINT (OP_RESPOND_TEXT - OP_PRINT_TEXT)
 
 #define OP_CONVERT_PAIR(source, target) (OP_CONVERT + (source) * 16 + (target))
 #define OP_COMPARE_AS(comparison, type) (OP_COMPARE + (comparison) * 16 + (type))
@@ -193,6 +222,11 @@ const char *fnb_opcode_name(uint16_t opcode);
 
 /* What an instruction does with a slot. */
 typedef enum { FNB_USE_READ, FNB_USE_WRITE, FNB_USE_ASSIGN, FNB_USE_RELEASE } FnbUse;
+
+/* Whether the instruction reads a property of the request, and whether
+ * `name` can be the name of a header or a parameter. */
+bool fnb_reads_request(uint16_t opcode, uint16_t flags, const uint64_t *operands, size_t count);
+bool fnb_request_name(const char *name, size_t length);
 
 /* Calls `visit` for each slot an instruction reads or changes. The slots
  * LOCK and UNLOCK name aren't uses. */

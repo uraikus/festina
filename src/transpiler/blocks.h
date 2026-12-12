@@ -16,12 +16,14 @@ typedef enum {
     BLOCK_ELSE,      /* the `else` of the innermost open `if` */
     BLOCK_WHILE,     /* a `while`; from..to are its condition's tokens */
     BLOCK_NONBLOCKING, /* `without blocking`; from..to is its label's token, if any */
-    BLOCK_OTHER,     /* a block this build can't compile yet, such as `on request start` */
+    BLOCK_REQUEST,   /* `on request start` */
+    BLOCK_OTHER,     /* a block this build can't compile yet, such as `on route … start` */
     BLOCK_STATEMENT, /* a statement that starts at tokens[from] */
     BLOCK_END_LINE,  /* an `end` line, as written; closes nothing by itself */
     BLOCK_CLOSE_IF,  /* an `if`, with any `else`, is complete */
     BLOCK_CLOSE_WHILE,
     BLOCK_CLOSE_NONBLOCKING,
+    BLOCK_CLOSE_REQUEST,
     BLOCK_CLOSE_OTHER
 } BlockEventKind;
 

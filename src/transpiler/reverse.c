@@ -236,7 +236,7 @@ static bool plain(const char *text, size_t length)
             return false; /* it would open a quote */
         }
     }
-    static const char *const taken[] = {"get", "memory", "block", "input", "file"};
+    static const char *const taken[] = {"get", "memory", "block", "input", "file", "the", "status"};
     for (size_t i = 0; i < sizeof taken / sizeof taken[0]; i++) {
         if (word_is(text, length, taken[i])) {
             return false;
@@ -356,6 +356,38 @@ static void put_env_read(Reverser *r, uint64_t packed)
     put_text(&r->output, " from env");
 }
 
+/* A value read from outside the program: an environment variable, or a
+ * property of the request (3.16). */
+static void put_source_read(Reverser *r, unsigned source, uint64_t packed)
+{
+    static const char *const words[] = {
+        [FNB_SOURCE_METHOD] = "the method",     [FNB_SOURCE_PATH] = "the path",
+        [FNB_SOURCE_QUERY] = "the query",       [FNB_SOURCE_PROTOCOL] = "the protocol",
+        [FNB_SOURCE_BODY] = "the body",         [FNB_SOURCE_ADDRESS] = "the address",
+        [FNB_SOURCE_PORT] = "the port",
+    };
+    if (source == FNB_SOURCE_ENV) {
+        put_env_read(r, packed);
+    } else if (source == FNB_SOURCE_PARAMETER || source == FNB_SOURCE_HEADER) {
+        size_t length;
+        const char *name = fnb_constant_text(r->program, packed, &length);
+        put_text(&r->output, "the ");
+        put(&r->output, name, length); /* the loader has checked it is one plain word */
+        put_text(&r->output, source == FNB_SOURCE_HEADER ? " header" : " parameter");
+    } else if (source <= FNB_SOURCE_LAST && words[source] != NULL) {
+        put_text(&r->output, words[source]);
+    }
+}
+
+/* The source the instruction's flags name; 0 for none. */
+static unsigned source_of(const FnbInstruction *instruction)
+{
+    return (unsigned)(instruction->flags & FNB_VALUE_SOURCE_MASK) >> FNB_VALUE_SOURCE_SHIFT;
+}
+
+/* The one operand of OPEN_PORT, SET_STATUS and RESPOND_STATUS. */
+static void put_number(Reverser *r, const FnbInstruction *instruction);
+
 /* A text constant as a whole value after `set … to` or `print`. */
 static void put_text_value(Reverser *r, const FnbInstruction *instruction, uint64_t packed)
 {
@@ -417,8 +449,8 @@ static void put_condition(Reverser *r, const FnbInstruction *instruction)
             bool widen = (comparison & (side == 0 ? FNB_LEFT_WIDEN : FNB_RIGHT_WIDEN)) != 0;
             unsigned source = (unsigned)(
                 (comparison >> (side == 0 ? FNB_LEFT_SOURCE_SHIFT : FNB_RIGHT_SOURCE_SHIFT)) & 0xF);
-            if (source == FNB_SOURCE_ENV) {
-                put_env_read(r, value);
+            if (source != 0) {
+                put_source_read(r, source, value);
             } else if (constant) {
                 put_constant(r, value, type, false); /* text in a condition is quoted */
             } else {
@@ -438,8 +470,8 @@ static void put_value(Reverser *r, const FnbInstruction *instruction, unsigned t
                       bool may_be_plain)
 {
     uint64_t value = fnb_operand(instruction, 1);
-    if (instruction->flags & FNB_VALUE_FROM_ENV) {
-        put_env_read(r, value);
+    if (source_of(instruction) != 0) {
+        put_source_read(r, source_of(instruction), value);
     } else if (instruction->flags & FNB_VALUE_CONSTANT) {
         put_constant(r, value, type, may_be_plain);
     } else {
@@ -498,14 +530,49 @@ static void put_statement(Reverser *r, const FnbInstruction *instruction)
         put_set(r, instruction, " from ");
         put_value(r, instruction, low >> 4, false);
         return;
+    case OP_OPEN_PORT >> 8:
+        if (opcode == OP_OPEN_PORT) {
+            put_text(&r->output, "open port ");
+            put_number(r, instruction);
+            return;
+        }
+        if (opcode == OP_SET_STATUS) {
+            put_text(&r->output, "set the http code to ");
+            put_number(r, instruction);
+            return;
+        }
+        if (opcode == OP_SET_HEADER) {
+            size_t length;
+            const char *name = fnb_constant_text(r->program, first, &length);
+            put_text(&r->output, "set the ");
+            put(&r->output, name, length);
+            put_text(&r->output, " header to ");
+            put_value(r, instruction, FNB_TEXT, true);
+            return;
+        }
+        if (opcode == OP_RESPOND_STATUS) {
+            put_text(&r->output, "respond with status ");
+            put_number(r, instruction);
+            return;
+        }
+        if (opcode == OP_RESPOND_FILE) {
+            put_text(&r->output, "respond with file ");
+            put_literal(r, first, true);
+            return;
+        }
+        /* The other RESPOND opcodes are written as their PRINT twins are. */
+        opcode -= OP_RESPOND_FROM_PRINT;
+        put_text(&r->output, "respond with ");
+        goto shown;
     case OP_PRINT_TEXT >> 8:
         put_text(&r->output, "print ");
+    shown:
         if (opcode == OP_PRINT_TEXT_CONSTANT) {
             put_text_value(r, instruction, first);
         } else if (opcode == OP_PRINT_TEXT_PARTS) {
             put_block_quote(r, instruction, 0, NULL);
-        } else if (instruction->flags & FNB_VALUE_FROM_ENV) {
-            put_env_read(r, first);
+        } else if (source_of(instruction) != 0) {
+            put_source_read(r, source_of(instruction), first);
         } else {
             put_read(r, first,
                      opcode == OP_PRINT_INTEGER   ? FNB_INTEGER
@@ -570,12 +637,25 @@ static void put_statement(Reverser *r, const FnbInstruction *instruction)
     }
 }
 
+static void put_number(Reverser *r, const FnbInstruction *instruction)
+{
+    uint64_t value = fnb_operand(instruction, 0);
+    if (source_of(instruction) != 0) {
+        put_source_read(r, source_of(instruction), value);
+    } else if (instruction->flags & FNB_VALUE_CONSTANT) {
+        put_integer(r, value);
+    } else {
+        put_read(r, value, FNB_INTEGER);
+    }
+}
+
 /* ---- Blocks ---- */
 
 static bool opens_block(const Reverser *r, size_t index)
 {
     uint16_t opcode = fnb_instruction(r->program, index).opcode;
-    return opcode == OP_IF || opcode == OP_WHILE || opcode == OP_NONBLOCKING;
+    return opcode == OP_IF || opcode == OP_WHILE || opcode == OP_NONBLOCKING ||
+           opcode == OP_ON_REQUEST;
 }
 
 /* Writes what follows `then`, `do` or `else` for a body that runs from
@@ -658,7 +738,8 @@ static bool pair_blocks(Reverser *r)
         uint16_t opcode = fnb_instruction(r->program, i).opcode;
         r->else_at[i] = SIZE_MAX;
         r->end_at[i] = SIZE_MAX;
-        if (opcode == OP_IF || opcode == OP_WHILE || opcode == OP_NONBLOCKING) {
+        if (opcode == OP_IF || opcode == OP_WHILE || opcode == OP_NONBLOCKING ||
+            opcode == OP_ON_REQUEST) {
             open[depth++] = i;
         } else if (opcode == OP_ELSE && depth > 0) {
             r->else_at[open[depth - 1]] = i;
@@ -694,6 +775,19 @@ static void write_program(Reverser *r)
             frame->end = r->end_at[i];
             frame->label = 0;
             open_body(r, frame, i + 1, r->else_at[i] != SIZE_MAX ? r->else_at[i] : r->end_at[i]);
+            break;
+        }
+        case OP_ON_REQUEST: {
+            if (r->end_at[i] == SIZE_MAX) {
+                break; /* the loader rules this out */
+            }
+            begin(r);
+            put_text(&r->output, "on request start\n");
+            Frame *frame = &r->frames[r->frame_count++];
+            frame->end = r->end_at[i];
+            frame->label = 0;
+            frame->block = true;
+            r->depth++;
             break;
         }
         case OP_NONBLOCKING: {

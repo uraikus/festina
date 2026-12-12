@@ -1,0 +1,76 @@
+comment a server that answers in every way the language has
+assign $hits as an integer
+assign $page as text
+set $page to block quote
+<h1>It works</h1>
+end quote
+write $page to file serve_basic.html
+open port get FESTINA_TEST_HTTP_PORT from env
+
+on request start
+    assign $mine as an integer
+    lock $hits
+    add 1 to $hits
+    set $mine to $hits
+    unlock $hits
+    if the path equals '/hello' then respond with Hello
+    else if the path equals '/count' then respond with $mine
+    else if the path equals '/echo' then respond with the body
+    else if the path equals '/who' then start
+        assign $name as text
+        set $name to the name parameter
+        if $name equals '' then set $name to nobody
+        respond with block quote
+        Hello, $name!
+        You sent $mine requests so far.
+        end quote
+        free $name
+    end
+    else if the path equals '/about' then start
+        print the method
+        print the path
+        print the query
+        print the protocol
+        print the address
+        if the port equals get FESTINA_TEST_HTTP_PORT from env then print 'the port matches'
+        print the x-test header
+        print the missing header
+        respond with the X-Test header
+    end
+    else if the path equals '/page' then respond with file serve_basic.html
+    else if the path equals '/missing' then respond with file serve_nothing_here.html
+    else if the path equals '/folder' then respond with file .
+    else if the path equals '/made' then start
+        set the http code to 201
+        set the location header to /made/7
+        set the content-type header to application/json
+        set the Content-Type header to text/csv
+        set the content-length header to 999
+        respond with 'a,b'
+    end
+    else if the path equals '/code' then start
+        assign $code as an integer
+        set $code from the code parameter
+        respond with status $code
+        free $code
+    end
+    else if the path equals '/slow' then start
+        comment the request waits for a file, and the others go on meanwhile
+        without blocking start reader
+            assign $read as text
+            set $read from file serve_basic.html
+            free $read
+        end reader
+        wait for reader
+        respond with waited
+    end
+    else if the path equals '/reflect' then start
+        comment what a client sends can't add lines to the response's headers
+        set the x-reflect header to the v parameter
+        respond with reflected
+    end
+    else if the method equals 'DELETE' then respond with status 204
+    else respond with status 404
+    free $mine
+end
+print serving

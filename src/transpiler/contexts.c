@@ -7,6 +7,10 @@
 
 #define NOWHERE SIZE_MAX
 
+/* The key, among the blocks that may be running, for whether the request
+ * being followed has had its response. It is no block's number. */
+#define RESPONDED UINT32_MAX
+
 /* A context is numbered 0 for the main program, and a block's index plus
  * one for a non-blocking block. A block always has a higher number than
  * the context that starts it. */
@@ -23,6 +27,8 @@ struct ContextBlock {
     uint32_t first_child; /* the blocks it starts itself, as contexts; 0 ends the list */
     uint32_t next_sibling;
     bool multi; /* a new run can start while an earlier one is still going */
+    bool request; /* the `on request` block: a run for each request, from its
+                     `end` until the program stops */
     size_t open_from; /* where the range still open began, or NOWHERE */
     Range *ranges;
     size_t range_count, range_capacity;
@@ -172,6 +178,13 @@ static void running_problem(void *context, FlowProblem problem, uint32_t key, ui
     if (problem == FLOW_CONFLICT) {
         return;
     }
+    if (key == RESPONDED) {
+        /* A response inside a loop could be sent twice, or not at all. */
+        if (after != FLOW_NONE) {
+            report(c, CONTEXT_RESPOND_IN_LOOP, c->now, 0, 0, 0);
+        }
+        return;
+    }
     (void)before;
     if (grow(c, &c->pending, c->pending_count + 1, &c->pending_capacity, sizeof *c->pending)) {
         c->pending[c->pending_count++] = key;
@@ -264,6 +277,14 @@ static void close_block(Contexts *c, ContextFrame *frame)
     ContextBlock *block = &c->blocks[context - 1];
     close_part(c, frame);
     c->held_count = frame->held_start;
+    if (block->request) {
+        /* Every path through it has sent its one response. */
+        if (flow_get(&c->running, RESPONDED).status != FLOW_LIVE) {
+            report(c, CONTEXT_RESPOND_MISSING, c->now, 0, 0, 0);
+        }
+        flow_set(&c->running, RESPONDED, FLOW_NONE, 0);
+        c->request_frame = 0;
+    }
     /* A context waits for the blocks it started before it ends. */
     for (uint32_t child = block->first_child; child != 0;
          child = c->blocks[child - 1].next_sibling) {
@@ -297,7 +318,7 @@ static void wait(Contexts *c, ContextFrame *frame, uint64_t start)
         return;
     }
     const ContextBlock *block = &c->blocks[context - 1];
-    if (block->parent != frame->context || block->end == NOWHERE) {
+    if (block->parent != frame->context || block->end == NOWHERE || block->request) {
         report(c, CONTEXT_WAIT_OTHER, c->now, 0, 0, block->start);
         return;
     }
@@ -368,6 +389,55 @@ static void unlock(Contexts *c, ContextFrame *frame, const uint64_t *operands, s
     }
 }
 
+/* `on request`: a block that runs once for each request, from the line it
+ * ends on until the program stops (3.16). */
+static void open_request(Contexts *c, ContextFrame *frame)
+{
+    if (c->has_request) {
+        report(c, CONTEXT_REQUEST_TWICE, c->now, 0, 0, c->request_at);
+    } else if (frame->context != 0 || c->open_count > frame->open_base) {
+        report(c, CONTEXT_REQUEST_INSIDE, c->now, 0, 0, 0);
+    }
+    size_t before = c->block_count;
+    open_block(c, frame);
+    if (c->block_count > before) {
+        c->blocks[before].request = true;
+        c->blocks[before].multi = true;
+        if (c->request_frame == 0) {
+            c->request_frame = c->frame_count;
+        }
+    }
+    if (!c->has_request) {
+        c->has_request = true;
+        c->request_at = c->now;
+    }
+}
+
+/* A response, or the http code or a header set before it. */
+static void answer(Contexts *c, bool responds)
+{
+    if (c->request_frame == 0) {
+        report(c, responds ? CONTEXT_RESPOND_OUTSIDE : CONTEXT_SET_OUTSIDE, c->now, 0, 0, 0);
+        return;
+    }
+    if (c->frame_count != c->request_frame) {
+        report(c, responds ? CONTEXT_RESPOND_IN_BLOCK : CONTEXT_SET_IN_BLOCK, c->now, 0, 0, 0);
+        return;
+    }
+    FlowStatus sent = flow_get(&c->running, RESPONDED).status;
+    if (!responds) {
+        if (sent != FLOW_NONE) {
+            report(c, CONTEXT_SET_AFTER_RESPONSE, c->now, 0, 0, 0);
+        }
+        return;
+    }
+    if (sent != FLOW_NONE) {
+        report(c, sent == FLOW_LIVE ? CONTEXT_RESPOND_TWICE : CONTEXT_RESPOND_MAYBE_TWICE, c->now,
+               0, 0, 0);
+    }
+    flow_set(&c->running, RESPONDED, FLOW_LIVE, 0);
+}
+
 static void note_use(void *context, uint32_t slot, FnbUse use)
 {
     Contexts *c = context;
@@ -407,7 +477,37 @@ void contexts_instruction(Contexts *c, size_t index, uint16_t opcode, uint16_t f
     }
     c->now = index;
     size_t depth = c->open_count - frame->open_base;
+    if (c->request_frame == 0 && fnb_reads_request(opcode, flags, operands, count)) {
+        report(c, CONTEXT_THE_OUTSIDE, index, 0, 0, 0);
+    }
     switch (opcode) {
+    case OP_OPEN_PORT:
+        if (!c->has_port) {
+            c->has_port = true;
+            c->port_at = index;
+        }
+        fnb_slot_uses(opcode, flags, operands, count, note_use, c);
+        break;
+    case OP_ON_REQUEST:
+        c->used = true;
+        open_request(c, frame);
+        break;
+    case OP_SET_STATUS:
+    case OP_SET_HEADER:
+        answer(c, false);
+        fnb_slot_uses(opcode, flags, operands, count, note_use, c);
+        break;
+    case OP_RESPOND_TEXT:
+    case OP_RESPOND_TEXT_CONSTANT:
+    case OP_RESPOND_TEXT_PARTS:
+    case OP_RESPOND_INTEGER:
+    case OP_RESPOND_DECIMAL:
+    case OP_RESPOND_BOOLEAN:
+    case OP_RESPOND_FILE:
+    case OP_RESPOND_STATUS:
+        answer(c, true);
+        fnb_slot_uses(opcode, flags, operands, count, note_use, c);
+        break;
     case OP_IF:
     case OP_WHILE:
         /* A loop's test is read again each time round, so it belongs to
@@ -693,6 +793,9 @@ void contexts_finish(Contexts *c, size_t count)
         }
         free(scratch);
         free(touched);
+    }
+    if (c->has_port && !c->has_request) {
+        report(c, CONTEXT_PORT_UNANSWERED, c->port_at, 0, 0, 0);
     }
     if (c->frame_count > 0 && c->held_count > c->frames[0].held_start) {
         report(c, CONTEXT_LOCK_NEVER, c->frames[0].held_index, c->held[c->frames[0].held_start],

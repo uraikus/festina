@@ -29,8 +29,23 @@ typedef enum {
                                 program ends */
     CONTEXT_NEEDS_LOCK,      /* a use of `slot` another context can meet,
                                 outside a lock */
-    CONTEXT_FREED_IN_USE     /* `slot` is freed while a block that uses it
+    CONTEXT_FREED_IN_USE,    /* `slot` is freed while a block that uses it
                                 may be running */
+    /* The rules of requests (3.16). */
+    CONTEXT_THE_OUTSIDE,         /* a request property read outside `on request` */
+    CONTEXT_RESPOND_OUTSIDE,     /* a response outside `on request` */
+    CONTEXT_SET_OUTSIDE,         /* the http code or a header set outside it */
+    CONTEXT_RESPOND_IN_BLOCK,    /* a response in a non-blocking block inside it */
+    CONTEXT_SET_IN_BLOCK,        /* the http code or a header set in such a block */
+    CONTEXT_RESPOND_TWICE,       /* a response where one has been sent */
+    CONTEXT_RESPOND_MAYBE_TWICE, /* … where one may have been sent */
+    CONTEXT_RESPOND_IN_LOOP,     /* a response in a loop, reported where the loop ends */
+    CONTEXT_RESPOND_MISSING,     /* a path through `on request` with no response */
+    CONTEXT_SET_AFTER_RESPONSE,  /* the http code or a header set after the response */
+    CONTEXT_REQUEST_TWICE,       /* a second `on request`; `other_index` is the first */
+    CONTEXT_REQUEST_INSIDE,      /* `on request` inside another block */
+    CONTEXT_PORT_UNANSWERED      /* a port is opened, at `index`, in a program with
+                                    no `on request` */
 } ContextProblem;
 
 typedef void (*ContextReport)(void *context, ContextProblem problem, size_t index,
@@ -62,6 +77,12 @@ typedef struct {
     uint32_t *pending; /* blocks whose state a closing loop changed */
     size_t pending_count, pending_capacity;
     bool used; /* a concurrency instruction has been read */
+    size_t request_frame; /* how many contexts are open inside `on request`, itself
+                             included, plus where it sits; 0 outside it */
+    size_t request_at;    /* the ON_REQUEST instruction, once one has been read */
+    bool has_request;
+    bool has_port;
+    size_t port_at; /* the first OPEN_PORT instruction */
     bool out_of_memory;
 } Contexts;
 

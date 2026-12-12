@@ -1,0 +1,6 @@
+request_rules.fest, line 2: a request's properties, such as "the path", can only be read inside "on request".
+request_rules.fest, line 3: "respond" only works inside "on request".
+request_rules.fest, line 4: the http code and headers can only be set inside "on request".
+request_rules.fest, line 7: an http code is a number from 100 to 599.
+request_rules.fest, line 9: the http code and headers must be set before the response.
+request_rules.fest, line 10: this request might already have been responded to.

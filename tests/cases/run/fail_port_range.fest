@@ -1,0 +1,6 @@
+assign $port as an integer
+set $port to 70000
+open port $port
+on request start
+    respond with status 204
+end

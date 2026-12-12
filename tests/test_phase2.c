@@ -391,7 +391,7 @@ static void not_built_yet(void)
     fails("assign memory 1 as a group\n", 1, "\"a group\" can't be compiled yet.");
     fails("for each text in get memory 1 as a group do print this\n", 1,
           "\"for each\" can't be compiled yet.");
-    fails("open port 8080\n", 1, "\"open\" can't be compiled yet.");
+    fails("connect to sqlite app.db\n", 1, "\"connect\" can't be compiled yet.");
 }
 
 static void mapped_lines(void)

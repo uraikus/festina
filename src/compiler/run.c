@@ -24,6 +24,7 @@
 #include <llvm-c/Transforms/PassBuilder.h>
 
 #include "codegen.h"
+#include "festkit_http.h"
 #include "festrt.h"
 #include "fnb.h"
 #include "phase2.h"
@@ -46,7 +47,11 @@
     F(festrt_frame_alloc) F(festrt_frame_free) F(festrt_context_start)                   \
     F(festrt_context_end) F(festrt_start_wait) F(festrt_wait) F(festrt_wait_all) F(festrt_lock)               \
     F(festrt_unlock) F(festrt_path_read_start) F(festrt_path_read_finish)                \
-    F(festrt_path_write_start) F(festrt_path_write_finish)
+    F(festrt_path_write_start) F(festrt_path_write_finish)                               \
+    F(festkit_http_open_port) F(festkit_http_on_request) F(festkit_http_request_text)    \
+    F(festkit_http_set_status) F(festkit_http_set_header) F(festkit_http_respond)        \
+    F(festkit_http_respond_status) F(festkit_http_file_start)                            \
+    F(festkit_http_file_finish)
 
 static char *copy_text(const char *text)
 {
@@ -381,7 +386,8 @@ static char *write_object(const FnbProgram *program, const size_t *lines, const 
 
 /* Runs `cc` to link the object and the runtime into `output`. Returns
  * false when the linker could not be started or did not succeed. */
-static bool link_executable(const char *object, const char *library, const char *output)
+static bool link_executable(const char *object, const char *library, const char *kit,
+                            const char *output)
 {
     fflush(NULL);
     pid_t child = fork();
@@ -390,8 +396,20 @@ static bool link_executable(const char *object, const char *library, const char 
     }
     if (child == 0) {
         /* -pthread: libfestrt's file pool uses the system's threads. */
-        char *arguments[] = {"cc",  (char *)(uintptr_t)object, (char *)(uintptr_t)library, "-lm",
-                             "-pthread", "-o", (char *)(uintptr_t)output, NULL};
+        /* A kit comes before libfestrt, which it builds on. */
+        char *arguments[9];
+        size_t count = 0;
+        arguments[count++] = "cc";
+        arguments[count++] = (char *)(uintptr_t)object;
+        if (kit != NULL) {
+            arguments[count++] = (char *)(uintptr_t)kit;
+        }
+        arguments[count++] = (char *)(uintptr_t)library;
+        arguments[count++] = "-lm";
+        arguments[count++] = "-pthread";
+        arguments[count++] = "-o";
+        arguments[count++] = (char *)(uintptr_t)output;
+        arguments[count] = NULL;
         execvp("cc", arguments);
         _exit(127);
     }
@@ -413,6 +431,18 @@ bool compile_executable(const FnbProgram *program, const size_t *lines, const ch
                      : copy_text("can't find libfestrt.a: the folder festina is in isn't known.");
         return false;
     }
+    /* The kits a program uses are worked out from its instructions
+     * (specification.md 3.27): the http kit, when it has any of theirs. */
+    char kit[PATH_MAX + 32];
+    bool serves = false;
+    for (size_t i = 0; i < program->instruction_count && !serves; i++) {
+        serves = (fnb_instruction(program, i).opcode >> 8) == (OP_OPEN_PORT >> 8);
+    }
+    snprintf(kit, sizeof kit, "%s%slibfestkit_http.a", folder, strcmp(folder, "/") == 0 ? "" : "/");
+    if (serves && access(kit, R_OK) != 0) {
+        *error = message_of("can't find libfestkit_http.a beside festina, in %s.%s", folder, "");
+        return false;
+    }
     if (!on_path("cc")) {
         *error = copy_text("--compile needs the C compiler \"cc\" to link with, and it wasn't "
                            "found. Install gcc or clang.");
@@ -429,7 +459,7 @@ bool compile_executable(const FnbProgram *program, const size_t *lines, const ch
         return false;
     }
     *error = write_object(program, lines, file, object);
-    if (*error == NULL && !link_executable(object, library, output)) {
+    if (*error == NULL && !link_executable(object, library, serves ? kit : NULL, output)) {
         *error = message_of("linking %s failed.%s", output, "");
     }
     remove(object);

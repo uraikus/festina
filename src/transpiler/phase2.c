@@ -25,7 +25,8 @@ typedef enum {
     VALUE_BLOCK_QUOTE,
     VALUE_INPUT,
     VALUE_FILE_PATH, /* `file <path>`; from..to are the path's tokens */
-    VALUE_ENV        /* `get <name> from env`: text; tokens[from] is the name */
+    VALUE_ENV        /* text read from the environment or the request: `source`
+                        says which, and tokens[from] is its name if `named` */
 } ValueKind;
 
 typedef enum { LITERAL_TEXT, LITERAL_INTEGER, LITERAL_DECIMAL, LITERAL_BOOLEAN } LiteralShape;
@@ -36,6 +37,8 @@ typedef struct {
     SlotType type;      /* VALUE_READ */
     LiteralShape shape; /* VALUE_LITERAL */
     size_t from, to;    /* VALUE_LITERAL: its tokens */
+    unsigned source;    /* VALUE_ENV: an FNB_SOURCE code */
+    bool named;         /* VALUE_ENV: the source has a name */
 } Value;
 
 typedef struct {
@@ -65,6 +68,9 @@ typedef struct {
     /* The names phase 1 gave the slots, so errors can use them; NULL when
      * the text was written as .festl. */
     const VariableRegistry *names;
+    /* What turns the PRINT opcode of the block quote being read into the
+     * one its statement wants: 0, or OP_RESPOND_FROM_PRINT. */
+    unsigned quote_base;
     bool out_of_memory;
     /* The line being read. */
     const char *line;
@@ -269,7 +275,7 @@ static int read_get(Phase2 *p, const char *line, const Token *tokens, size_t fro
 /* Reads the value in tokens[from..to), which holds at least one token. */
 static Value read_value(Phase2 *p, size_t from, size_t to, bool after_from)
 {
-    Value value = {VALUE_BAD, 0, TYPE_NONE, LITERAL_TEXT, from, to};
+    Value value = {VALUE_BAD, 0, TYPE_NONE, LITERAL_TEXT, from, to, 0, false};
     size_t n = to - from;
     const Token *first = &p->tokens[from];
 
@@ -296,10 +302,14 @@ static Value read_value(Phase2 *p, size_t from, size_t to, bool after_from)
         value.from = from + 1;
         return value;
     }
-    if (is_env_read(p->line, p->tokens, from, to)) {
+    size_t name;
+    unsigned source = value_source(p->line, p->tokens, from, to, &name);
+    if (source != 0) {
         value.kind = VALUE_ENV;
         value.type = TYPE_TEXT;
-        value.from = from + 1;
+        value.source = source;
+        value.named = name < to;
+        value.from = name;
         return value;
     }
     value.kind = VALUE_LITERAL;
@@ -312,11 +322,21 @@ static Value read_value(Phase2 *p, size_t from, size_t to, bool after_from)
     return value;
 }
 
-/* The name of an environment variable, as constant text. */
+/* The operand of a value read from the environment or the request: its
+ * name as constant text, or 0 when the source has none. */
 static uint64_t env_name(Phase2 *p, const Value *value)
 {
+    if (!value->named) {
+        return 0;
+    }
     const Token *name = &p->tokens[value->from];
     return fnb_text(&p->writer, p->line + name->start, name->length);
+}
+
+/* The flags that say where such a value comes from. */
+static unsigned source_flags(const Value *value)
+{
+    return value->source << FNB_VALUE_SOURCE_SHIFT;
 }
 
 /* Stores a literal as constant text. Quotes come off only when the whole
@@ -583,7 +603,7 @@ static void emit_block_quote(Phase2 *p, uint32_t target, const Operands *parts)
         if (target != 0) {
             emit2(p, OP_MEMORY_SET_TEXT, FNB_VALUE_CONSTANT, target, text);
         } else {
-            emit1(p, OP_PRINT_TEXT_CONSTANT, 0, text);
+            emit1(p, p->quote_base + OP_PRINT_TEXT_CONSTANT, 0, text);
         }
         return;
     }
@@ -594,8 +614,9 @@ static void emit_block_quote(Phase2 *p, uint32_t target, const Operands *parts)
     for (size_t i = 0; i < parts->count; i++) {
         push(p, &all, parts->items[i]);
     }
-    emit(p, target != 0 ? OP_MEMORY_SET_TEXT_PARTS : OP_PRINT_TEXT_PARTS, 0,
-             all.items, all.count);
+    emit(p, (uint16_t)(target != 0 ? OP_MEMORY_SET_TEXT_PARTS
+                                   : p->quote_base + OP_PRINT_TEXT_PARTS),
+         0, all.items, all.count);
     free(all.items);
 }
 
@@ -657,11 +678,134 @@ static void statement_assign(Phase2 *p)
 }
 
 /* Returns true when the statement opened a block quote for `*target`. */
+static void statement_set_the(Phase2 *p);
+
+/* A whole number in tokens[from..]: a literal within `least` to `most`, an
+ * integer slot, or text from the environment or the request. Emits
+ * `opcode` with it; `what` and `range` are for the errors. */
+static void emit_number(Phase2 *p, unsigned opcode, size_t from, int64_t least, int64_t most,
+                        const char *what, const char *range)
+{
+    if (from >= p->count) {
+        error(p, "%s needs a whole number.", what);
+        return;
+    }
+    Value value = read_value(p, from, p->count, false);
+    uint64_t bits = 0;
+    if (value.kind == VALUE_ENV) {
+        emit1(p, opcode, source_flags(&value), env_name(p, &value));
+    } else if (value.kind == VALUE_READ && value.type == TYPE_INTEGER) {
+        emit1(p, opcode, 0, value.slot);
+    } else if (value.kind == VALUE_READ) {
+        error(p, "%s needs a whole number, but memory %lu is %s.", what,
+              (unsigned long)value.slot, type_name(value.type));
+    } else if (value.kind == VALUE_LITERAL && value.shape == LITERAL_INTEGER) {
+        if (literal_number(p, &value, false, &bits)) {
+            if ((int64_t)bits < least || (int64_t)bits > most) {
+                error(p, "%s", range);
+            } else {
+                emit1(p, opcode, FNB_VALUE_CONSTANT, bits);
+            }
+        }
+    } else if (value.kind != VALUE_BAD) {
+        error(p, "%s needs a whole number.", what);
+    }
+}
+
+static void statement_open(Phase2 *p)
+{
+    if (!word_at(p, 1, "port")) {
+        not_yet(p, "open");
+        return;
+    }
+    for (size_t i = 2; i < p->count; i++) {
+        if (word_at(p, i, "with")) {
+            not_yet(p, "open port with certificate");
+            return;
+        }
+    }
+    emit_number(p, OP_OPEN_PORT, 2, 1, 65535, "\"open port\"",
+                "a port is a number from 1 to 65535.");
+}
+
+/* Returns true when it opened a block quote. */
+static bool statement_show(Phase2 *p, size_t at, unsigned base);
+
+static bool statement_respond(Phase2 *p)
+{
+    if (!word_at(p, 1, "with")) {
+        error(p, "\"respond\" needs \"with\": a value, \"status\" and a number, or \"file\" "
+                 "and a path.");
+        return false;
+    }
+    if (word_at(p, 2, "status")) {
+        emit_number(p, OP_RESPOND_STATUS, 3, 100, 599, "\"respond with status\"",
+                    "an http code is a number from 100 to 599.");
+        return false;
+    }
+    if (word_at(p, 2, "file")) {
+        if (p->count <= 3) {
+            error(p, "\"respond with file\" needs a path.");
+            return false;
+        }
+        Value path = {VALUE_LITERAL, 0, TYPE_TEXT, LITERAL_TEXT, 3, p->count, 0, false};
+        emit1(p, OP_RESPOND_FILE, 0, literal_text(p, &path));
+        return false;
+    }
+    return statement_show(p, 2, OP_RESPOND_FROM_PRINT);
+}
+
+static void statement_set_the(Phase2 *p)
+{
+    if (word_at(p, 2, "http") && word_at(p, 3, "code") && word_at(p, 4, "to")) {
+        emit_number(p, OP_SET_STATUS, 5, 100, 599, "\"set the http code\"",
+                    "an http code is a number from 100 to 599.");
+        return;
+    }
+    if (p->count <= 5 || !word_at(p, 3, "header") || !word_at(p, 4, "to")) {
+        not_yet(p, "set"); /* `set the …` of later steps */
+        return;
+    }
+    const Token *name = &p->tokens[2];
+    if (name->kind == TOKEN_QUOTED || !fnb_request_name(p->line + name->start, name->length)) {
+        error(p, "\"%.*s\" can't be a header's name.", (int)(name->length < 64 ? name->length : 64),
+              p->line + name->start);
+        return;
+    }
+    uint64_t header = fnb_text(&p->writer, p->line + name->start, name->length);
+    Value value = read_value(p, 5, p->count, false);
+    switch (value.kind) {
+    case VALUE_ENV:
+        emit2(p, OP_SET_HEADER, source_flags(&value), header, env_name(p, &value));
+        break;
+    case VALUE_READ:
+        if (value.type != TYPE_TEXT) {
+            error(p, "a header's value is text, but memory %lu is %s.", (unsigned long)value.slot,
+                  type_name(value.type));
+        } else {
+            emit2(p, OP_SET_HEADER, 0, header, value.slot);
+        }
+        break;
+    case VALUE_LITERAL:
+        emit2(p, OP_SET_HEADER, FNB_VALUE_CONSTANT, header, literal_text(p, &value));
+        break;
+    case VALUE_BAD:
+        break;
+    default:
+        error(p, "a header's value is text on one line.");
+        break;
+    }
+}
+
 static bool statement_set(Phase2 *p, uint32_t *target)
 {
     uint32_t slot;
     if (!slot_at(p, 1, &slot)) {
-        not_yet(p, "set"); /* `set name of …` and `set the …` */
+        if (word_at(p, 1, "the")) {
+            statement_set_the(p);
+        } else {
+            not_yet(p, "set"); /* `set name of …` */
+        }
         return false;
     }
     bool from = word_at(p, 3, "from");
@@ -698,10 +842,10 @@ static bool statement_set(Phase2 *p, uint32_t *target)
     case VALUE_ENV:
         /* A variable is text: `to` needs a text slot, and `from` converts. */
         if (type == TYPE_TEXT) {
-            emit2(p, OP_MEMORY_SET_TEXT, FNB_VALUE_FROM_ENV, slot, env_name(p, &value));
+            emit2(p, OP_MEMORY_SET_TEXT, source_flags(&value), slot, env_name(p, &value));
         } else if (from && converts(TYPE_TEXT, type)) {
-            emit2(p, OP_CONVERT_PAIR(code_of(TYPE_TEXT), code_of(type)), FNB_VALUE_FROM_ENV, slot,
-                  env_name(p, &value));
+            emit2(p, OP_CONVERT_PAIR(code_of(TYPE_TEXT), code_of(type)), source_flags(&value),
+                  slot, env_name(p, &value));
         } else {
             mismatch(p, slot, type, "text");
         }
@@ -749,32 +893,43 @@ static bool statement_set(Phase2 *p, uint32_t *target)
 }
 
 /* Returns true when the statement opened a block quote. */
-static bool statement_print(Phase2 *p)
+/* `print <value>`, and with `base` set to OP_RESPOND_FROM_PRINT, `respond
+ * with <value>`: the value starts at tokens[at]. */
+static bool statement_show(Phase2 *p, size_t at, unsigned base)
 {
-    if (p->count == 1) {
-        error(p, "\"print\" needs a value.");
+    if (p->count <= at) {
+        error(p, base == 0 ? "\"print\" needs a value." : "\"respond with\" needs a value.");
         return false;
     }
-    Value value = read_value(p, 1, p->count, false);
+    Value value = read_value(p, at, p->count, false);
     switch (value.kind) {
     case VALUE_BLOCK_QUOTE:
+        p->quote_base = base;
         return true;
     case VALUE_READ:
+        if (value.type == TYPE_FILE) {
+            error(p, base == 0 ? "memory %lu is a file and can't be printed. Copy its contents "
+                                 "into a text slot first."
+                               : "memory %lu is a file slot. To send a file, use \"respond with "
+                                 "file\" and its path.",
+                  (unsigned long)value.slot);
+            break;
+        }
         emit1(p,
-              value.type == TYPE_INTEGER   ? OP_PRINT_INTEGER
-              : value.type == TYPE_DECIMAL ? OP_PRINT_DECIMAL
-              : value.type == TYPE_BOOLEAN ? OP_PRINT_BOOLEAN
-                                           : OP_PRINT_TEXT,
+              base + (value.type == TYPE_INTEGER   ? OP_PRINT_INTEGER
+                      : value.type == TYPE_DECIMAL ? OP_PRINT_DECIMAL
+                      : value.type == TYPE_BOOLEAN ? OP_PRINT_BOOLEAN
+                                                   : OP_PRINT_TEXT),
               0, value.slot);
         break;
     case VALUE_ENV:
-        emit1(p, OP_PRINT_TEXT, FNB_VALUE_FROM_ENV, env_name(p, &value));
+        emit1(p, base + OP_PRINT_TEXT, source_flags(&value), env_name(p, &value));
         break;
     case VALUE_LITERAL:
-        if (word_at(p, 1, "from")) {
+        if (word_at(p, at, "from")) {
             not_yet(p, "print from"); /* `print from input` */
         } else {
-            emit1(p, OP_PRINT_TEXT_CONSTANT, 0, literal_text(p, &value));
+            emit1(p, base + OP_PRINT_TEXT_CONSTANT, 0, literal_text(p, &value));
         }
         break;
     default:
@@ -896,7 +1051,7 @@ static void statement_write(Phase2 *p, Keyword verb)
                       (verb == KW_WRITE ? (unsigned)FNB_WRITE : (unsigned)FNB_APPEND) * 16u +
                       code_of(type);
     if (to_path) {
-        Value path = {VALUE_LITERAL, 0, TYPE_NONE, LITERAL_TEXT, to + 2, p->count};
+        Value path = {VALUE_LITERAL, 0, TYPE_NONE, LITERAL_TEXT, to + 2, p->count, 0, false};
         emit2(p, opcode, FNB_VALUE_CONSTANT, literal_text(p, &path), slot);
         return;
     }
@@ -1194,14 +1349,14 @@ static void emit_condition(Phase2 *p, unsigned opcode, size_t from, size_t to)
         ok = compared_operand(p, &left, type, &left_operand) &&
              compared_operand(p, &right, type, &right_operand);
         if (left.kind == VALUE_ENV) {
-            comparison |= (uint64_t)FNB_SOURCE_ENV << FNB_LEFT_SOURCE_SHIFT;
+            comparison |= (uint64_t)left.source << FNB_LEFT_SOURCE_SHIFT;
         } else if (left.kind != VALUE_READ) {
             comparison |= FNB_LEFT_CONSTANT;
         } else if (left_type != type) {
             comparison |= FNB_LEFT_WIDEN;
         }
         if (right.kind == VALUE_ENV) {
-            comparison |= (uint64_t)FNB_SOURCE_ENV << FNB_RIGHT_SOURCE_SHIFT;
+            comparison |= (uint64_t)right.source << FNB_RIGHT_SOURCE_SHIFT;
         } else if (right.kind != VALUE_READ) {
             comparison |= FNB_RIGHT_CONSTANT;
         } else if (right_type != type) {
@@ -1324,6 +1479,61 @@ static void context_problem(void *context, ContextProblem problem, size_t index,
         diagnostics_add(p->out, p->file, line,
                         "a block that uses %s may still be running; wait for it first.", name);
         break;
+    case CONTEXT_THE_OUTSIDE:
+        diagnostics_add(p->out, p->file, line,
+                        "a request's properties, such as \"the path\", can only be read inside "
+                        "\"on request\".");
+        break;
+    case CONTEXT_RESPOND_OUTSIDE:
+        diagnostics_add(p->out, p->file, line, "\"respond\" only works inside \"on request\".");
+        break;
+    case CONTEXT_SET_OUTSIDE:
+        diagnostics_add(p->out, p->file, line,
+                        "the http code and headers can only be set inside \"on request\".");
+        break;
+    case CONTEXT_RESPOND_IN_BLOCK:
+        diagnostics_add(p->out, p->file, line,
+                        "\"respond\" can't be inside a non-blocking block: the request's own "
+                        "block responds.");
+        break;
+    case CONTEXT_SET_IN_BLOCK:
+        diagnostics_add(p->out, p->file, line,
+                        "the http code and headers can't be set inside a non-blocking block.");
+        break;
+    case CONTEXT_RESPOND_TWICE:
+        diagnostics_add(p->out, p->file, line, "this request has already been responded to.");
+        break;
+    case CONTEXT_RESPOND_MAYBE_TWICE:
+        diagnostics_add(p->out, p->file, line,
+                        "this request might already have been responded to.");
+        break;
+    case CONTEXT_RESPOND_IN_LOOP:
+        diagnostics_add(p->out, p->file, line,
+                        "a \"respond\" inside a loop could run more than once, or not at all.");
+        break;
+    case CONTEXT_RESPOND_MISSING:
+        diagnostics_add(p->out, p->file, line,
+                        "\"on request\" doesn't respond on every path.");
+        break;
+    case CONTEXT_SET_AFTER_RESPONSE:
+        diagnostics_add(p->out, p->file, line,
+                        "the http code and headers must be set before the response.");
+        break;
+    case CONTEXT_REQUEST_TWICE: {
+        size_t first = other_index < p->writer.line_count ? p->writer.lines[other_index] : 0;
+        diagnostics_add(p->out, p->file, line,
+                        "a program has one \"on request\" block, and it is on line %lu.",
+                        (unsigned long)first);
+        break;
+    }
+    case CONTEXT_REQUEST_INSIDE:
+        diagnostics_add(p->out, p->file, line, "\"on request\" can't be inside another block.");
+        break;
+    case CONTEXT_PORT_UNANSWERED:
+        diagnostics_add(p->out, p->file, line,
+                        "a program that opens a port needs an \"on request\" block to answer "
+                        "what arrives.");
+        break;
     }
 }
 
@@ -1337,6 +1547,7 @@ static void compile_statement(Phase2 *p, LineReader *reader, TokenList *scratch)
     }
     uint32_t target = 0;
     bool block_quote = false;
+    p->quote_base = 0;
     switch (match.keyword) {
     case KW_ASSIGN:
         statement_assign(p);
@@ -1345,7 +1556,13 @@ static void compile_statement(Phase2 *p, LineReader *reader, TokenList *scratch)
         block_quote = statement_set(p, &target);
         break;
     case KW_PRINT:
-        block_quote = statement_print(p);
+        block_quote = statement_show(p, 1, 0);
+        break;
+    case KW_OPEN:
+        statement_open(p);
+        break;
+    case KW_RESPOND:
+        block_quote = statement_respond(p);
         break;
     case KW_ADD:
     case KW_SUBTRACT:
@@ -1412,9 +1629,14 @@ static void compile_events(Phase2 *p, const BlockTracker *blocks, const Token *t
         case BLOCK_NONBLOCKING:
             open_nonblocking(p, tokens, event->from, event->to);
             break;
+        case BLOCK_REQUEST:
+            emit(p, OP_ON_REQUEST, 0, NULL, 0);
+            flow_block(&p->flow);
+            break;
         case BLOCK_CLOSE_IF:
         case BLOCK_CLOSE_WHILE:
-        case BLOCK_CLOSE_NONBLOCKING: {
+        case BLOCK_CLOSE_NONBLOCKING:
+        case BLOCK_CLOSE_REQUEST: {
             size_t written = p->writer.current_line;
             p->line_number = event->line; /* where the block ended */
             p->writer.current_line = source_line(p, event->line);

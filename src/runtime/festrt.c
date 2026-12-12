@@ -39,6 +39,13 @@ int32_t festrt_run(void (*program)(void), const char *file, bool lines)
  * the program has printed so far. Location 0 means no line is known. */
 static void write_out_files_quietly(void);
 
+static _Noreturn void fail(uint32_t location, const char *message);
+
+_Noreturn void festrt_fail(uint32_t location, const char *message)
+{
+    fail(location, message);
+}
+
 static _Noreturn void fail(uint32_t location, const char *message)
 {
     fflush(stdout);
@@ -987,6 +994,9 @@ struct FestContext {
     void **wanted; /* the slots of the lock it waits for */
     uint64_t wanted_count;
     FestJob *job;      /* the file work it asked for, once done */
+    void *data;        /* what a kit attached to it, and to what it starts */
+    void (*ended)(void *data); /* called when it ends; only the context the
+                                  kit started has one */
     FestContext *next; /* in the ready queue, or among those waiting for a lock
                           or to start a block */
 };
@@ -999,6 +1009,13 @@ static FestContext *start_first = NULL, *start_last = NULL; /* waiting to start 
 static void **held = NULL; /* every slot some context has locked */
 static size_t held_count = 0, held_capacity = 0;
 static uint64_t jobs_out = 0; /* handed to the pool and not yet taken back */
+static pthread_mutex_t pool_mutex; /* defined with the file pool, below */
+static void *starting_data = NULL; /* see festrt_set_starting */
+static void (*starting_ended)(void *data) = NULL;
+static bool (*poller)(int wake, bool wait) = NULL;
+/* A pipe that ends the poller's wait: the pool writes to it when a job is
+ * done. Both ends never block. */
+static int wake_read = -1, wake_write = -1;
 
 void *festrt_frame_alloc(uint64_t size)
 {
@@ -1077,6 +1094,14 @@ FestContext *festrt_context_start(FestContext *parent, void *handle, uint64_t bl
     context->handle = handle;
     context->parent = parent;
     context->block = block;
+    if (starting_data != NULL || starting_ended != NULL) {
+        context->data = starting_data;
+        context->ended = starting_ended;
+        starting_data = NULL;
+        starting_ended = NULL;
+    } else if (parent != NULL) {
+        context->data = parent->data;
+    }
     if (parent != NULL) {
         parent->running++;
         started_of(parent, block, true)->running++;
@@ -1085,8 +1110,71 @@ FestContext *festrt_context_start(FestContext *parent, void *handle, uint64_t bl
     return context;
 }
 
+void festrt_set_starting(void *data, void (*ended)(void *data))
+{
+    starting_data = data;
+    starting_ended = ended;
+}
+
+void *festrt_context_data(const FestContext *context)
+{
+    return context != NULL ? context->data : NULL;
+}
+
+bool festrt_room_to_start(void)
+{
+    return live_contexts <= FESTRT_RUNS_MOST;
+}
+
+FestContext *festrt_root(FestContext *context)
+{
+    while (context != NULL && context->parent != NULL) {
+        context = context->parent;
+    }
+    return context;
+}
+
+void festrt_hold(FestContext *context)
+{
+    context->running++;
+}
+
+void festrt_release(FestContext *context)
+{
+    context->running--;
+    if (context->waits == WAITS_ALL && context->running == 0) {
+        make_ready(context);
+    }
+}
+
+void festrt_set_poller(bool (*poll)(int wake, bool wait))
+{
+    poller = poll;
+    if (poll != NULL && wake_read < 0) {
+        int ends[2];
+        if (pipe(ends) == 0) {
+            (void)fcntl(ends[0], F_SETFL, O_NONBLOCK);
+            (void)fcntl(ends[1], F_SETFL, O_NONBLOCK);
+            (void)fcntl(ends[0], F_SETFD, FD_CLOEXEC);
+            (void)fcntl(ends[1], F_SETFD, FD_CLOEXEC);
+            pthread_mutex_lock(&pool_mutex);
+            wake_read = ends[0];
+            wake_write = ends[1];
+            pthread_mutex_unlock(&pool_mutex);
+        }
+    }
+}
+
+int festrt_wake_descriptor(void)
+{
+    return wake_write;
+}
+
 void festrt_context_end(FestContext *context)
 {
+    if (context->ended != NULL) {
+        context->ended(context->data);
+    }
     FestContext *parent = context->parent;
     if (parent != NULL) {
         FestStarted *started = started_of(parent, context->block, false);
@@ -1300,6 +1388,9 @@ static void *pool_thread(void *unused)
         }
         done_last = job;
         pthread_cond_signal(&pool_has_done);
+        if (wake_write >= 0) {
+            (void)!write(wake_write, "j", 1); /* a full pipe wakes the poller as well */
+        }
     }
     pthread_mutex_unlock(&pool_mutex);
     return NULL;
@@ -1343,12 +1434,17 @@ static void submit(FestJob *job)
     pthread_mutex_unlock(&pool_mutex);
 }
 
-/* Waits for a job to finish and gives it to the context that asked. */
-static void collect_job(void)
+/* Gives a finished job to the context that asked for it. With `wait` it
+ * waits for one; without, it returns false when none has finished. */
+static bool collect_job(bool wait)
 {
     pthread_mutex_lock(&pool_mutex);
-    while (done_first == NULL) {
+    while (wait && done_first == NULL) {
         pthread_cond_wait(&pool_has_done, &pool_mutex);
+    }
+    if (done_first == NULL) {
+        pthread_mutex_unlock(&pool_mutex);
+        return false;
     }
     FestJob *job = done_first;
     done_first = job->next;
@@ -1359,6 +1455,7 @@ static void collect_job(void)
     jobs_out--;
     job->context->job = job;
     make_ready(job->context);
+    return true;
 }
 
 static void stop_pool(void)
@@ -1377,22 +1474,35 @@ static void stop_pool(void)
     pool_stopping = false;
 }
 
-static FestJob *new_job(FestContext *context, const char *path, uint64_t path_length,
-                        bool writing, uint32_t location)
+/* A job for `path`; NULL, with `*problem` saying why, when the path can't
+ * be used or memory has run out. */
+static FestJob *try_job(FestContext *context, const char *path, uint64_t path_length,
+                        bool writing, const char **problem)
 {
-    const char *problem = NULL;
-    char *resolved = festrt_resolve_path(path, path_length, getenv("HOME"), &problem);
+    char *resolved = festrt_resolve_path(path, path_length, getenv("HOME"), problem);
     if (resolved == NULL) {
-        fail(location, problem);
+        return NULL;
     }
     FestJob *job = calloc(1, sizeof *job);
     if (job == NULL) {
         free(resolved);
-        fail(location, "out of memory.");
+        *problem = "out of memory.";
+        return NULL;
     }
     job->context = context;
     job->resolved = resolved;
     job->writing = writing;
+    return job;
+}
+
+static FestJob *new_job(FestContext *context, const char *path, uint64_t path_length,
+                        bool writing, uint32_t location)
+{
+    const char *problem = NULL;
+    FestJob *job = try_job(context, path, path_length, writing, &problem);
+    if (job == NULL) {
+        fail(location, problem);
+    }
     return job;
 }
 
@@ -1465,6 +1575,34 @@ void festrt_path_write_finish(FestContext *context, const char *path, uint64_t p
     }
 }
 
+bool festrt_file_start(FestContext *context, const char *path, uint64_t path_length)
+{
+    const char *problem = NULL;
+    FestJob *job = try_job(context, path, path_length, false, &problem);
+    if (job == NULL) {
+        return false;
+    }
+    write_out_files(0); /* a read sees everything written so far */
+    submit(job);
+    return true;
+}
+
+int festrt_file_finish(FestContext *context, FestText *text)
+{
+    FestJob *job = context->job;
+    context->job = NULL;
+    if (job == NULL) {
+        return EINVAL; /* the path couldn't be used, so nothing was read */
+    }
+    int error = job->error;
+    if (error == 0) {
+        festrt_text_move(text, &job->text);
+    }
+    free(job->resolved);
+    free(job);
+    return error;
+}
+
 /* Resumes a paused coroutine: its first word is the function that does. */
 static void resume(void *handle)
 {
@@ -1477,7 +1615,7 @@ static void resume(void *handle)
  * has to wait. */
 static void run_contexts(void)
 {
-    while (live_contexts > 0) {
+    for (;;) {
         FestContext *context = ready_first;
         if (context != NULL) {
             ready_first = context->next;
@@ -1486,11 +1624,30 @@ static void run_contexts(void)
             }
             context->next = NULL;
             resume(context->handle);
-        } else if (jobs_out > 0) {
-            collect_job();
-        } else if (let_one_start()) {
+            continue;
+        }
+        if (collect_job(false)) {
+            continue;
+        }
+        /* A kit that serves looks at what has arrived, which may start
+         * contexts; with nothing ready after that, it waits. */
+        bool serving = poller != NULL && poller(wake_read, false);
+        if (ready_first != NULL) {
+            continue;
+        }
+        if (live_contexts == 0 && !serving) {
+            break;
+        }
+        if (jobs_out == 0 && let_one_start()) {
             /* Everything going is waiting, perhaps for what this one holds:
              * the limit gives way rather than stop the program. */
+        } else if (serving) {
+            (void)poller(wake_read, true);
+            char drained[64];
+            while (wake_read >= 0 && read(wake_read, drained, sizeof drained) > 0) {
+            }
+        } else if (jobs_out > 0) {
+            (void)collect_job(true);
         } else {
             fail(0, "the program is waiting for something that can never happen.");
         }

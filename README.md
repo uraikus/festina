@@ -42,8 +42,8 @@ end
   `$name` inside SQL is a bound parameter.
 - **JSON**, which converts to and from things and groups with `from`.
 - **Non-blocking blocks**, with locks checked while compiling.
-- **Kits**: HTTP, TLS, PostgreSQL and SQLite are separate parts of the
-  runtime, so a program carries only the ones it uses.
+- **Kits**: HTTP, TLS, PostgreSQL, SQLite and JSON are separate parts of
+  the runtime, so a program carries only the ones it uses.
 - **Error handling** with `attempt` and `on error`.
 - **Secure values**: `clear` zeroes memory the optimizer can't skip, and
   `get random …` draws from the operating system's secure source.
@@ -65,8 +65,10 @@ first three, and compiles any of them into a native executable.
 Programs run. `festina` checks a program, works out every type,
 compiles it through LLVM and runs it, for `assign`, `set`, `print`,
 arithmetic, input, files, environment variables, `free`, `clear`, `if`,
-`else`, `while`, and non-blocking blocks with `wait for`, `lock` and
-`unlock`, on text, numbers and booleans. Servers and databases are not built yet. The language is defined in
+`else`, `while`, non-blocking blocks with `wait for`, `lock` and
+`unlock`, and HTTP serving with `open port`, `on request` and `respond`,
+on text, numbers and booleans. Routes, HTTPS and databases are not built
+yet, and serving runs on Linux only so far. The language is defined in
 [specification.md](specification.md), and the build order is in
 [todo.md](todo.md).
 

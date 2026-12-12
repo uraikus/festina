@@ -64,8 +64,12 @@ $CC $flags $llvm_flags src/transpiler/*.c src/runtime/*.c src/compiler/*.c src/m
 # The runtime as a static library, which --compile links into executables.
 # It ships as users get it: optimized, and without the sanitizers.
 $CC -std=c11 -Wall -Wextra -Wpedantic -Werror -O2 -c src/runtime/festrt.c -o build/festrt.o
-rm -f build/libfestrt.a
+rm -f build/libfestrt.a build/libfestkit_http.a
 ar rcs build/libfestrt.a build/festrt.o
+# Each kit is a static library of its own (specification.md 3.27).
+$CC -std=c11 -Wall -Wextra -Wpedantic -Werror -O2 -Isrc/runtime -c src/runtime/festkit_http.c \
+    -o build/festkit_http.o
+ar rcs build/libfestkit_http.a build/festkit_http.o
 ./build/festina-tests
 if ! ./build/festina doctor >build/doctor.txt; then
     cat build/doctor.txt
@@ -246,6 +250,62 @@ if [ "$status" != 1 ] || [ -e build/cases/alone/hello ] ||
     cat build/cases/alone/out
     failed=$((failed + 1))
 fi
+
+# Programs that serve (specification.md 3.16): each name.fest in
+# tests/cases/serve is started on a port of this machine and sent the
+# requests in name.requests by tests/tools/http_client.c. What comes back
+# must be name.expected and what the program prints name.out; asked to
+# stop, it must end with exit code 0. Each is run from .fest, from .fnb
+# and as a native executable.
+$CC -std=c11 -Wall -Wextra -Wpedantic -Werror -O1 tests/tools/http_client.c -o build/http-client
+port=18431
+# $1 names the run; the rest is the command, run in build/cases.
+serve_case() {
+    label="$1"
+    shift
+    count=$((count + 1))
+    (cd build/cases && FESTINA_TEST_HTTP_PORT=$port exec "$@" >"$name.stdout" 2>"$name.stderr") &
+    server=$!
+    status=0
+    if build/http-client $port wait; then
+        build/http-client $port "tests/cases/serve/$name.requests" >"build/cases/$name.answers" 2>&1
+        kill -TERM "$server" 2>/dev/null || true
+    else
+        kill -KILL "$server" 2>/dev/null || true
+        echo "never took a connection" >"build/cases/$name.answers"
+    fi
+    wait "$server" || status=$?
+    if [ "$status" != 0 ] || ! cmp -s "tests/cases/serve/$name.expected" "build/cases/$name.answers" ||
+        ! cmp -s "tests/cases/serve/$name.out" "build/cases/$name.stdout" ||
+        [ -s "build/cases/$name.stderr" ]; then
+        echo "serve $label: wrong result (exit $status)"
+        diff "tests/cases/serve/$name.expected" "build/cases/$name.answers" || true
+        diff "tests/cases/serve/$name.out" "build/cases/$name.stdout" || true
+        cat "build/cases/$name.stderr"
+        failed=$((failed + 1))
+    fi
+    port=$((port + 1))
+}
+for source in tests/cases/serve/*.fest; do
+    name="$(basename "$source" .fest)"
+    cp "$source" "build/cases/$name.fest"
+    serve_case "$name.fest" ../festina "$name.fest"
+    if (cd build/cases && ../festina "$name.fest" --save-fnb --no-run) 2>/dev/null; then
+        serve_case "$name.fnb" ../festina "$name.fnb"
+    else
+        echo "serve $name.fnb: no .fnb file"
+        failed=$((failed + 1))
+    fi
+    rm -f "build/cases/$name"
+    if (cd build/cases && ../festina "$name.fest" --compile) >"build/cases/$name.compile" 2>&1 &&
+        [ -x "build/cases/$name" ]; then
+        serve_case "$name" "./$name"
+    else
+        echo "compile $name.fest: no executable"
+        cat "build/cases/$name.compile"
+        failed=$((failed + 1))
+    fi
+done
 
 # The benchmark programs are timed by scripts/bench.sh, not here, but they
 # must still be programs this build accepts.

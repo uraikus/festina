@@ -1,5 +1,6 @@
 #include "phase1.h"
 
+#include "fnb.h"
 #include "phase2.h"
 
 #include <stdarg.h>
@@ -345,12 +346,18 @@ static void statement_assign(Phase1 *p)
 }
 
 /* Returns true when the statement opened a block quote. */
+static void statement_set_the(Phase1 *p);
+
 static bool statement_set(Phase1 *p)
 {
     uint32_t slot, source = 0;
     size_t used;
     if (!slot_at(p, 1, &slot, &used)) {
-        not_yet(p, "set"); /* `set name of …` and `set the …` */
+        if (word_at(p, 1, "the")) {
+            statement_set_the(p);
+        } else {
+            not_yet(p, "set"); /* `set name of …` */
+        }
         return false;
     }
     size_t connector = 1 + used;
@@ -410,21 +417,25 @@ static bool statement_set(Phase1 *p)
     return false;
 }
 
-/* Returns true when the statement opened a block quote. */
-static bool statement_print(Phase1 *p)
+/* `print <value>`, and `respond with <value>`, which reads its value the
+ * same way (3.16): `words` is what .festl writes before the value, which
+ * starts at tokens[at]. Returns true when the statement opened a block
+ * quote. */
+static bool statement_show(Phase1 *p, const char *words, size_t at)
 {
-    if (p->count == 1) {
-        error(p, "\"print\" needs a value.");
+    if (p->count <= at) {
+        error(p, at == 1 ? "\"print\" needs a value." : "\"respond with\" needs a value.");
         return false;
     }
     uint32_t slot = 0;
-    ValueShape shape = value_shape(p->registry, p->line, p->tokens, 1, p->count, false, &slot);
-    if (shape == SHAPE_LATER || word_at(p, 1, "from")) {
-        value_not_yet(p, 1); /* `print from input` too */
+    ValueShape shape = value_shape(p->registry, p->line, p->tokens, at, p->count, false, &slot);
+    if (shape == SHAPE_LATER || word_at(p, at, "from")) {
+        value_not_yet(p, at); /* `print from input` too */
         return false;
     }
     if (shape == SHAPE_BLOCK_QUOTE) {
-        put_text(&p->buffer, "print block quote\n");
+        put_text(&p->buffer, words);
+        put_text(&p->buffer, "block quote\n");
         return true;
     }
     if (shape == SHAPE_SLOT) {
@@ -432,20 +443,154 @@ static bool statement_print(Phase1 *p)
         if (definition != NULL && definition->type == TYPE_FILE) {
             char name[128];
             error(p,
-                  "%s is a file and can't be printed. Copy its contents into a text slot "
-                  "first.",
+                  at == 1 ? "%s is a file and can't be printed. Copy its contents into a text "
+                            "slot first."
+                          : "%s is a file slot. To send a file, use \"respond with file\" and "
+                            "its path.",
                   slot_text(p, slot, name, sizeof name));
             return false;
         }
     }
     size_t mark = p->buffer.length;
-    put_text(&p->buffer, "print ");
-    if (put_value(p, shape, slot, 1, p->count)) {
+    put_text(&p->buffer, words);
+    if (put_value(p, shape, slot, at, p->count)) {
         put_text(&p->buffer, "\n");
     } else {
         p->buffer.length = mark;
     }
     return false;
+}
+
+/* A whole number in tokens[from..]: a literal, an integer slot, or text
+ * read from the environment or the request, which is converted when the
+ * program runs. `what` names the statement for the error. */
+static bool put_number(Phase1 *p, size_t from, const char *what)
+{
+    uint32_t slot = 0;
+    if (from >= p->count) {
+        error(p, "%s needs a whole number.", what);
+        return false;
+    }
+    switch (value_shape(p->registry, p->line, p->tokens, from, p->count, false, &slot)) {
+    case SHAPE_INTEGER:
+    case SHAPE_ENV:
+        return put_literal(p, from, p->count);
+    case SHAPE_SLOT: {
+        SlotType type;
+        char name[128];
+        if (!live_type(p, slot, &type)) {
+            return false;
+        }
+        if (type != TYPE_INTEGER) {
+            error(p, "%s needs a whole number, but %s is %s.", what,
+                  slot_text(p, slot, name, sizeof name), type_name(type));
+            return false;
+        }
+        put_read(&p->buffer, slot, type);
+        return true;
+    }
+    default:
+        error(p, "%s needs a whole number.", what);
+        return false;
+    }
+}
+
+/* `open port <number>` (3.16). */
+static void statement_open(Phase1 *p)
+{
+    if (!word_at(p, 1, "port")) {
+        not_yet(p, "open");
+        return;
+    }
+    for (size_t i = 2; i < p->count; i++) {
+        if (word_at(p, i, "with")) {
+            not_yet(p, "open port with certificate");
+            return;
+        }
+    }
+    size_t mark = p->buffer.length;
+    p->concurrent = true;
+    put_text(&p->buffer, "open port ");
+    if (put_number(p, 2, "\"open port\"")) {
+        put_text(&p->buffer, "\n");
+    } else {
+        p->buffer.length = mark;
+    }
+}
+
+/* `respond with <value>`, `respond with status <number>` and `respond
+ * with file <path>`. Returns true when it opened a block quote. */
+static bool statement_respond(Phase1 *p)
+{
+    p->concurrent = true;
+    if (!word_at(p, 1, "with")) {
+        error(p, "\"respond\" needs \"with\": a value, \"status\" and a number, or \"file\" "
+                 "and a path.");
+        return false;
+    }
+    size_t mark = p->buffer.length;
+    bool written;
+    if (word_at(p, 2, "status")) {
+        put_text(&p->buffer, "respond with status ");
+        written = put_number(p, 3, "\"respond with status\"");
+    } else if (word_at(p, 2, "file")) {
+        put_text(&p->buffer, "respond with file ");
+        written = p->count > 3 && put_literal(p, 3, p->count);
+        if (p->count <= 3) {
+            error(p, "\"respond with file\" needs a path.");
+        }
+    } else {
+        return statement_show(p, "respond with ", 2);
+    }
+    if (written) {
+        put_text(&p->buffer, "\n");
+    } else {
+        p->buffer.length = mark;
+    }
+    return false;
+}
+
+/* `set the http code to <number>` and `set the <name> header to <value>`,
+ * which shape the response before it is sent (3.16). */
+static void statement_set_the(Phase1 *p)
+{
+    size_t mark = p->buffer.length;
+    bool written = false;
+    p->concurrent = true;
+    if (word_at(p, 2, "http") && word_at(p, 3, "code") && word_at(p, 4, "to")) {
+        put_text(&p->buffer, "set the http code to ");
+        written = put_number(p, 5, "\"set the http code\"");
+    } else if (p->count > 5 && word_at(p, 3, "header") && word_at(p, 4, "to")) {
+        const Token *name = &p->tokens[2];
+        uint32_t slot = 0;
+        ValueShape shape = value_shape(p->registry, p->line, p->tokens, 5, p->count, false, &slot);
+        SlotType type = TYPE_TEXT;
+        char shown[128];
+        bool live = shape != SHAPE_SLOT || live_type(p, slot, &type);
+        if (!live) {
+            /* reported */
+        } else if (name->kind == TOKEN_QUOTED || !fnb_request_name(p->line + name->start, name->length)) {
+            error(p, "\"%.*s\" can't be a header's name.", (int)(name->length < 64 ? name->length : 64),
+                  p->line + name->start);
+        } else if (shape == SHAPE_LATER || shape == SHAPE_BLOCK_QUOTE) {
+            value_not_yet(p, 5);
+        } else if (type != TYPE_TEXT) {
+            error(p, "a header's value is text, but %s is %s.",
+                  slot_text(p, slot, shown, sizeof shown), type_name(type));
+        } else {
+            put_text(&p->buffer, "set the ");
+            put(&p->buffer, p->line + name->start, name->length);
+            put_text(&p->buffer, " header to ");
+            written = put_value(p, shape, slot, 5, p->count);
+        }
+    } else {
+        not_yet(p, "set"); /* `set the …` of later steps */
+    }
+    if (written) {
+        put_text(&p->buffer, "\n");
+    } else {
+        p->buffer.length = mark;
+    }
 }
 
 static void statement_arithmetic(Phase1 *p, Keyword verb)
@@ -761,7 +906,12 @@ static bool write_line(Phase1 *p)
     case KW_SET:
         return statement_set(p);
     case KW_PRINT:
-        return statement_print(p);
+        return statement_show(p, "print ", 1);
+    case KW_OPEN:
+        statement_open(p);
+        return false;
+    case KW_RESPOND:
+        return statement_respond(p);
     case KW_ADD:
     case KW_SUBTRACT:
     case KW_MULTIPLY:
@@ -852,6 +1002,11 @@ bool transpile_phase1_mapped(const char *file, const char *source, size_t length
             p.line_number = reader.number;
             p.buffer.source_line = reader.number;
             blocks_line(&blocks, reader.number, text, tokens.items, tokens.count);
+            /* A request's property is only read inside `on request`, a rule
+             * phase 2 checks with those about contexts. */
+            for (size_t i = 0; i < tokens.count && !p.concurrent; i++) {
+                p.concurrent = token_is(text, &tokens.items[i], "the");
+            }
             bool indented = false;
             for (size_t i = 0; i < blocks.event_count; i++) {
                 const BlockEvent *event = &blocks.events[i];
@@ -902,6 +1057,10 @@ bool transpile_phase1_mapped(const char *file, const char *source, size_t length
                         put_text(&p.buffer, labels[depth]);
                     }
                     put_text(&p.buffer, "\n");
+                    break;
+                case BLOCK_REQUEST:
+                    p.concurrent = true;
+                    put_text(&p.buffer, "on request start\n");
                     break;
                 case BLOCK_NONBLOCKING:
                     p.concurrent = true;

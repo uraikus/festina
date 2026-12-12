@@ -749,6 +749,7 @@ static void read_events(State *s, const BlockTracker *blocks, const Token *token
             flow_while(&s->flow);
             break;
         case BLOCK_NONBLOCKING:
+        case BLOCK_REQUEST:
             flow_block(&s->flow);
             break;
         case BLOCK_ELSE:
@@ -758,6 +759,7 @@ static void read_events(State *s, const BlockTracker *blocks, const Token *token
         case BLOCK_CLOSE_IF:
         case BLOCK_CLOSE_WHILE:
         case BLOCK_CLOSE_NONBLOCKING:
+        case BLOCK_CLOSE_REQUEST:
             s->after = event->line;
             s->close_line = event->line;
             flow_end(&s->flow, &handler);

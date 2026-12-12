@@ -18,7 +18,8 @@ typedef struct {
 /* An IF, WHILE or NONBLOCKING that is still open. */
 typedef struct {
     bool loop;
-    bool block; /* NONBLOCKING: its body is a function of its own */
+    bool block; /* NONBLOCKING and ON_REQUEST: its body is a function of its own */
+    bool request; /* ON_REQUEST: the function is handed to the http kit */
     bool has_else;
     LLVMBasicBlockRef head;  /* WHILE: where its condition is tested */
     LLVMBasicBlockRef other; /* where a false condition goes */
@@ -317,8 +318,10 @@ static LLVMValueRef temporary_text(CompilerContext *ctx)
     return storage;
 }
 
-/* Reads an environment variable into a temporary, and gives its text. */
-static LLVMValueRef env_text(CompilerContext *ctx, uint64_t name, LLVMValueRef *length);
+/* Reads text from outside the program into a temporary, and gives it: an
+ * environment variable, or a property of the request being answered. */
+static LLVMValueRef source_text(CompilerContext *ctx, unsigned source, uint64_t name,
+                                LLVMValueRef *length);
 
 /* Releases the text made for the instruction just compiled. */
 static void release_temporaries(CompilerContext *ctx)
@@ -378,12 +381,24 @@ static LLVMValueRef build_parts(CompilerContext *ctx, const FnbInstruction *inst
     return text;
 }
 
-static LLVMValueRef env_text(CompilerContext *ctx, uint64_t name, LLVMValueRef *length)
+static LLVMValueRef source_text(CompilerContext *ctx, unsigned source, uint64_t name,
+                                LLVMValueRef *length)
 {
-    LLVMValueRef name_length = NULL;
-    LLVMValueRef name_data = constant_text(ctx, name, &name_length);
+    LLVMValueRef name_length = integer(ctx, 0);
+    LLVMValueRef name_data = LLVMConstNull(ctx->ptr);
+    if (source == FNB_SOURCE_ENV || source == FNB_SOURCE_PARAMETER ||
+        source == FNB_SOURCE_HEADER) {
+        name_data = constant_text(ctx, name, &name_length);
+    }
     LLVMValueRef text = temporary_text(ctx);
-    CALL(ctx, "festrt_env_get", nothing(ctx), text, name_data, name_length, location(ctx));
+    if (source == FNB_SOURCE_ENV) {
+        CALL(ctx, "festrt_env_get", nothing(ctx), text, name_data, name_length, location(ctx));
+    } else {
+        LLVMValueRef runtime = current(ctx)->runtime;
+        CALL(ctx, "festkit_http_request_text", nothing(ctx),
+             runtime != NULL ? runtime : LLVMConstNull(ctx->ptr), text,
+             LLVMConstInt(ctx->i32, source, 0), name_data, name_length);
+    }
     if (ctx->temporary_count < sizeof ctx->temporaries / sizeof ctx->temporaries[0]) {
         ctx->temporaries[ctx->temporary_count++] = text;
     }
@@ -393,6 +408,11 @@ static LLVMValueRef env_text(CompilerContext *ctx, uint64_t name, LLVMValueRef *
     return LLVMBuildLoad2(ctx->builder, ctx->ptr, data_at, "");
 }
 
+static unsigned source_of(const FnbInstruction *instruction)
+{
+    return (unsigned)(instruction->flags & FNB_VALUE_SOURCE_MASK) >> FNB_VALUE_SOURCE_SHIFT;
+}
+
 /* The instruction's value operand: a constant of `type`, a slot's value, or
  * an environment variable. Text comes back as its buffer, with its length
  * in `*length`. */
@@ -400,8 +420,8 @@ static LLVMValueRef value_operand(CompilerContext *ctx, const FnbInstruction *in
                                   unsigned type, LLVMValueRef *length)
 {
     uint64_t operand = fnb_operand(instruction, 1);
-    if (instruction->flags & FNB_VALUE_FROM_ENV) {
-        return env_text(ctx, operand, length);
+    if (instruction->flags & FNB_VALUE_SOURCE_MASK) {
+        return source_text(ctx, source_of(instruction), operand, length);
     }
     if (!(instruction->flags & FNB_VALUE_CONSTANT)) {
         Slot *slot = slot_of(ctx, operand);
@@ -789,8 +809,9 @@ static void compile_print(CompilerContext *ctx, const FnbInstruction *instructio
         CALL(ctx, "festrt_print_boolean", nothing(ctx), load(ctx, slot, FNB_BOOLEAN));
         break;
     default: {
-        LLVMValueRef data = (instruction->flags & FNB_VALUE_FROM_ENV)
-                                ? env_text(ctx, fnb_operand(instruction, 0), &length)
+        LLVMValueRef data = (instruction->flags & FNB_VALUE_SOURCE_MASK)
+                                ? source_text(ctx, source_of(instruction),
+                                              fnb_operand(instruction, 0), &length)
                                 : text_data(ctx, slot, &length);
         CALL(ctx, "festrt_print_text", nothing(ctx), data, length);
         break;
@@ -952,8 +973,8 @@ static LLVMValueRef compared(CompilerContext *ctx, unsigned type, uint64_t opera
                              LLVMValueRef *length)
 {
     double decimal;
-    if (source == FNB_SOURCE_ENV) {
-        return env_text(ctx, operand, length);
+    if (source != 0) {
+        return source_text(ctx, source, operand, length);
     }
     if (!is_constant) {
         Slot *slot = slot_of(ctx, operand);
@@ -1083,6 +1104,116 @@ static void compile_else(CompilerContext *ctx, const FnbInstruction *instruction
     LLVMPositionBuilderAtEnd(ctx->builder, frame->other);
 }
 
+/* ---- Requests (specification.md 3.16) ---- */
+
+/* The one operand of OPEN_PORT, SET_STATUS and RESPOND_STATUS, as an
+ * integer: a constant, an integer slot, or text read from the environment
+ * or the request and converted. */
+static LLVMValueRef number_operand(CompilerContext *ctx, const FnbInstruction *instruction)
+{
+    uint64_t operand = fnb_operand(instruction, 0);
+    if (instruction->flags & FNB_VALUE_SOURCE_MASK) {
+        LLVMValueRef length = NULL;
+        LLVMValueRef data = source_text(ctx, source_of(instruction), operand, &length);
+        return CALL(ctx, "festrt_text_to_integer", ctx->i64, data, length, location(ctx));
+    }
+    if (instruction->flags & FNB_VALUE_CONSTANT) {
+        return integer(ctx, operand);
+    }
+    return load(ctx, slot_of(ctx, operand), FNB_INTEGER);
+}
+
+static LLVMValueRef runtime_of(CompilerContext *ctx)
+{
+    LLVMValueRef runtime = current(ctx)->runtime;
+    return runtime != NULL ? runtime : LLVMConstNull(ctx->ptr);
+}
+
+static void compile_open_port(CompilerContext *ctx, const FnbInstruction *instruction)
+{
+    CALL(ctx, "festkit_http_open_port", nothing(ctx), runtime_of(ctx),
+         number_operand(ctx, instruction), location(ctx));
+}
+
+static void compile_set_status(CompilerContext *ctx, const FnbInstruction *instruction)
+{
+    CALL(ctx, "festkit_http_set_status", nothing(ctx), runtime_of(ctx),
+         number_operand(ctx, instruction), location(ctx));
+}
+
+static void compile_set_header(CompilerContext *ctx, const FnbInstruction *instruction)
+{
+    LLVMValueRef name_length = NULL, length = NULL;
+    LLVMValueRef name = constant_text(ctx, fnb_operand(instruction, 0), &name_length);
+    LLVMValueRef value = value_operand(ctx, instruction, FNB_TEXT, &length);
+    CALL(ctx, "festkit_http_set_header", nothing(ctx), runtime_of(ctx), name, name_length, value,
+         length);
+}
+
+/* The RESPOND opcodes that send a value: the value is made into text as
+ * its PRINT twin would show it. */
+static void compile_respond(CompilerContext *ctx, const FnbInstruction *instruction)
+{
+    unsigned twin = instruction->opcode - OP_RESPOND_FROM_PRINT;
+    uint64_t first = fnb_operand(instruction, 0);
+    LLVMValueRef length = NULL, data, made = NULL;
+    if (twin == OP_PRINT_TEXT_CONSTANT) {
+        data = constant_text(ctx, first, &length);
+    } else if (twin == OP_PRINT_TEXT && (instruction->flags & FNB_VALUE_SOURCE_MASK)) {
+        data = source_text(ctx, source_of(instruction), first, &length);
+    } else if (twin == OP_PRINT_TEXT) {
+        data = text_data(ctx, slot_of(ctx, first), &length);
+    } else {
+        if (twin == OP_PRINT_TEXT_PARTS) {
+            made = build_parts(ctx, instruction, 0);
+        } else {
+            unsigned type = twin == OP_PRINT_INTEGER   ? FNB_INTEGER
+                            : twin == OP_PRINT_DECIMAL ? FNB_DECIMAL
+                                                       : FNB_BOOLEAN;
+            made = temporary_text(ctx);
+            append(ctx, made, type, load(ctx, slot_of(ctx, first), type), NULL);
+        }
+        LLVMValueRef data_at = LLVMBuildStructGEP2(ctx->builder, ctx->text, made, 0, "");
+        LLVMValueRef length_at = LLVMBuildStructGEP2(ctx->builder, ctx->text, made, 1, "");
+        data = LLVMBuildLoad2(ctx->builder, ctx->ptr, data_at, "");
+        length = LLVMBuildLoad2(ctx->builder, ctx->i64, length_at, "");
+    }
+    CALL(ctx, "festkit_http_respond", nothing(ctx), runtime_of(ctx), data, length);
+    if (made != NULL) {
+        CALL(ctx, "festrt_text_free", nothing(ctx), made);
+    }
+}
+
+static void compile_respond_status(CompilerContext *ctx, const FnbInstruction *instruction)
+{
+    CALL(ctx, "festkit_http_respond_status", nothing(ctx), runtime_of(ctx),
+         number_operand(ctx, instruction));
+}
+
+/* The file is read by libfestrt's pool while the handler is paused. */
+static void compile_respond_file(CompilerContext *ctx, const FnbInstruction *instruction)
+{
+    LLVMValueRef length = NULL;
+    LLVMValueRef path = constant_text(ctx, fnb_operand(instruction, 0), &length);
+    pause_when(ctx, CALL(ctx, "festkit_http_file_start", ctx->i1, runtime_of(ctx), path, length));
+    CALL(ctx, "festkit_http_file_finish", nothing(ctx), runtime_of(ctx), path, length);
+}
+
+static Frame *open_frame(CompilerContext *ctx);
+
+/* The block's body is a coroutine, as a non-blocking block's is; where it
+ * ends, the http kit is given it, to start once for each request. */
+static void compile_on_request(CompilerContext *ctx, const FnbInstruction *instruction)
+{
+    (void)instruction;
+    Frame *frame = open_frame(ctx);
+    if (frame != NULL) {
+        frame->block = true;
+        frame->request = true;
+        begin_function(ctx, "festina_request", true, true);
+    }
+}
+
 static void compile_nonblocking(CompilerContext *ctx, const FnbInstruction *instruction)
 {
     (void)instruction;
@@ -1098,7 +1229,7 @@ static void compile_nonblocking(CompilerContext *ctx, const FnbInstruction *inst
 /* Where a non-blocking block ends: its function is complete, and the
  * context around it starts it. The block runs until it first has to wait,
  * and then the starter carries on (3.15). */
-static void start_block(CompilerContext *ctx)
+static void start_block(CompilerContext *ctx, bool request)
 {
     if (ctx->function_count < 2) {
         return;
@@ -1123,6 +1254,10 @@ static void start_block(CompilerContext *ctx)
         }
     }
     free(captures);
+    if (request) {
+        CALL(ctx, "festkit_http_on_request", nothing(ctx), runtime_of(ctx), function, outer);
+        return;
+    }
     /* With too many runs going already, the starter waits for one to end
      * (3.15). */
     if (current(ctx)->coroutine) {
@@ -1179,7 +1314,7 @@ static void compile_end(CompilerContext *ctx, const FnbInstruction *instruction)
     }
     Frame frame = ctx->frames[--ctx->frame_count];
     if (frame.block) {
-        start_block(ctx);
+        start_block(ctx, frame.request);
         return;
     }
     /* A loop goes back to its test; an IF falls through to what follows. */
@@ -1189,7 +1324,7 @@ static void compile_end(CompilerContext *ctx, const FnbInstruction *instruction)
 }
 
 /* The dispatch table: indexed by opcode, as specification.md 6.1 asks. */
-#define TABLE_SIZE 0x0C05
+#define TABLE_SIZE 0x0D1B
 
 static const InstructionHandler instruction_table[TABLE_SIZE] = {
     [OP_MEMORY_ASSIGN + FNB_TEXT] = compile_assign,
@@ -1250,6 +1385,18 @@ static const InstructionHandler instruction_table[TABLE_SIZE] = {
     [OP_WAIT] = compile_wait,
     [OP_LOCK] = compile_lock,
     [OP_UNLOCK] = compile_lock,
+    [OP_OPEN_PORT] = compile_open_port,
+    [OP_ON_REQUEST] = compile_on_request,
+    [OP_SET_STATUS] = compile_set_status,
+    [OP_SET_HEADER] = compile_set_header,
+    [OP_RESPOND_TEXT] = compile_respond,
+    [OP_RESPOND_TEXT_CONSTANT] = compile_respond,
+    [OP_RESPOND_TEXT_PARTS] = compile_respond,
+    [OP_RESPOND_INTEGER] = compile_respond,
+    [OP_RESPOND_DECIMAL] = compile_respond,
+    [OP_RESPOND_BOOLEAN] = compile_respond,
+    [OP_RESPOND_FILE] = compile_respond_file,
+    [OP_RESPOND_STATUS] = compile_respond_status,
 };
 
 /* Marks the failure functions as never returning, once they are declared. */
@@ -1309,7 +1456,8 @@ LLVMModuleRef compile_program(LLVMContextRef context, const FnbProgram *program,
      * first line; one with none is a plain function, as it always was. */
     bool concurrent = false;
     for (size_t i = 0; i < program->instruction_count && !concurrent; i++) {
-        concurrent = (fnb_instruction(program, i).opcode >> 8) == (OP_NONBLOCKING >> 8);
+        unsigned family = fnb_instruction(program, i).opcode >> 8;
+        concurrent = family == (OP_NONBLOCKING >> 8) || family == (OP_OPEN_PORT >> 8);
     }
 
     ctx.module = LLVMModuleCreateWithNameInContext("festina", context);

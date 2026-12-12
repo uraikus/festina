@@ -21,7 +21,8 @@ typedef enum {
     SHAPE_BLOCK_QUOTE, /* `block quote`, opening a block */
     SHAPE_INPUT,       /* `input`, after `from` */
     SHAPE_FILE_PATH,   /* `file <path>`, after `from`; the path may be missing */
-    SHAPE_ENV,         /* `get <name> from env`: text; the name is tokens[from + 1] */
+    SHAPE_ENV,         /* text read from outside the program: `get <name> from env`,
+                          or a property of the request, such as `the path` */
     SHAPE_LATER        /* a form that later build steps add */
 } ValueShape;
 
@@ -62,6 +63,13 @@ ConditionResult next_condition(const char *line, const Token *tokens, size_t *at
 
 /* True when tokens[from..to) are `get <name> from env`, with a one-word name. */
 bool is_env_read(const char *line, const Token *tokens, size_t from, size_t to);
+
+/* Where the value in tokens[from..to) is read from, as FNB names it: 0 when
+ * it is no such read, FNB_SOURCE_ENV for `get <name> from env`, or a request
+ * property's code for `the path` and the like. `*name` is the token that
+ * holds the name of a variable, a parameter or a header, or `to` for none. */
+unsigned value_source(const char *line, const Token *tokens, size_t from, size_t to,
+                      size_t *name);
 
 typedef enum { COMPARE_OK, COMPARE_TYPES, COMPARE_BOOLEAN_ORDER } CompareCheck;
 

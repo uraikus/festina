@@ -1,0 +1,189 @@
+HTTP/1.1 200 OK
+connection: keep-alive
+content-length: 5
+content-type: text/plain; charset=utf-8
+
+Hello
+--
+HTTP/1.1 200 OK
+connection: close
+content-length: 5
+content-type: text/plain; charset=utf-8
+
+Hello
+--
+HTTP/1.1 200 OK
+connection: close
+content-length: 5
+content-type: text/plain; charset=utf-8
+
+Hello
+--
+HTTP/1.1 200 OK
+connection: keep-alive
+content-length: 1
+content-type: text/plain; charset=utf-8
+
+4HTTP/1.1 200 OK
+connection: close
+content-length: 1
+content-type: text/plain; charset=utf-8
+
+5
+--
+HTTP/1.1 200 OK
+connection: keep-alive
+content-length: 11
+content-type: text/plain; charset=utf-8
+
+hello world
+--
+HTTP/1.1 200 OK
+connection: keep-alive
+content-length: 9
+content-type: text/plain; charset=utf-8
+
+bit
+by
+--
+HTTP/1.1 200 OK
+connection: keep-alive
+content-length: 0
+
+--
+HTTP/1.1 200 OK
+connection: keep-alive
+content-length: 42
+content-type: text/plain; charset=utf-8
+
+Hello, Ann B!!
+You sent 9 requests so far.
+--
+HTTP/1.1 200 OK
+connection: keep-alive
+content-length: 43
+content-type: text/plain; charset=utf-8
+
+Hello, nobody!
+You sent 10 requests so far.
+--
+HTTP/1.1 200 OK
+connection: keep-alive
+content-length: 10
+content-type: text/plain; charset=utf-8
+
+spaced out
+--
+HTTP/1.1 200 OK
+connection: keep-alive
+content-length: 5
+content-type: text/plain; charset=utf-8
+
+--
+HTTP/1.1 200 OK
+connection: keep-alive
+content-length: 17
+content-type: text/html; charset=utf-8
+
+<h1>It works</h1>
+--
+HTTP/1.1 404 Not Found
+connection: keep-alive
+content-length: 0
+
+--
+HTTP/1.1 500 Internal Server Error
+connection: keep-alive
+content-length: 0
+
+--
+HTTP/1.1 201 Created
+connection: keep-alive
+content-length: 3
+location: /made/7
+content-type: text/csv
+
+a,b
+--
+HTTP/1.1 418 Client Error
+connection: keep-alive
+content-length: 0
+
+--
+HTTP/1.1 204 No Content
+connection: keep-alive
+
+--
+HTTP/1.1 500 Internal Server Error
+connection: keep-alive
+content-length: 0
+
+--
+HTTP/1.1 204 No Content
+connection: keep-alive
+
+--
+HTTP/1.1 200 OK
+connection: keep-alive
+content-length: 9
+content-type: text/plain; charset=utf-8
+x-reflect: a  set-cookie: stolen
+
+reflected
+--
+HTTP/1.1 404 Not Found
+connection: keep-alive
+content-length: 0
+
+--
+HTTP/1.1 200 OK
+connection: keep-alive
+content-length: 6
+content-type: text/plain; charset=utf-8
+
+waited
+--
+200 of 200 connections got that answer
+--
+HTTP/1.1 200 OK
+connection: keep-alive
+content-length: 5
+content-type: text/plain; charset=utf-8
+
+Hello
+--
+300 of 300 connections got that answer
+--
+HTTP/1.1 400 Bad Request
+connection: close
+content-length: 0
+
+--
+HTTP/1.1 505 HTTP Version Not Supported
+connection: close
+content-length: 0
+
+--
+HTTP/1.1 501 Not Implemented
+connection: close
+content-length: 0
+
+--
+HTTP/1.1 413 Content Too Large
+connection: close
+content-length: 0
+
+--
+HTTP/1.1 400 Bad Request
+connection: close
+content-length: 0
+
+--
+--
+HTTP/1.1 200 OK
+connection: keep-alive
+content-length: 3
+content-type: text/plain; charset=utf-8
+
+523
+--

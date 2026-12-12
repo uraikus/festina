@@ -994,6 +994,53 @@ Asked for: the HTTP functions as a static module of their own, and the same for 
 
 **Other candidates.** JSON could be a kit, since a program with no things or groups never needs it; it is left in the core because converting things to text is part of `print`. Patterns need no kit: they compile to code. A window kit and a sound kit, which the owner named, would follow the same pattern.
 
+422. JSON IS A KIT
+
+Asked for: "Let's have json be its own kit."
+
+Specification 3.27 now lists five kits: http, tls, postgres, sqlite and json. The json kit holds reading and writing JSON, and a program needs it when it turns a thing or a group into text or back: `set … from` between text and a thing or group, and `print`, `write`, `append`, `respond with` and `request … with` given one. Things and groups themselves stay in `libfestrt`. This replaces the note in #421 that left JSON in the core. Nothing of it is built: things and groups come with databases.
+
+423. BUILD STEP 19: PORTS AND REQUESTS, AND THE HTTP KIT
+
+Asked for: "You can continue on", to the next step of the build order.
+
+**What was built.** `open port`; `on request start` … `end`; the request's properties with `the`: method, path, query, protocol, body, address, port, `the <name> parameter` and `the <name> header`; `respond with` a value, `respond with status`, `respond with file`; `set the http code` and `set the <name> header`. A program serves HTTP/1.1 and 1.0 with connections kept open, until it is asked to stop. Not built in this step: routes, HTTPS, and things or groups as responses, which are the next steps and the tls and json kits.
+
+**The http kit is a library of its own**, `libfestkit_http.a`, as #421 asked: `src/runtime/festkit_http.c`. `--compile` links it only into a program that has a request opcode, which is `auto kit` for a single file. `libfestrt` doesn't name the kit anywhere. It offers kits five things instead: a function to call when no context is ready, a value to attach to a context, a way to keep the main program from ending, a file read that reports failure instead of stopping, and the usual way to stop with a message. A program with no port links none of the kit: the compiled `hello` holds no function of it.
+
+**A request's property is a place a value comes from**, as an environment variable is (#418): bits 4 to 7 of the flags, numbers 2 to 10. So every statement that reads text reads `the path` with no new opcode, in conditions too.
+
+**RESPOND opcodes mirror PRINT opcodes**, 0x0910 above them, since `respond with` reads its value the way `print` does. Both phases, the loader and the reverse transpiler handle the two with the same code.
+
+**`on request` is a block that runs once per request**, from its `end` until the program stops, and many at once. So everything #419 built applies to it unchanged: it can't free the program's slots, and a slot it changes needs a lock. The rules about responding are checked beside the rules about contexts, in `contexts.c`, by following whether a response has been sent through each `if` the same way a slot's state is followed.
+
+**No handler waits for the network.** The kit reads a request whole before it starts the handler, and takes the response whole when the handler responds, sending it as the client makes room. A slow client costs a connection, not a context.
+
+**Points the specification left open, and the reading taken.** All are in specification.md 3.16.
+
+- Requests are answered from the line of `on request` on. Otherwise a request could run the block before the slots above it were assigned.
+- `the path` and `the query` are as the client sent them; only `the <name> parameter` is decoded. Decoding the path would make `%2F` look like a `/`.
+- Limits: 64 KB and 100 headers for the head, 16 MB for the body, a minute of silence. Refused with 431, 413, 400, 505, or 501 for a body sent in chunks, without reaching the program.
+- A response is `text/plain; charset=utf-8` unless the program sets the content type; a file's is chosen from its ending. `content-length`, `connection` and `transfer-encoding` are the server's and can't be set.
+- A line break in a header's value becomes a space. Otherwise a value taken from a request could add headers of its own to the response.
+- `respond` and the two `set the …` forms go in the request's own block: not in a non-blocking block inside it, and not in a loop.
+- A program that opens a port must have an `on request` block.
+- `open port`, `set the http code` and `respond with status` take a number, an integer slot, or text from the environment or the request. An http code that is out of range stops the program in `set the http code`, and is sent as 500 by `respond with status`, which never fails.
+- Stopping: Ctrl+C or a stop signal ends the serving; requests that have arrived whole are answered; the program exits with 0. A second Ctrl+C stops at once.
+- `open port … with certificate` waits for the tls kit and says so.
+
+**Found while building.**
+
+- A client that finishes sending and then waits for its answer was dropped unanswered, because the end of its sending was read as its leaving. Found by the first run of the test client; fixed.
+- A refused request was used after its connection had been closed and freed. Found by the address sanitizer on the first full run; fixed.
+- The lock rule caught two of my own test programs and my first example server, each of which changed a shared counter outside a lock.
+
+**The tests need no outside tool.** `tests/tools/http_client.c` sends bytes exactly as a test writes them and prints what comes back, so the suite still depends on nothing but a C compiler and LLVM.
+
+**Checked.** 7,918 unit checks and 78 cases pass with gcc 13 under the sanitizers and with clang 18; gcc's analyzer is clean at -O1 and -O2 on every file changed. The served case sends 30 kinds of request, two of them on 200 and 300 connections at once, and is run from .fest, from .fnb and as a native executable; the native one gives the same answers under valgrind and under helgrind, which report nothing. 3,000 damaged requests sent to the server under the sanitizers: no error, and it answered a good request afterwards. 6,360 copies of the served program's .fnb with one bit changed went through the loader and the reverse transpiler: no crash, and every one the loader accepted compiled back. Ten planted faults: nine were caught, two of them only after tests were added for them (a line break in a header's value, and `on request` counting as many runs).
+
+**Not covered.** The tenth planted fault: a second response is ignored by the kit, but the transpiler rules a second response out, so no program can show it. The one-minute limit on a silent connection has no test, nor has a body near 16 MB, nor IPv6, nor running out of descriptors. Stopping while requests are in progress was tried by hand: the server exited with 0 and answered the requests it had read, and those it hadn't read yet got nothing. The kit uses epoll, so it builds on Linux only; macOS needs kqueue.
+
 ## Questions settled while the specification was drafted
 
 Every question raised during drafting, by topic, with where its answer lives in specification.md.

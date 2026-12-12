@@ -1,0 +1,4 @@
+open port get FESTINA_TEST_NAME from env
+on request start
+    respond with status 204
+end

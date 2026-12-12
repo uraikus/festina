@@ -2,6 +2,7 @@
 
 #include <string.h>
 
+#include "fnb.h"
 #include "registry.h"
 
 static bool word_at(const char *line, const Token *tokens, size_t count, size_t at,
@@ -69,7 +70,8 @@ ValueShape value_shape(const VariableRegistry *registry, const char *line, const
         return SHAPE_BLOCK_QUOTE;
     }
 
-    if (is_env_read(line, tokens, from, to)) {
+    size_t name;
+    if (value_source(line, tokens, from, to, &name) != 0) {
         return SHAPE_ENV;
     }
 
@@ -104,6 +106,46 @@ bool is_env_read(const char *line, const Token *tokens, size_t from, size_t to)
     return to - from == 4 && token_is(line, &tokens[from], "get") &&
            tokens[from + 1].kind == TOKEN_WORD && token_is(line, &tokens[from + 2], "from") &&
            token_is(line, &tokens[from + 3], "env");
+}
+
+unsigned value_source(const char *line, const Token *tokens, size_t from, size_t to,
+                      size_t *name)
+{
+    static const struct {
+        const char *word;
+        unsigned source;
+    } properties[] = {{"method", FNB_SOURCE_METHOD},     {"path", FNB_SOURCE_PATH},
+                      {"query", FNB_SOURCE_QUERY},       {"protocol", FNB_SOURCE_PROTOCOL},
+                      {"body", FNB_SOURCE_BODY},         {"address", FNB_SOURCE_ADDRESS},
+                      {"port", FNB_SOURCE_PORT}};
+    *name = to;
+    if (is_env_read(line, tokens, from, to)) {
+        *name = from + 1;
+        return FNB_SOURCE_ENV;
+    }
+    if (to - from < 2 || !token_is(line, &tokens[from], "the")) {
+        return 0;
+    }
+    if (to - from == 2) {
+        for (size_t i = 0; i < sizeof properties / sizeof properties[0]; i++) {
+            if (token_is(line, &tokens[from + 1], properties[i].word)) {
+                return properties[i].source;
+            }
+        }
+        return 0;
+    }
+    const Token *named = &tokens[from + 1];
+    if (to - from == 3 && fnb_request_name(line + named->start, named->length) &&
+        named->kind != TOKEN_QUOTED) {
+        *name = from + 1;
+        if (token_is(line, &tokens[from + 2], "parameter")) {
+            return FNB_SOURCE_PARAMETER;
+        }
+        if (token_is(line, &tokens[from + 2], "header")) {
+            return FNB_SOURCE_HEADER;
+        }
+    }
+    return 0;
 }
 
 static bool is_comparison(Keyword keyword)
