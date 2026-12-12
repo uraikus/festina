@@ -58,7 +58,7 @@ Open work in `src/compiler/` and `src/runtime/`:
 
 Open work in `src/transpiler/types.c`:
 
-- **Values from later features.** `get random …`, `query`, `request`, `index … of`, `<name> of …`, `the …`, `this …`, `count of` and `from file` are left untyped. Each needs its type rule when its feature is built.
+- **Values from later features.** `get random …`, `query`, `request`, `index … of`, `<name> of …`, `the …`, `this …` and `count of` are left untyped. Each needs its type rule when its feature is built.
 - **Group item types.** `a group of <type>` is accepted without checking or recording the item type.
 - **Lookups.** Names and live slots are found by linear search. Measure on a real program before replacing them with a hash table.
 
