@@ -1,0 +1,25 @@
+assign $a as text
+assign $a as text
+assign $c as a boolean
+if $c equals true then free $a
+set $c to false
+assign $a as text
+free $a
+if $c equals true then assign $x as text
+else assign $x as an integer
+set $c to false
+free $x
+assign $i as an integer
+while $i less than 3 do start
+    assign $tmp as text
+    add 1 to $i
+end
+assign $keep as text
+while $i less than 6 do start
+    free $keep
+    add 1 to $i
+end
+while $i less than 9 do start
+    if $i equals 7 then assign $m as text
+    add 1 to $i
+end

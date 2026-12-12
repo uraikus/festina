@@ -1,0 +1,7 @@
+assign $a as text
+assign $c as a boolean
+if $c equals true then free $a
+print $a
+free $a
+free $q
+if $z equals 1 then print 1

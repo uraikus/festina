@@ -1,0 +1,63 @@
+/* Reading slots and values the way `set … to` and `print` do
+ * (specification.md 3.4, 3.5 and 3.7). */
+#ifndef FESTINA_VALUES_H
+#define FESTINA_VALUES_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "lexer.h"
+#include "registry.h"
+#include "types.h"
+#include "variables.h"
+
+typedef enum {
+    SHAPE_SLOT,        /* the whole value is `$name` or `memory N` */
+    SHAPE_TEXT,        /* quoted text, or anything else unquoted */
+    SHAPE_INTEGER,     /* digits, with an optional leading minus */
+    SHAPE_DECIMAL,     /* a number with a decimal point */
+    SHAPE_BOOLEAN,     /* true or false */
+    SHAPE_BLOCK_QUOTE, /* `block quote`, opening a block */
+    SHAPE_INPUT,       /* `input`, after `from` */
+    SHAPE_FILE_PATH,   /* `file <path>`, after `from`; the path may be missing */
+    SHAPE_LATER        /* a form that later build steps add */
+} ValueShape;
+
+/* Reads `$name` or `memory N` at tokens[at]; sets how many tokens it used. */
+bool read_slot(const VariableRegistry *registry, const char *line, const Token *tokens,
+               size_t count, size_t at, uint32_t *slot, size_t *used);
+
+/* The shape of the value in tokens[from..to), which holds at least one
+ * token. Sets `slot` for SHAPE_SLOT. */
+ValueShape value_shape(const VariableRegistry *registry, const char *line, const Token *tokens,
+                       size_t from, size_t to, bool after_from, uint32_t *slot);
+
+/* One comparison of a condition: tokens[left_from..left_to), a comparison
+ * keyword, and tokens[right_from..right_to). */
+typedef struct {
+    size_t left_from, left_to;
+    Keyword comparison;
+    size_t right_from, right_to;
+    bool more; /* an `and` follows, and so another comparison must */
+} ConditionTerm;
+
+typedef enum {
+    CONDITION_OK,
+    CONDITION_MISSING,       /* nothing where a comparison should be */
+    CONDITION_NO_COMPARISON, /* values with no comparison between them */
+    CONDITION_ONE_SIDED,     /* a comparison with nothing on one side */
+    CONDITION_LATER          /* a condition later build steps add */
+} ConditionResult;
+
+/* Reads the comparison that starts at tokens[*at], inside a condition that
+ * ends at tokens[to], and moves *at past it and the `and` that follows. */
+ConditionResult next_condition(const char *line, const Token *tokens, size_t *at, size_t to,
+                               ConditionTerm *term);
+
+typedef enum { COMPARE_OK, COMPARE_TYPES, COMPARE_BOOLEAN_ORDER } CompareCheck;
+
+/* Whether values of these types can be compared this way (3.10). */
+CompareCheck check_comparison(SlotType left, SlotType right, Keyword comparison);
+
+#endif

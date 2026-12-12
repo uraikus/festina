@@ -1,0 +1,4 @@
+uses.fest, line 4: $a might not be assigned here.
+uses.fest, line 5: $a might not be assigned here.
+uses.fest, line 6: $q isn't assigned.
+uses.fest, line 7: $z isn't assigned.

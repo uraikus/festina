@@ -1,0 +1,12 @@
+assign $name as text
+assign $age as an integer
+assign $height as a decimal
+assign $member as a boolean
+set $name from input
+set $age from input
+set $height from input
+set $member from input
+add 1 to $age
+print block quote
+$name is $age, $height tall, member: $member
+end quote

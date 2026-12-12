@@ -1,0 +1,155 @@
+#include "values.h"
+
+#include <string.h>
+
+#include "registry.h"
+
+static bool word_at(const char *line, const Token *tokens, size_t count, size_t at,
+                    const char *word)
+{
+    return at < count && token_is(line, &tokens[at], word);
+}
+
+bool read_slot(const VariableRegistry *registry, const char *line, const Token *tokens,
+               size_t count, size_t at, uint32_t *slot, size_t *used)
+{
+    if (at >= count) {
+        return false;
+    }
+    const Token *token = &tokens[at];
+    if (token->kind == TOKEN_NAME) {
+        const Variable *variable =
+            variables_find(registry, line + token->start + 1, token->length - 1);
+        if (variable == NULL) {
+            return false;
+        }
+        *slot = variable->id;
+        *used = 1;
+        return true;
+    }
+    if (word_at(line, tokens, count, at, "memory") && at + 1 < count &&
+        tokens[at + 1].kind == TOKEN_NUMBER) {
+        const Token *number = &tokens[at + 1];
+        *slot = slot_number(line + number->start, number->length);
+        *used = 2;
+        return *slot != 0;
+    }
+    return false;
+}
+
+ValueShape value_shape(const VariableRegistry *registry, const char *line, const Token *tokens,
+                       size_t from, size_t to, bool after_from, uint32_t *slot)
+{
+    size_t n = to - from;
+    const Token *first = &tokens[from];
+
+    size_t used;
+    if (read_slot(registry, line, tokens, to, from, slot, &used) && used == n) {
+        return SHAPE_SLOT;
+    }
+    if (n == 1) {
+        if (first->kind == TOKEN_NUMBER) {
+            bool point = memchr(line + first->start, '.', first->length) != NULL;
+            return point ? SHAPE_DECIMAL : SHAPE_INTEGER;
+        }
+        if (first->kind == TOKEN_QUOTED) {
+            return SHAPE_TEXT;
+        }
+        if (token_is(line, first, "true") || token_is(line, first, "false")) {
+            return SHAPE_BOOLEAN;
+        }
+        if (after_from && token_is(line, first, "input")) {
+            return SHAPE_INPUT;
+        }
+    }
+    if (after_from && token_is(line, first, "file")) {
+        return SHAPE_FILE_PATH;
+    }
+    if (n == 2 && token_is(line, first, "block") && token_is(line, &tokens[from + 1], "quote")) {
+        return SHAPE_BLOCK_QUOTE;
+    }
+
+    KeywordMatch match;
+    if (registry_match(line, tokens, to, from, &match)) {
+        switch (match.keyword) {
+        case KW_GET:
+        case KW_INDEX:
+        case KW_THE:
+        case KW_THIS:
+        case KW_QUERY:
+        case KW_UNSAFE_QUERY:
+        case KW_REQUEST:
+        case KW_COUNT_OF:
+        case KW_POSITION_OF:
+        case KW_CHANGED_ROWS:
+            return SHAPE_LATER;
+        default:
+            break;
+        }
+    }
+    if ((n >= 3 && word_at(line, tokens, to, from + 1, "of")) ||
+        (n >= 4 && word_at(line, tokens, to, from + 1, "header") &&
+         word_at(line, tokens, to, from + 2, "of"))) {
+        return SHAPE_LATER;
+    }
+    return SHAPE_TEXT;
+}
+
+static bool is_comparison(Keyword keyword)
+{
+    return keyword >= KW_EQUALS && keyword <= KW_LESS_EQUAL;
+}
+
+ConditionResult next_condition(const char *line, const Token *tokens, size_t *at, size_t to,
+                               ConditionTerm *term)
+{
+    size_t start = *at;
+    size_t end = to;
+    KeywordMatch match;
+    term->more = false;
+    for (size_t i = start; i < to; i++) {
+        if (registry_match(line, tokens, to, i, &match) && match.keyword == KW_AND) {
+            end = i;
+            term->more = true;
+            break;
+        }
+    }
+    *at = term->more ? end + 1 : to;
+    if (start == end) {
+        return CONDITION_MISSING;
+    }
+    for (size_t i = start; i < end; i++) {
+        if (registry_match(line, tokens, end, i, &match) && is_comparison(match.keyword)) {
+            term->comparison = match.keyword;
+            term->left_from = start;
+            term->left_to = i;
+            term->right_from = i + match.word_count;
+            term->right_to = end;
+            return term->left_from == term->left_to || term->right_from >= term->right_to
+                       ? CONDITION_ONE_SIDED
+                       : CONDITION_OK;
+        }
+    }
+    for (size_t i = start; i < end; i++) {
+        if (token_is(line, &tokens[i], "has") || token_is(line, &tokens[i], "empty") ||
+            token_is(line, &tokens[i], "remains") || token_is(line, &tokens[i], "failed")) {
+            return CONDITION_LATER;
+        }
+    }
+    return CONDITION_NO_COMPARISON;
+}
+
+CompareCheck check_comparison(SlotType left, SlotType right, Keyword comparison)
+{
+    bool left_number = left == TYPE_NUMBER || left == TYPE_INTEGER || left == TYPE_DECIMAL;
+    bool right_number = right == TYPE_NUMBER || right == TYPE_INTEGER || right == TYPE_DECIMAL;
+    if ((left_number && right_number) || (left == TYPE_TEXT && right == TYPE_TEXT)) {
+        return COMPARE_OK;
+    }
+    if (left == TYPE_BOOLEAN && right == TYPE_BOOLEAN) {
+        return comparison == KW_EQUALS || comparison == KW_DOES_NOT_EQUAL
+                   ? COMPARE_OK
+                   : COMPARE_BOOLEAN_ORDER;
+    }
+    return COMPARE_TYPES;
+}

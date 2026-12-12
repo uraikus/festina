@@ -1,0 +1,658 @@
+#include "reverse.h"
+
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "lexer.h"
+#include "lines.h"
+
+typedef struct {
+    char *data;
+    size_t length, capacity;
+    bool failed;
+} Output;
+
+/* An IF or WHILE that is still open. */
+typedef struct {
+    size_t end;  /* the index of its END */
+    bool block;  /* its current part was opened with `start` */
+} Frame;
+
+typedef struct {
+    const char *file;
+    const FnbProgram *program;
+    Diagnostics *out;
+    Output output;
+    size_t index;    /* the instruction being written */
+    size_t depth;    /* how many `start` blocks are open */
+    bool mid_line;   /* `then`, `do` or `else` has started the line */
+    bool unwritable; /* an instruction held text .festl can't spell */
+    /* For each IF and WHILE, where its ELSE and END are; SIZE_MAX for none. */
+    size_t *else_at, *end_at;
+    Frame *frames;
+    size_t frame_count;
+    TokenList scratch;
+} Reverser;
+
+/* ---- Output ---- */
+
+static void put(Output *output, const char *text, size_t length)
+{
+    if (output->failed) {
+        return;
+    }
+    if (output->length + length + 1 > output->capacity) {
+        size_t capacity = output->capacity ? output->capacity : 1024;
+        while (capacity < output->length + length + 1) {
+            capacity *= 2;
+        }
+        char *data = realloc(output->data, capacity);
+        if (data == NULL) {
+            output->failed = true;
+            return;
+        }
+        output->data = data;
+        output->capacity = capacity;
+    }
+    if (length > 0) {
+        memcpy(output->data + output->length, text, length);
+    }
+    output->length += length;
+}
+
+static void put_text(Output *output, const char *text)
+{
+    put(output, text, strlen(text));
+}
+
+static void put_indent(Reverser *r)
+{
+    for (size_t i = 0; i < r->depth; i++) {
+        put_text(&r->output, "    ");
+    }
+}
+
+/* Starts a statement: on a new line unless `then`, `do` or `else` waits. */
+static void begin(Reverser *r)
+{
+    if (!r->mid_line) {
+        put_indent(r);
+    }
+    r->mid_line = false;
+}
+
+static void put_slot(Reverser *r, uint64_t slot)
+{
+    char text[32];
+    snprintf(text, sizeof text, "memory %lu", (unsigned long)slot);
+    put_text(&r->output, text);
+}
+
+static const char *type_words(unsigned type)
+{
+    switch (type) {
+    case FNB_INTEGER:
+        return "an integer";
+    case FNB_DECIMAL:
+        return "a decimal";
+    case FNB_BOOLEAN:
+        return "a boolean";
+    case FNB_FILE:
+        return "a file";
+    default:
+        return "text";
+    }
+}
+
+/* A read: get memory N as <type>. */
+static void put_read(Reverser *r, uint64_t slot, unsigned type)
+{
+    put_text(&r->output, "get ");
+    put_slot(r, slot);
+    put_text(&r->output, " as ");
+    put_text(&r->output, type_words(type));
+}
+
+/* ---- Numbers ---- */
+
+void reverse_format_decimal(double value, char *buffer)
+{
+    if (value == 0) {
+        strcpy(buffer, signbit(value) ? "-0.0" : "0.0");
+        return;
+    }
+    /* The fewest digits that read back as the same number, as d.ddde±xx. */
+    char scientific[40];
+    for (int digits = 0; digits <= 16; digits++) {
+        snprintf(scientific, sizeof scientific, "%.*e", digits, value);
+        if (strtod(scientific, NULL) == value) {
+            break;
+        }
+    }
+    char digits[24];
+    size_t count = 0;
+    const char *at = scientific;
+    bool negative = *at == '-';
+    if (negative) {
+        at++;
+    }
+    for (; *at != 'e' && *at != '\0'; at++) {
+        if (*at != '.' && count < sizeof digits - 1) {
+            digits[count++] = *at;
+        }
+    }
+    long exponent = *at == 'e' ? strtol(at + 1, NULL, 10) : 0;
+    while (count > 1 && digits[count - 1] == '0') {
+        count--; /* zeros after the last digit say nothing */
+    }
+
+    /* The number is digits[0].digits[1..] times ten to the exponent. */
+    char *write = buffer;
+    if (negative) {
+        *write++ = '-';
+    }
+    if (exponent < 0) {
+        *write++ = '0';
+        *write++ = '.';
+        for (long i = -1; i > exponent; i--) {
+            *write++ = '0';
+        }
+        memcpy(write, digits, count);
+        write += count;
+    } else {
+        size_t whole = (size_t)exponent + 1; /* digits before the point */
+        for (size_t i = 0; i < whole; i++) {
+            *write++ = i < count ? digits[i] : '0';
+        }
+        *write++ = '.';
+        if (count > whole) {
+            memcpy(write, digits + whole, count - whole);
+            write += count - whole;
+        } else {
+            *write++ = '0';
+        }
+    }
+    *write = '\0';
+}
+
+static void put_integer(Reverser *r, uint64_t bits)
+{
+    char text[32];
+    snprintf(text, sizeof text, "%lld", (long long)(int64_t)bits);
+    put_text(&r->output, text);
+}
+
+static void put_decimal(Reverser *r, uint64_t bits)
+{
+    double value;
+    char text[REVERSE_DECIMAL_SIZE];
+    memcpy(&value, &bits, sizeof value);
+    reverse_format_decimal(value, text);
+    put_text(&r->output, text);
+}
+
+/* ---- Text ---- */
+
+static bool word_is(const char *text, size_t length, const char *word)
+{
+    size_t size = strlen(word);
+    if (length < size || (length > size && text[size] != ' ')) {
+        return false;
+    }
+    for (size_t i = 0; i < size; i++) {
+        char c = text[i];
+        if (((c >= 'A' && c <= 'Z') ? c - 'A' + 'a' : c) != word[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* Whether text reads back the same without quotes (specification.md 8). */
+static bool plain(const char *text, size_t length)
+{
+    if (length == 0 || text[0] == ' ' || text[length - 1] == ' ') {
+        return false;
+    }
+    for (size_t i = 0; i < length; i++) {
+        unsigned char c = (unsigned char)text[i];
+        if (c < 0x20 || c == 0x7F || c == '$') {
+            return false; /* a tab, another control character, or a name's mark */
+        }
+        if (c == '\'' && (i == 0 || text[i - 1] == ' ')) {
+            return false; /* it would open a quote */
+        }
+    }
+    static const char *const taken[] = {"get", "memory", "block", "input", "file"};
+    for (size_t i = 0; i < sizeof taken / sizeof taken[0]; i++) {
+        if (word_is(text, length, taken[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool has_line_break(const char *text, size_t length)
+{
+    return length > 0 && memchr(text, '\n', length) != NULL;
+}
+
+/* Text on one line: as it stands when that is safe and `may_be_plain`
+ * allows, and in single quotes otherwise. */
+static void put_literal(Reverser *r, uint64_t packed, bool may_be_plain)
+{
+    size_t length;
+    const char *text = fnb_constant_text(r->program, packed, &length);
+    if (has_line_break(text, length)) {
+        r->unwritable = true;
+        return;
+    }
+    if (may_be_plain && plain(text, length)) {
+        put(&r->output, text, length);
+        return;
+    }
+    put_text(&r->output, "'");
+    for (size_t i = 0; i < length; i++) {
+        put(&r->output, text + i, 1);
+        if (text[i] == '\'') {
+            put_text(&r->output, "'");
+        }
+    }
+    put_text(&r->output, "'");
+}
+
+/* One piece of a block quote's text: braces doubled, and each line break
+ * followed by the block's indentation. */
+static void put_quoted_text(Reverser *r, const char *text, size_t length)
+{
+    for (size_t i = 0; i < length; i++) {
+        put(&r->output, text + i, 1);
+        if (text[i] == '{' || text[i] == '}') {
+            put(&r->output, text + i, 1);
+        } else if (text[i] == '\n') {
+            put_indent(r);
+        }
+    }
+}
+
+/* Writes ` block quote`, the lines of the parts in operands[first..], and
+ * `end quote`. `single` is a lone text constant in place of parts. */
+static void put_block_quote(Reverser *r, const FnbInstruction *instruction, size_t first,
+                            const uint64_t *single)
+{
+    put_text(&r->output, "block quote\n");
+    size_t start = r->output.length;
+    put_indent(r);
+    if (single != NULL) {
+        size_t length;
+        const char *text = fnb_constant_text(r->program, *single, &length);
+        put_quoted_text(r, text, length);
+    }
+    for (size_t i = first; single == NULL && i + 1 < instruction->operand_count; i += 2) {
+        uint64_t kind = fnb_operand(instruction, i);
+        uint64_t value = fnb_operand(instruction, i + 1);
+        if (kind == FNB_PART_CONSTANT) {
+            size_t length;
+            const char *text = fnb_constant_text(r->program, value, &length);
+            put_quoted_text(r, text, length);
+        } else {
+            put_text(&r->output, "{");
+            put_read(r, value, (unsigned)kind);
+            put_text(&r->output, "}");
+        }
+    }
+    /* No line may lose a carriage return at its end, or close the quote. */
+    size_t line = start;
+    for (size_t i = start; i <= r->output.length && !r->output.failed; i++) {
+        if (i < r->output.length && r->output.data[i] != '\n') {
+            continue;
+        }
+        if ((i > line && r->output.data[i - 1] == '\r') ||
+            line_is_end_quote(r->output.data + line, i - line, &r->scratch)) {
+            r->unwritable = true;
+        }
+        line = i + 1;
+    }
+    put_text(&r->output, "\n");
+    put_indent(r);
+    put_text(&r->output, "end quote");
+}
+
+/* A text constant as a whole value after `set … to` or `print`. */
+static void put_text_value(Reverser *r, const FnbInstruction *instruction, uint64_t packed)
+{
+    size_t length;
+    const char *text = fnb_constant_text(r->program, packed, &length);
+    if (has_line_break(text, length)) {
+        put_block_quote(r, instruction, 0, &packed);
+    } else {
+        put_literal(r, packed, true);
+    }
+}
+
+/* A constant of `type`, where a text constant may not be a block quote. */
+static void put_constant(Reverser *r, uint64_t value, unsigned type, bool may_be_plain)
+{
+    switch (type) {
+    case FNB_INTEGER:
+        put_integer(r, value);
+        break;
+    case FNB_DECIMAL:
+        put_decimal(r, value);
+        break;
+    case FNB_BOOLEAN:
+        put_text(&r->output, value ? "true" : "false");
+        break;
+    default:
+        put_literal(r, value, may_be_plain);
+        break;
+    }
+}
+
+/* ---- Statements ---- */
+
+static void put_condition(Reverser *r, const FnbInstruction *instruction)
+{
+    static const char *const words[] = {"equals",       "does not equal",
+                                        "greater than", "less than",
+                                        "greater than or equal to",
+                                        "less than or equal to"};
+    for (size_t i = 0; i + 2 < instruction->operand_count; i += FNB_CONDITION_OPERANDS) {
+        uint64_t comparison = fnb_operand(instruction, i);
+        unsigned type = (unsigned)(comparison & 0xF);
+        unsigned which = (unsigned)((comparison >> 4) & 0xF) - FNB_EQUALS;
+        if (i > 0) {
+            put_text(&r->output, " and ");
+        }
+        for (int side = 0; side < 2; side++) {
+            uint64_t value = fnb_operand(instruction, i + 1 + (size_t)side);
+            bool constant = (comparison & (side == 0 ? FNB_LEFT_CONSTANT : FNB_RIGHT_CONSTANT)) != 0;
+            bool widen = (comparison & (side == 0 ? FNB_LEFT_WIDEN : FNB_RIGHT_WIDEN)) != 0;
+            if (constant) {
+                put_constant(r, value, type, false); /* text in a condition is quoted */
+            } else {
+                put_read(r, value, widen ? (unsigned)FNB_INTEGER : type);
+            }
+            if (side == 0) {
+                put_text(&r->output, " ");
+                put_text(&r->output, which < 6 ? words[which] : "equals");
+                put_text(&r->output, " ");
+            }
+        }
+    }
+}
+
+/* The value operand of a set, a conversion or arithmetic. */
+static void put_value(Reverser *r, const FnbInstruction *instruction, unsigned type,
+                      bool may_be_plain)
+{
+    uint64_t value = fnb_operand(instruction, 1);
+    if (instruction->flags & FNB_VALUE_CONSTANT) {
+        put_constant(r, value, type, may_be_plain);
+    } else {
+        put_read(r, value, (instruction->flags & FNB_VALUE_WIDEN) ? (unsigned)FNB_INTEGER : type);
+    }
+}
+
+static void put_set(Reverser *r, const FnbInstruction *instruction, const char *connector)
+{
+    put_text(&r->output, "set ");
+    put_slot(r, fnb_operand(instruction, 0));
+    put_text(&r->output, connector);
+}
+
+/* Writes one statement that is no IF, WHILE, ELSE or END, without its
+ * line break. */
+static void put_statement(Reverser *r, const FnbInstruction *instruction)
+{
+    unsigned opcode = instruction->opcode;
+    unsigned family = opcode >> 8, low = opcode & 0xFF;
+    uint64_t first = instruction->operand_count > 0 ? fnb_operand(instruction, 0) : 0;
+    switch (family) {
+    case OP_MEMORY_ASSIGN >> 8:
+        put_text(&r->output, "assign ");
+        put_slot(r, first);
+        put_text(&r->output, " as ");
+        put_text(&r->output, type_words(low));
+        return;
+    case OP_MEMORY_SET_TEXT >> 8:
+        if (opcode == OP_MEMORY_SET_TEXT_PARTS) {
+            put_set(r, instruction, " to ");
+            put_block_quote(r, instruction, 1, NULL);
+        } else if (opcode == OP_MEMORY_SET_TEXT && (instruction->flags & FNB_VALUE_CONSTANT)) {
+            put_set(r, instruction, " to ");
+            put_text_value(r, instruction, fnb_operand(instruction, 1));
+        } else {
+            unsigned type = opcode == OP_MEMORY_SET_TEXT      ? FNB_TEXT
+                            : opcode == OP_MEMORY_SET_INTEGER ? FNB_INTEGER
+                            : opcode == OP_MEMORY_SET_DECIMAL ? FNB_DECIMAL
+                            : opcode == OP_MEMORY_SET_BOOLEAN ? FNB_BOOLEAN
+                                                              : FNB_FILE;
+            put_set(r, instruction, " to ");
+            put_value(r, instruction, type, true);
+        }
+        return;
+    case OP_CONVERT >> 8:
+        /* A conversion is a set with `from`; quoted text stays text when
+         * it is read again, whatever it spells. */
+        put_set(r, instruction, " from ");
+        put_value(r, instruction, low >> 4, false);
+        return;
+    case OP_PRINT_TEXT >> 8:
+        put_text(&r->output, "print ");
+        if (opcode == OP_PRINT_TEXT_CONSTANT) {
+            put_text_value(r, instruction, first);
+        } else if (opcode == OP_PRINT_TEXT_PARTS) {
+            put_block_quote(r, instruction, 0, NULL);
+        } else {
+            put_read(r, first,
+                     opcode == OP_PRINT_INTEGER   ? FNB_INTEGER
+                     : opcode == OP_PRINT_DECIMAL ? FNB_DECIMAL
+                     : opcode == OP_PRINT_BOOLEAN ? FNB_BOOLEAN
+                                                  : FNB_TEXT);
+        }
+        return;
+    case OP_FILE >> 8:
+        if (opcode == OP_READ_FILE_TEXT) {
+            put_set(r, instruction, " from file ");
+            put_literal(r, fnb_operand(instruction, 1), true);
+            return;
+        }
+        put_text(&r->output, (low >> 4) == FNB_APPEND ? "append " : "write ");
+        put_read(r, fnb_operand(instruction, 1), low & 0xF);
+        put_text(&r->output, " to ");
+        if (instruction->flags & FNB_VALUE_CONSTANT) {
+            put_text(&r->output, "file ");
+            put_literal(r, first, true);
+        } else {
+            put_slot(r, first);
+        }
+        return;
+    case OP_MEMORY_FREE >> 8:
+        put_text(&r->output, opcode == OP_MEMORY_CLEAR ? "clear " : "free ");
+        put_slot(r, first);
+        return;
+    case OP_ADD_INTEGER >> 8: {
+        /* Odd opcodes are the integer forms, in pairs: add, subtract,
+         * multiply, divide. */
+        unsigned operation = (opcode - OP_ADD_INTEGER) / 2;
+        unsigned type = (opcode - OP_ADD_INTEGER) % 2 == 0 ? FNB_INTEGER : FNB_DECIMAL;
+        if (operation < 2) {
+            put_text(&r->output, operation == 0 ? "add " : "subtract ");
+            put_value(r, instruction, type, false);
+            put_text(&r->output, operation == 0 ? " to " : " from ");
+            put_slot(r, first);
+        } else {
+            put_text(&r->output, operation == 2 ? "multiply " : "divide ");
+            put_slot(r, first);
+            put_text(&r->output, " by ");
+            put_value(r, instruction, type, false);
+        }
+        return;
+    }
+    default: /* input */
+        put_set(r, instruction, " from input");
+        return;
+    }
+}
+
+/* ---- Blocks ---- */
+
+static bool opens_block(const Reverser *r, size_t index)
+{
+    uint16_t opcode = fnb_instruction(r->program, index).opcode;
+    return opcode == OP_IF || opcode == OP_WHILE;
+}
+
+/* Writes what follows `then`, `do` or `else` for a body that runs from
+ * `first` up to `end`: nothing for one statement, which then follows on
+ * the same line, and `start` for anything else. */
+static void open_body(Reverser *r, Frame *frame, size_t first, size_t end)
+{
+    frame->block = !(end == first + 1 && !opens_block(r, first));
+    if (frame->block) {
+        put_text(&r->output, "start\n");
+        r->depth++;
+    }
+    r->mid_line = !frame->block;
+}
+
+static void close_body(Reverser *r, const Frame *frame)
+{
+    if (frame->block) {
+        r->depth--;
+        put_indent(r);
+        put_text(&r->output, "end\n");
+    }
+}
+
+/* Finds each IF's ELSE and each IF's and WHILE's END. The loader has
+ * checked that they pair up. */
+static bool pair_blocks(Reverser *r)
+{
+    size_t count = r->program->instruction_count;
+    size_t *open = malloc((count + 1) * sizeof *open);
+    r->else_at = malloc((count + 1) * sizeof *r->else_at);
+    r->end_at = malloc((count + 1) * sizeof *r->end_at);
+    r->frames = malloc((count + 1) * sizeof *r->frames);
+    if (open == NULL || r->else_at == NULL || r->end_at == NULL || r->frames == NULL) {
+        free(open);
+        return false;
+    }
+    size_t depth = 0;
+    for (size_t i = 0; i < count; i++) {
+        uint16_t opcode = fnb_instruction(r->program, i).opcode;
+        r->else_at[i] = SIZE_MAX;
+        r->end_at[i] = SIZE_MAX;
+        if (opcode == OP_IF || opcode == OP_WHILE) {
+            open[depth++] = i;
+        } else if (opcode == OP_ELSE && depth > 0) {
+            r->else_at[open[depth - 1]] = i;
+        } else if (opcode == OP_END && depth > 0) {
+            r->end_at[open[--depth]] = i;
+        }
+    }
+    free(open);
+    return true;
+}
+
+static void write_program(Reverser *r)
+{
+    size_t count = r->program->instruction_count;
+    for (r->index = 0; r->index < count && !r->output.failed; r->index++) {
+        size_t i = r->index;
+        FnbInstruction instruction = fnb_instruction(r->program, i);
+        Frame *top = r->frame_count > 0 ? &r->frames[r->frame_count - 1] : NULL;
+        size_t before = r->output.length;
+        r->unwritable = false;
+        switch (instruction.opcode) {
+        case OP_IF:
+        case OP_WHILE: {
+            if (r->end_at[i] == SIZE_MAX) {
+                break; /* the loader rules this out */
+            }
+            bool is_if = instruction.opcode == OP_IF;
+            begin(r);
+            put_text(&r->output, is_if ? "if " : "while ");
+            put_condition(r, &instruction);
+            put_text(&r->output, is_if ? " then " : " do ");
+            Frame *frame = &r->frames[r->frame_count++];
+            frame->end = r->end_at[i];
+            open_body(r, frame, i + 1, r->else_at[i] != SIZE_MAX ? r->else_at[i] : r->end_at[i]);
+            break;
+        }
+        case OP_ELSE:
+            if (top == NULL) {
+                break;
+            }
+            close_body(r, top);
+            begin(r);
+            put_text(&r->output, "else ");
+            if (i + 1 < top->end && fnb_instruction(r->program, i + 1).opcode == OP_IF &&
+                r->end_at[i + 1] == top->end - 1) {
+                /* Nothing but an `if`: it carries on the line, as `else if`. */
+                top->block = false;
+                r->mid_line = true;
+            } else {
+                open_body(r, top, i + 1, top->end);
+            }
+            break;
+        case OP_END:
+            if (top != NULL) {
+                close_body(r, top);
+                r->frame_count--;
+            }
+            break;
+        default:
+            begin(r);
+            put_statement(r, &instruction);
+            put_text(&r->output, "\n");
+            break;
+        }
+        if (r->unwritable) {
+            r->output.length = before;
+            diagnostics_add_plain(r->out,
+                                  "%s, instruction %lu: its text can't be written in .festl.",
+                                  r->file, (unsigned long)i);
+            return;
+        }
+    }
+}
+
+bool reverse_transpile(const char *file, const FnbProgram *program, char **festl,
+                       size_t *length, Diagnostics *out)
+{
+    *festl = NULL;
+    *length = 0;
+    Reverser r;
+    memset(&r, 0, sizeof r);
+    r.file = file;
+    r.program = program;
+    r.out = out;
+    token_list_init(&r.scratch);
+    size_t before = out->count;
+    bool ok = pair_blocks(&r);
+    if (ok) {
+        put(&r.output, "", 0);
+        write_program(&r);
+        ok = !r.output.failed;
+    }
+    if (!ok) {
+        out->out_of_memory = true;
+    }
+    ok = ok && out->count == before && !out->out_of_memory;
+    if (ok) {
+        *festl = r.output.data;
+        *length = r.output.length;
+    } else {
+        free(r.output.data);
+    }
+    free(r.else_at);
+    free(r.end_at);
+    free(r.frames);
+    token_list_free(&r.scratch);
+    return ok;
+}

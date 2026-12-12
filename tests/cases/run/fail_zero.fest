@@ -1,0 +1,3 @@
+assign $i as an integer
+assign $z as an integer
+divide $i by $z

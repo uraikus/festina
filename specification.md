@@ -1,2712 +1,1678 @@
 # Festina Language Specification
 
-Edition 0.44 · 2026-09-11
+Festina is an English-readable programming language that compiles through LLVM to native code. This specification is a working draft, and no part of it is implemented yet. [decisions.md](decisions.md) records why each rule is what it is, and [todo.md](todo.md) holds the plan for building it.
 
-This document is the normative specification of the Festina programming
-language: its syntax, its static semantics (what a conforming compiler
-must accept and must reject), its runtime semantics, and the built-in
-facilities every program may rely on. It consolidates the language as it
-exists in this repository today, organized by topic in the manner of the
-ECMAScript Language Specification rather than in the order features were
-added.
+## 1. Overview
 
-Companion documents:
+Festina is an English-readable programming language, and FNB (Festina binary) is its binary instruction format. One executable, `festina`, runs either format through an LLVM JIT, converts between them, and compiles either into a standalone native executable.
 
-| Document | Role |
+Festina is designed for people to read, FNB for efficient compilation, and LLVM generates optimized machine code. The goal is minimal syntax, English-readable instructions, and explicit, predictable memory management.
+
+The implementation has five parts: the Festina source language, the transpiler, the FNB format, the Festina compiler with its LLVM backend, and the runtime library `libfestrt`. The transpiler and compiler ship in one executable, `festina`, and the source language, FNB and the LLVM backend stay independent of each other.
+
+## 2. Architecture
+
+```mermaid
+flowchart LR
+    A[".fest source"] -->|phase 1| B[".festl literal source"]
+    B -->|phase 2| C["typed FNB instructions"]
+    D[".fnb file"] -->|load and verify| C
+    C --> E["LLVM IR, O2"]
+    E --> F["run in memory (JIT)"]
+    E --> G["standalone executable (AOT)"]
+```
+
+A .fest file is transpiled and type-checked, and a .fnb file is loaded and validated; both become the same typed FNB instructions. Those compile to LLVM IR and pass through O2, then either run in memory or link into a standalone executable. `--save-fnb` keeps the transpiler's output as a .fnb file.
+
+## 3. Source language (.fest and .festl)
+
+Festina source comes in two forms. People write .fest; transpiling runs in two phases, .fest to .festl and then .festl to FNB, and reverse transpiling turns FNB back into .festl.
+
+| Form | Written by | Contains |
+| --- | --- | --- |
+| .fest | People | `$names`, blank lines and `comment` lines; slots are read by naming them, and `get` appears only in `get … from env` and `get random …` |
+| .festl | Phase 1 and the reverse transpiler | `memory N` only, every read spelled `get memory N as <type>`, no blank lines or comments |
+
+Phase 1 removes blank lines and comments, replaces each `$name` with `memory N`, writes each inferred type into its `assign`, and spells out every read with `get … as <type>`. Phase 2 then maps each .festl line straight to its opcodes, with no inference left to do.
+
+Each line is one statement, and its first word is a lead or dual opcode (section 4); `if … then`, `else`, `while … do`, `for each … do`, `without blocking` and `attempt` carry the statement they control on the same line. Connector words such as `as`, `to`, `from`, `then` and `do` are required, and each complete phrase maps to one opcode.
+
+Keywords and `$names` ignore case, so `Set`, `SET` and `set` are the same word and `$Total` is the same slot as `$total`; text keeps its case. Indentation is only for readability, except inside block quotes, where the `end quote` line sets how much is removed.
+
+### 3.1 Memory slots and named variables
+
+In .fest, a slot is written by number (`memory 1`) or by name (`$greeting`), and one file may use both. Names exist only in .fest. Phase 1 first reserves every number the file writes as `memory N`, then gives each name the lowest unused 32-bit ID in first-use order and writes it as `memory N`, so .festl and FNB never store names.
+
+**Names and numbers.** A name is `$` followed by a letter or an underscore, then any letters, digits and underscores, so `$5` is plain text. A name counts wherever it is written outside single quotes and comments: as a word of its own, inside a longer word such as `values ($name)` or `/users/$id`, and inside a block quote. `$$` stands for a literal `$`, so `$$name` is no name. Slot numbers run from 1 to 4294967295; `memory 0`, a negative number or a decimal is a compile error. A `memory N` inside single quotes, a comment or a block quote is text and reserves nothing; anywhere else it reserves its number, even inside unquoted text.
+
+| Name | Memory ID |
+| --- | --- |
+| `$counter` | 1 |
+| `$greeting` | 2 |
+
+### 3.2 Declaring a slot: assign
+
+```
+assign memory 1 as text
+assign memory 2 as a number
+assign $greeting as text
+assign $counter as a number
+```
+
+`assign … as <type>` is one opcode per type. Type words take an indefinite article, except `text`. A slot must be assigned before use. No size is given: fixed-size types use their default size, and text grows as needed. `assign $x`, with no type, leaves the type to the slot's first value (3.5).
+
+### 3.3 Types
+
+| Type word | Holds | Size |
+| --- | --- | --- |
+| `text` | UTF-8 text | Grows as needed |
+| `a number` | A whole or decimal number; phase 1 resolves it to `an integer` or `a decimal` | 8 bytes |
+| `an integer` | Signed 64-bit integer | 8 bytes |
+| `a decimal` | IEEE 754 double | 8 bytes |
+| `a boolean` | True or false | 1 byte |
+| `a file` | A handle: a path, plus an open file and its position once used | Grows as needed |
+| a thing | Named properties, each with its own value, like a JavaScript object (3.19) | Grows as needed |
+| a group | Values of one type in order, like an array (3.19) | Grows as needed |
+
+Boolean literals are `true` and `false`, unquoted; in a text slot they are ordinary words. Festina has no null: an assigned slot starts at a default value, which is 0 for numbers, empty text, `false` for booleans, no path for a file, and an empty thing or group.
+
+### 3.4 Setting values: set … to, set … from
+
+```
+set memory 1 to Hello World
+set $counter to 32
+set $label to '32'
+set $copy to $counter
+set memory 3 from memory 2
+```
+
+In `set`, `to` reads its value the same way `print` does (3.7). If the whole value is a slot, `get … from env`, `get random …`, `index … of`, `this …`, `the …`, `<name> of …`, `query …` or `request …`, it is that value, and it must already have the slot's type, except that an integer always fits a decimal slot; anything else is literal text. `write`, `append` and `add` use `to` for their destination instead (3.8, 3.13).
+
+Unquoted text runs to the end of the line, without the spaces before and after it, and `$$` in it stands for one `$`. Single quotes mark explicit boundaries, special characters, or text that looks like a value, so `'32'` is text and `'memory 1'` is the words. Inside single quotes, `''` stands for one apostrophe: `'It''s fine'` stores "It's fine". The value starts after the first `to`, so `set memory 1 to to be or not to be` stores "to be or not to be". There are no backslash escapes: a backslash is always a backslash, so `set $path to C:\new folder` stores exactly what it shows, and line breaks come from block quotes. A single quote opens quoted text only at the start of a word, so the apostrophe in `set $note to It's fine` is part of the unquoted text. Quoted text closes on its own line, and a quote left open is a compile error.
+
+`from` converts between types and reads from sources: another slot, `file <path>` (3.8), `input` (3.14), a request property such as `the id parameter` (3.16), or any value `to` accepts. When the two types differ, the transpiler picks the conversion opcode for that pair of types: with memory 2 a file slot and memory 3 a text slot, `set memory 3 from memory 2` reads the file into text.
+
+**Conversions.** When `set <slot> from <slot>` joins two different types, the pair decides what happens:
+
+| From | To | Result |
+| --- | --- | --- |
+| text | an integer or a decimal | The digits are read, ignoring spaces and tabs around them; text that isn't a number, or that has a decimal point when the target is an integer, fails while running. A decimal may also be in the scientific form `print` writes, such as `1.5e+25` |
+| text | a boolean | `true` or `false` in any case; anything else fails while running |
+| text | a file | The handle points at the path the text holds |
+| an integer, a decimal or a boolean | text | Written as `print` shows it |
+| a file | text | Read from the handle's position to the end |
+| an integer | a decimal | Always works |
+| a decimal | an integer | The fraction is dropped, so 3.7 becomes 3; a value too large for an integer fails while running |
+| text | a thing or a group | Read as JSON: an object becomes a thing and an array a group (3.21); text that isn't JSON of that shape fails while running |
+| a thing or a group | text | Written as JSON (3.21) |
+| any type | the same type | A copy |
+
+Every other pair is a compile error, including a boolean to or from a number, and a file to or from a number or a boolean.
+
+Each form is one opcode per type, such as MEMORY\_SET\_TEXT or MEMORY\_SET\_INTEGER, so no type is resolved while the program runs.
+
+**Block quotes.** Text that spans several lines goes between `block quote` and a line that reads `end quote`. `block quote` opens a block only as a whole value at the end of its line: after `set … to`, `print` or `respond with`. Each `$name` inside is replaced with that slot's current value when the `set` runs.
+
+```
+set $myvar to block quote
+Hello,
+How are you $name?
+end quote
+```
+
+Lines inside a block quote are text, not statements, so the first-word rule pauses until `end quote`. A line that reads exactly `end quote`, in any case and with any spaces around it, closes the block, and a block quote still open at the end of the file is a compile error. The indentation of that line is removed from every line, so a block quote inside a `start` block can be indented without the spaces ending up in the text. The text ends with its last line; an empty line before `end quote` adds a final line break.
+
+```
+if $late equals true then start
+    set $note to block quote
+        Sorry, $name,
+        I'm running late.
+        end quote
+end
+```
+
+With `$name` set to Ann, `$note` holds two lines, "Sorry, Ann," and "I'm running late.", with no leading spaces.
+
+A `$name` starts with a letter or an underscore (3.1) and runs to the first character that isn't a letter, digit or underscore, so `$name?` and `$name's` both work, and a name that doesn't exist is a compile error. Text goes in as it is, and numbers, booleans, things and groups go in exactly as `print` shows them. A file slot is a compile error, since it could mean the path or the contents; copy the contents into a text slot first. `$$` stands for one `$`: `It costs $$5` stores "It costs $5". Single-quoted text never interpolates: `'$name'` is the five characters `$name`.
+
+In .festl, phase 1 writes each inserted value as `{get memory N as <type>}`, and doubles any literal `{` or `}` in the text to `{{` or `}}`. Braces have this meaning only inside .festl block quotes. Phase 1 also removes the block's indentation and turns each `$$` into `$`, so in .festl the text and its `end quote` start at the left edge.
+
+```
+set memory 3 to block quote
+Hello,
+How are you {get memory 2 as text}?
+end quote
+```
+
+### 3.5 Type inference and type errors
+
+A slot's type comes from its `assign … as <type>`, and a literal set into a typed slot is read as that type. A slot assigned without a type takes its type from the shape of its first value:
+
+| First value | Type |
+| --- | --- |
+| In single quotes: `'32'`, `'true'` | text |
+| Digits, with an optional leading minus and at most one decimal point, which has digits on both sides: `32`, `-4`, `3.5` (`3.` and `.5` are text) | a number |
+| `true` or `false` | a boolean |
+| Anything else unquoted: `Hello World` | text |
+
+A file is never inferred, so a file slot must say `as a file`. Once known, a slot's type is fixed until the slot is freed. `true` and `false` count in any case. A slot assigned without a type that never receives a value is a compile error.
+
+```
+assign $counter as a number
+set $counter to 32
+set $counter to Hello
+```
+
+Error: `example.fest, line 3: $counter is a number but received text.`
+
+**Numbers.** Phase 1 scans the whole program before choosing how to store each `a number` slot. The slot becomes an integer when every value it can receive is a whole number: a whole-number literal, a copy `from` another integer slot, or the result of adding, subtracting or multiplying whole numbers. Otherwise it becomes a decimal, including when it is divided, or when a value is only known at run time, such as text converted to a number or a line of input. An untyped slot whose first value is a number is `a number` too, and is resolved the same way; a slot that never receives a value becomes an integer. An integer slot can't receive a decimal through `to` or arithmetic, so `set $count to $price` is a type error when `$count` is an integer and `$price` resolves to a decimal; `from` converts instead. Phase 1 writes the result into .festl as `as an integer` or `as a decimal`.
+
+Writing `as an integer` or `as a decimal` in .fest forces the choice, and a value that breaks it is a type error. Either way, a whole number prints without a fractional part, so 32 prints as `32`.
+
+### 3.6 Reading values
+
+In .fest, a slot is read by naming it; `$` or `memory` marks it as a slot rather than a literal.
+
+```
+print $greeting
+if $counter greater than 10 then print $counter
+```
+
+In .festl, every read is spelled out:
+
+```
+print get memory 2 as text
+if get memory 1 as an integer greater than 10 then print get memory 1 as an integer
+```
+
+`get … as <type>` is a typed read, and appears only inside another statement, such as `print` or `if`; in FNB it becomes the slot ID operand of the instruction that uses it. Phase 1 adds it, so phase 2 never infers a type. Phase 2 does check it: a `get` whose type does not match its slot's assigned type fails with an error naming the line.
+
+### 3.7 Output: print
+
+`print <value>` writes a value to standard output, with one opcode per type (PRINT\_TEXT, PRINT\_INTEGER, …). It reads its value the same way `set … to` does:
+
+```
+print Hello World
+print $name
+print memory 1
+print 'memory 1'
+print block quote
+Hello,
+How are you $name?
+end quote
+```
+
+A slot is printed only when the slot reference is the whole value, and single quotes print text that starts with `$` or `memory`. Only block quotes interpolate, so unquoted text that contains a `$name` referring to a slot, such as `print Hello $name`, fails to transpile with "use a block quote to insert values". The same rule applies to `set … to`.
+
+**Print format.** Each `print` ends with a line break. Block quotes and conversions to text use the same printed forms.
+
+| Type | Printed as |
+| --- | --- |
+| text | As it is, without quotes |
+| an integer | Plain digits, with a leading minus when negative: `-42` |
+| a decimal | The shortest form that reads back as the same number: `0.1`, `3.5`, and `32` for a whole value; values of 1e21 and above, and values below 0.000001, use scientific notation, such as `1.5e+25` and `2.5e-7` |
+| a boolean | `true` or `false` |
+| a thing | Compact JSON on one line, properties in the order they were first set: `{"id":1,"name":"Ann"}` |
+| a group | A compact JSON array on one line: `[{"id":1},{"id":2}]` |
+| a file | A compile error, since it could mean the path or the contents |
+
+### 3.8 Files
+
+```
+assign memory 1 as text
+assign memory 2 as a file
+assign memory 3 as text
+
+set memory 1 to Hello World
+write memory 1 to file /to/my/dir/text.txt
+set memory 2 to /to/my/dir/text.txt
+set memory 3 from memory 2
+```
+
+`write <slot> to file <path>` writes the slot's contents to that path, and `write <slot> to <file slot>` writes to the path a file slot holds; any other kind of destination slot is a compile error. In `write`, the word after `to` marks the destination: `file` for a literal path, `$` or `memory` for a file slot. `set <file slot> to <path>` points a file slot at a path, and `set <text slot> from <file slot>` reads the file's contents into text.
+
+**File handles.** A file slot holds a handle. `set $myfile to /notes.txt` binds it to a path without touching the disk. The file opens on its first operation and stays open, keeping its position, so each operation continues where the last one stopped; `set <text slot> from <file slot>` reads from that position to the end. The transpiler sees every operation a file slot gets between its `assign` and its `free`, and opens it to match: read-only when it is only read, write-only when it is only written, and read-write when it is both. A handle that is only appended to opens for appending and never empties the file. Files are written straight through, with no buffer of their own.
+
+`free` closes the file, and `clear` also zeroes the path; neither deletes the file on disk. Using a handle that has no path yet fails while running. `set $copy to $myfile` copies the path only: the copy is a handle of its own, not yet open, with its own position. Setting a new path closes the old file first, and files still open when the program ends are closed automatically. Definite assignment makes using a closed handle, or closing one twice, a compile error.
+
+**Writing and appending.** `write $x to file /path` replaces the file's whole contents. Through a handle, `write` goes at the handle's position: a write-only handle empties the file when it opens, so the first write replaces the old contents and each later write follows the one before, while a read-write handle never empties the file, so writes land where reading left off. `append` adds to the end of the file without reading it, through a path or a handle. Either creates the file when it doesn't exist. Missing folders are never created, so writing into one fails while the program runs.
+
+`write` and `append` take a slot that holds text, a number or a boolean, written as `print` shows it, with no line break added. A file slot can't be written: copy its contents into a text slot first.
+
+```
+write $report to file /notes.txt
+append $line to file /log.txt
+append $line to $logfile
+```
+
+**Paths.** A relative path such as `notes.txt` is found from the working directory, the folder `festina` or the compiled program runs from. `~/` at the start means the home folder and `../` means the parent folder. `/` and `\` both work as separators on every platform, so `~/reports/notes.txt` and `~\reports\notes.txt` name the same file anywhere.
+
+A path written after `file` is literal text, read like the text after `set … to`; a path built from values goes into a text slot and from there into a file slot with `set $myfile from $path`. A path that starts with `/` or a drive letter such as `C:` is absolute and only makes sense on its own platform, so portable programs use relative or `~/` paths. On Linux and macOS, a file name therefore cannot contain a literal backslash.
+
+A slot assigned without a type can't take its type from a file slot, since that could mean its path or its contents; it must say `as text` or `as a file` first. A line of input can't go straight into a file slot; read it into text first.
+
+`set <text slot> from file <path>` reads a whole file straight into text, with no file slot:
+
+```
+assign $contents as text
+set $contents from file /path/to/file
+```
+
+### 3.9 Freeing and clearing
+
+```
+free memory 1
+clear memory 1
+```
+
+Assigning a slot that is already assigned is a compile error; free or clear it first. `free` releases the slot without zeroing it. `clear` zeroes the slot's memory and then releases it, using a mechanism that compiler optimization cannot remove. After either, the slot must be assigned again before use, and may be assigned a different type.
+
+**Definite assignment.** `assign`, `free` and `clear` may appear anywhere, including after `then`, after `else` and inside blocks. The transpiler tracks each slot's state through the program: after an `if`/`else`, a slot counts as assigned only if every branch leaves it assigned, and as freed only if every branch frees it. Using a slot that might be freed or unassigned is a compile error, and so is freeing, clearing or assigning a slot whose state is uncertain. A slot that every branch leaves assigned must have the same type in each: an `if` that assigns it as text and an `else` that assigns it as a number is a compile error. When both branches assign it as `a number`, it is an integer in both or a decimal in both (3.5).
+
+```
+if $done equals true then clear $secret
+print $secret
+```
+
+This fails, because `$secret` might have been cleared. It passes if the `else` branch also clears `$secret` and nothing reads it afterwards, or if `$secret` is assigned again before the `print`. Every check happens while transpiling, so the generated code has no run-time checks.
+
+### 3.10 Conditions and blocks: if, then, else, start, end
+
+```
+if $counter greater than 10 then print $counter
+else print $greeting
+```
+
+`if <condition> then <statement>` runs one statement when the condition is true; `then` is required and ends the condition. `else <statement>` follows the `if` line, or its block's `end`, and runs when the condition is false. In .fest, blank lines and comments may sit between them, since phase 1 removes them.
+
+For several statements, follow `then` or `else` with `start`, and close the block with `end` on its own line. Loops use `do start` the same way (3.12).
+
+```
+if $test equals 1 then start
+    comment several statements go here
+    print $test
+    if $counter greater than 10 then print $counter
+end
+else if $test equals 2 then start
+    print $greeting
+end
+else start
+    print $counter
+end
+```
+
+`end` closes the nearest open `start`, and a single-statement `if` has no `end`. A line holds at most one `if` or `while`: neither `then` nor `do` can be followed by `if` or `while`, so a nested one goes inside a block, and several conditions on one line are joined with `and`. `else if` is an `else` whose statement is a new `if`, so each `start` needs only its own `end`, however long the chain.
+
+**Block labels.** A `start` may carry a one-word label, and its `end` must then repeat it. Labels are optional, so a bare `start` … `end` still works. A label is one word of letters, digits and underscores, starting with a letter or an underscore, and ignores case; it cannot be a keyword or a connector word such as `quote`, and cannot repeat the label of a block it sits inside, though reusing a label after its block has closed is fine. Phase 1 checks labels and drops them, so FNB never stores them.
+
+```
+if $count greater than 10 then start report
+    print $count
+end report
+```
+
+A mismatched `end` is a compile error: `report.fest, line 9: "end thing" doesn't match "start counting" on line 3.`
+
+| Source words | Opcode |
+| --- | --- |
+| `equals` | EQUALS |
+| `does not equal` | DOES\_NOT\_EQUAL |
+| `greater than` | GREATER\_THAN |
+| `less than` | LESS\_THAN |
+| `greater than or equal to` | GREATER\_EQUAL |
+| `less than or equal to` | LESS\_EQUAL |
+| `and` | None in FNB; joins the conditions of an IF or WHILE (5.4) |
+| input remains | INPUT\_REMAINS |
+| env has \<name> | ENV\_HAS |
+| \<thing> has \<name> | HAS\_PROPERTY |
+| \<thing or group> is empty | IS\_EMPTY |
+
+Each multiword phrase is one opcode, matched as the longest phrase that fits. `and` short-circuits: the second condition is evaluated only when the first is true, and the backend emits branches rather than an eager AND. Each side of a comparison is a slot, a number, `true`, `false` or text in single quotes, as in `if $name equals 'Bob' then print $name`; any other unquoted word is a compile error. A number written in a condition is an integer when it is whole and a decimal otherwise. Parentheses and more logical operators can come in later versions.
+
+**Comparing types.** An integer and a decimal can be compared; the integer becomes a decimal for the comparison. Text compares exactly, including case: `equals` needs the same characters, and `greater than` and `less than` follow Unicode order, so `'apple'` comes before `'banana'` and capital letters come before lowercase ones. Booleans allow only `equals` and `does not equal`. Comparing text with a number, or comparing a file at all, is a compile error; convert with `set … from` first.
+
+### 3.11 Comments
+
+```
+comment Initialize the counter
+```
+
+A comment occupies its own line and starts with `comment`. Phase 1 removes comments and blank lines, so neither appears in .festl or FNB; optional debug metadata can keep source locations.
+
+### 3.12 Loops
+
+`while <condition> do <statement>` repeats one statement while the condition holds, and `do start` … `end` repeats a block. The condition follows the same rules as in `if`.
+
+```
+assign $count as an integer
+set $count to 0
+while $count less than 5 do start counting
+    print $count
+    add 1 to $count
+end counting
+```
+
+Definite assignment covers loops: a slot's state at the end of the loop body must match its state at the start, so the transpiler never has to guess how many times the body ran. A slot assigned inside the body must be freed or cleared before the body ends, and a slot assigned before the loop can't be left freed by it. A slot the body frees and assigns again keeps its type.
+
+### 3.13 Arithmetic
+
+| Statement | Effect |
+| --- | --- |
+| `add <value> to <slot>` | The slot gains the value |
+| `subtract <value> from <slot>` | The slot loses the value |
+| `multiply <slot> by <value>` | The slot is multiplied by the value |
+| `divide <slot> by <value>` | The slot is divided by the value |
+
+Each statement is one typed opcode. The value is a number literal or a number slot; as with `write`, `$` or `memory` marks a slot. Dividing an `a number` slot makes phase 1 store it as a decimal, and dividing `an integer` drops the fraction, like C. Dividing by zero, for integers and decimals alike, or an integer result too large for 64 bits, fails while running.
+
+`add` to a group appends an item instead of adding numbers (3.19).
+
+### 3.14 Input
+
+`set <slot> from input` reads one line from standard input, without its line break. The conversion table applies, so reading into an integer slot fails while running when the line isn't a whole number. An untyped slot whose first value is input becomes text.
+
+```
+assign $name as text
+set $name from input
+```
+
+**End of input.** `input remains` is a condition that is true while there is more to read, so a loop can stop at the end of its input. Reading when nothing remains fails while running.
+
+```
+while input remains do start reading
+    set $line from input
+    print $line
+end reading
+```
+
+`print from input` reads one line and prints it straight away, with no slot needed. Because `from` after `print` names a source, literal text that starts with the word "from" needs single quotes: `print 'from the top'`.
+
+### 3.15 Non-blocking blocks
+
+`without blocking <statement>` runs one statement in the background, and `without blocking start` … `end` runs a block. The program carries on with the next line straight away. Inside, the statements still run in order, one after another, and every statement that has a non-blocking variant uses it: reading and writing files, reading input, and network operations.
+
+```
+without blocking start backup
+    set $page from file /data/report.txt
+    write $page to file /backup/report.txt
+end backup
+print Backup started
+```
+
+Here "Backup started" prints while the copy is still running.
+
+**Waiting.** `wait for <label>` pauses until the labeled non-blocking block finishes. If that block failed, `wait for` fails too, and an attempt can catch that (3.22).
+
+**Contexts and locks.** The main program, each non-blocking block and each request handler is a context. A slot used in only one context needs nothing. A slot used by two contexts that can run at the same time, where either one changes it, must be used only between `lock` and `unlock` in each of them; a use outside a lock is a compile error. `lock $x` waits until no other context holds `$x`, then gives the current context sole read and write access until `unlock $x`.
+
+```
+without blocking start counter
+    lock $total
+    add 1 to $total
+    unlock $total
+end counter
+lock $total
+print $total
+unlock $total
+wait for counter
+```
+
+Every `lock` needs an `unlock` in the same block on every path, and unlocking a slot you don't hold, or locking one twice, is a compile error. `lock $a and $b` takes several slots at once, and locking another slot while already holding one is a compile error, so two contexts can never wait on each other forever. Once a block has finished and been waited for, the slots it shared need no lock. When an attempt fails, the locks taken inside it are released (3.22).
+
+**Ending and failures.** When the main program reaches its last line, it waits for every unfinished non-blocking block before it exits, so background work is never cut off halfway. A run-time failure inside a non-blocking block stops the whole program in the usual way (7), unless an attempt inside the block catches it or the program has `on error` (3.22).
+
+### 3.16 Ports and requests
+
+`open port <number>` starts listening for requests on that port. `on request start` … `end` runs its block each time a request arrives. Inside it, `the` names the current request, and the word after it is one of the request's properties, such as `the protocol` or `the path`.
+
+```
+open port 8080
+on request start
+    print the protocol
+    if the path equals '/hello' then respond with Hello
+    else respond with status 404
+end
+```
+
+**Responding.** `respond with <value>` sends a value with status 200, reading the value the way `print` does: plain text, a slot or a block quote. `respond with file <path>` sends a file, with its content type chosen from the file's extension, and `respond with status <number>` sends only a status. A thing or group is sent as JSON, with content-type application/json unless that header was set (3.21). Each request gets exactly one response: the transpiler checks that every path through `on request` responds once, never zero times and never twice. `respond` only works inside `on request`.
+
+`respond` can't appear inside an attempt: respond after it instead, so that a failure can never come after the response (3.22).
+
+**`respond` never fails.** If the client has gone (a closed tab, a dropped connection or a client timeout), the response is dropped quietly and the handler finishes normally. `respond with file` sends status 404 when the file is missing and 500 when it can't be read, checking before anything is sent. Every value can be sent: things and groups always convert to JSON. So `respond` always counts as the one response, and responding can never stop a server.
+
+**Response code and headers.** Before responding, `set the http code to <number>` changes the status, and `set the <name> header to <value>` adds a response header, as in `set the authorization header to …`. Reading `the <name> header` gives the request's header, while setting one writes the response's; header names ignore case. Setting either after the response has been sent is a compile error.
+
+```
+on request start
+    if the path equals '/admin' then start
+        set the http code to 400
+        set the content-type header to text/plain
+        respond with Client auth issue
+    end
+    else respond with file /site/index.html
+end
+```
+
+**Request properties.** `the` reads these properties of the current request:
+
+| Property | Holds |
+| --- | --- |
+| `the method` | `GET`, `POST` and so on |
+| `the path` | The path, such as `/hello` |
+| `the query` | Everything after the `?`, such as `id=7&sort=asc` |
+| `the <name> parameter` | One value from the query: `the id parameter` gives `7` |
+| `the <name> header` | One request header |
+| `the protocol` | The protocol version, such as `HTTP/1.1` |
+| `the body` | What the client sent |
+| `the address` | The client's IP address |
+| the port | The port the request arrived on, such as 8080 |
+
+Every property is text, and a missing header or parameter reads as empty text. `the` only works inside `on request`, and inside `on error` for the failure's details (3.22); anywhere else it is a compile error. Convert with `set … from` when a number is needed, as in `set $id from the id parameter`.
+
+**Ports and handling.** A program has at most one `on request` block, and it serves every open port; `the port` tells which port a request arrived on. Each request runs as its own context, so a slow request never holds up the others, and the lock rules in 3.15 apply to slots that requests share with each other or with the main program. Opening a port that is already in use fails while running. A program that opens a port keeps serving after its last line until it is stopped, for example with Ctrl+C; it then finishes the requests in progress and exits.
+
+**HTTPS.** A port serves HTTPS when `open port` names a certificate and key, using the Mbed TLS library built into `libfestrt` (6):
+
+```
+open port 443 with certificate /etc/festina/cert.pem and key /etc/festina/key.pem
+open port 80
+```
+
+- **Files.** Both are PEM files, the format Let's Encrypt and most other certificate sources give, such as `fullchain.pem` and `privkey.pem`. Either path can be a slot or `get … from env`.
+- **Mixing ports.** One program can serve plain HTTP on one port and HTTPS on another. The one `on request` block handles both, and `the port` tells them apart.
+- **Renewals.** When the files change, as they do when a certificate is renewed, new connections use the new ones without a restart.
+- **Failures.** A missing file, or a key that doesn't match its certificate, stops the program when the port opens, with a message naming the file.
+
+Running behind a reverse proxy such as Caddy or nginx still works and needs nothing extra. Fetching and renewing certificates automatically, as Caddy does, may come later.
+
+### 3.17 Environment variables
+
+`get <name> from env` reads an environment variable as text. It works anywhere a value can be read, including in .fest, where `get` is otherwise used only for random values (3.20).
+
+```
+open port get port from env
+print get home from env
+```
+
+Where a number is needed, the conversion table applies, so `open port get port from env` fails while running if the variable isn't a whole number.
+
+Names ignore case, like the rest of Festina, so `get port from env` finds `PORT`. If two variables differ only in case, such as `PORT` and `port` on Linux, reading either fails while running, and the message names both. A missing variable reads as empty text, like a missing header, and `env has <name>` is a condition that tells missing apart from empty:
+
+```
+if env has port then open port get port from env
+else open port 8080
+```
+
+`set <slot> to get <name> from env` stores a variable in a text slot, by the same rule as `print` (3.4); literal text such as `get milk` needs single quotes. A variable is always text, so storing one in a number slot converts it with `from`: `set $port from get port from env`.
+
+### 3.18 Databases
+
+`connect to sqlite <path>` opens an SQLite database file, and `connect to postgres <connection string>` connects to a PostgreSQL server. Either can take its target from the environment, as in `connect to sqlite get DATABASE_URL from env`. A program is connected to one database at a time.
+
+**Connections.** A second `connect` waits for any queries in progress, closes the current connection and opens the new one. A connection that fails stops the program like other run-time failures: `app.fest, line 1: can't connect to PostgreSQL at localhost: connection refused.` SQLite creates a missing database file, but never a missing folder. A query with no `connect` before it on every path is a compile error, by the same tracking as definite assignment; where that can't be known, it fails while running. The connection closes when the program ends, and `disconnect` closes it early.
+
+**Pools.** PostgreSQL keeps a pool of connections to the one database. Each context that queries borrows a connection and returns it, so requests can query in parallel. The pool holds 10 connections unless `connect to postgres <connection string> with <number> connections` says otherwise, and when all are busy, the next query waits on the event loop without holding up a thread. SQLite uses one connection, and queries take turns, since SQLite allows only one writer at a time.
+
+**Failures and changed rows.** A failed query stops the program like other run-time failures, passing on the database's own message: `app.fest, line 4: query failed: no such table: userz.` `changed rows` gives, as an integer, how many rows the most recent query in the current context changed, and works anywhere a number can go; each request or non-blocking block sees its own count. For the ID of a new row, use SQL's `returning` clause, which SQLite and PostgreSQL both support.
+
+```
+query update users set active = false where last_seen < '2025-01-01'
+print changed rows
+set $new from query insert into users (name) values ($name) returning id
+print id of index 1 of $new
+```
+
+`query <sql>` runs one SQL statement against that database; the SQL runs to the end of the line. A query can stand alone, or give its rows to `set … from` and `index … of`:
+
+```
+connect to sqlite /data/app.db
+query update users set name = $name where id = 1
+set $first_user from index 1 of query select * from users limit 1
+set $users from query select * from users
+set $first_user to index 1 of $users
+```
+
+A query gives a group of things, one thing per row (3.19), and `index 1 of` picks the first. Inside `without blocking`, `query` uses its non-blocking form, so a slow query never holds up the rest of the program.
+
+**Libraries and encryption.** SQLite's own library is built into `libfestrt`, and PostgreSQL uses a client built into `libfestrt`, so programs still need nothing installed. The PostgreSQL client encrypts with the Mbed TLS library, also in `libfestrt` (6).
+
+- **Remote servers.** A connection to a server off the local machine must be encrypted, and the server's certificate is checked against the system's trusted roots and the host name, as PostgreSQL's strictest setting, `sslmode=verify-full`, does. PostgreSQL's own client defaults to `prefer`, which quietly falls back to no encryption; Festina does not.
+- **Local servers.** For `localhost`, `127.0.0.1`, `::1` or a local socket, the connection is encrypted when the server offers it and plain otherwise, since the data never leaves the machine.
+- **Connection string.** `sslmode` and `sslrootcert` in the connection string work as they do in PostgreSQL's own client, so a managed database with its own certificate authority can add `sslrootcert=/path/to/ca.pem`.
+- **Failures.** An untrusted certificate, or a host name that doesn't match it, stops the program when it connects, like other connection failures.
+
+A remote connection without encryption, because the server doesn't offer it or the connection string asks for `sslmode=disable`, fails while running unless the program runs with `--allow-unencrypted-postgres`:
+
+```
+app.fest, line 2: db.example.com does not offer an encrypted connection; run with --allow-unencrypted-postgres to connect without one.
+```
+
+**Values in queries.** Each `$name` in a query becomes a bound parameter. The transpiler replaces it with a placeholder (`?` for SQLite; `$1`, `$2` and so on for PostgreSQL) and sends the value separately, so the database never reads a value as SQL: a name such as `'; drop table users; --` is stored as plain text. A `$name` can only stand where SQL expects a value, not as a table or column name; anywhere else, the query fails when it runs. Integers, decimals, text and booleans reach the database as their matching types, and `$$` stands for one literal `$`.
+
+**Unsafe queries.** `unsafe query <sql>` pastes each `$name`'s value into the SQL exactly as it is, with no quoting or escaping, so a value can be a table or column name: `unsafe query delete from $table`. Because a value can then change what the query does, use it only with values the program controls. `unsafe query` works anywhere `query` does.
+
+### 3.19 Things and groups
+
+`a thing` holds named properties, each with its own value, much like a JavaScript object; every database row is a thing. `a group` holds values in order, much like an array; every query result is a group of things.
+
+```
+assign $users as a group
+assign $first_user as a thing
+set $users from query select * from users
+set $first_user from index 1 of $users
+```
+
+An untyped slot whose first value is a query becomes a group, and one whose first value is `index … of` or a request becomes a thing. `index` counts from 1. Past the end it gives an empty thing, and the condition `$first_user is empty` tells you there was no row. Printing a thing or a group writes it as JSON on one line (3.7). `free` releases a group's memory.
+
+**Ownership.** A group owns the things in it. `set $first_user from index 1 of $users` makes `$first_user` refer to the group's thing rather than a copy, and only while the group exists: once `$users` is freed, reading `$first_user` without setting it again is a compile error, as is reading any freed group or thing. To keep a thing after its group is freed, extract it, so the group no longer owns it.
+
+**Extracting.** `extract index <number> of <group> to <slot>` takes a thing out of its group, so it outlives the group; the items after it move up one place:
+
+```
+extract index 1 of $people to $first
+free $people
+print name of $first
+```
+
+**Properties.** `name of $user` reads a property anywhere a value can go, and `set name of $user to Bob` or `set name of $user from $n` sets one; because the word after `set` is not `$` or `memory`, it names a property. Property names are one word and ignore case.
+
+```
+print name of $user
+if name of $user equals 'Bob' then print Found
+set name of $user to Robert
+```
+
+Each property carries its own type, like a JavaScript object, which makes properties the one place Festina checks a type while running. Reading one into a typed slot goes through the conversion table and fails while running if it cannot convert, so a slot that receives a property needs a declared type. A missing property reads as empty, and the condition `$user has name` tests for one.
+
+**Nesting.** A property can hold a thing or a group, and a group can hold things or groups, so data read from JSON keeps its shape: `city of address of $user` reads a property of a property (3.21).
+
+From a database, integer columns become integers, real and numeric columns become decimals, booleans stay booleans, and every other type, dates included, becomes text. A NULL leaves the property missing.
+
+**Looping over a group.** `for each <type> in <group> do <statement>`, or `do start` … `end`, runs once per item, in order. Inside, `this <property>` reads the current thing's property and `this index` its position, counting from 1, the way `the` reads the current request inside `on request`.
+
+```
+assign $user_index as an integer
+for each thing in $group do start find_user
+    if this id equals 2 then start
+        set $user_index to this index
+        stop loop find_user
+    end
+end find_user
+extract index $user_index of $group to $user
+free $group
+```
+
+`stop loop <label>` leaves the labeled loop at once, and a bare `stop loop` leaves the innermost one; both work in `while` loops too. In nested loops, `this` means the innermost loop's item, and `this index` always means the position. Changing a group while looping over it, such as extracting from it, is a compile error, so find the position inside the loop and extract afterwards. A slot set only inside a loop might never be set, so definite assignment needs it assigned before the loop, as `$user_index` is here.
+
+**Building groups.** `assign $names as a group` starts an empty group, and `assign $user as a thing` a thing with no properties; these are their default values. `add <value> to <group>` puts an item at the end. `add` also does arithmetic, but the transpiler knows each slot's type, so `add 1 to $count` adds and `add Bob to $names` appends. `remove index <number> of <group>` deletes and frees an item, and the items after it move up. `count of <group>` gives the number of items anywhere a number can go.
+
+```
+assign $names as a group
+add Ann to $names
+add Bob to $names
+print count of $names
+remove index 1 of $names
+```
+
+Adding text or a number copies the value. Adding a thing moves it into the group, which owns it from then on, and the slot keeps referring to it there. It follows the thing rather than its position, so removing other items never changes what it points to, and `position of <thing> in <group>` gives its current index.
+
+```
+add $user to $users
+print name of $user
+print position of $user in $users
+```
+
+As with `index … of`, reading `$user` after `$users` is freed is a compile error, and `extract` takes the thing back out.
+
+**Item types.** A group holds one type, set by its first item or declared with `assign $names as a group of text`; adding another type is a compile error, and a query always gives a group of things. The word after `each` names the item type and must match the group's, so `this` always has a known type: for things, `this <property>` reads a property, and for other types `this` alone is the value.
+
+```
+for each text in $names do print this
+for each integer in $scores do add this to $total
+for each thing in $users do print this name
+```
+
+### 3.20 Random values
+
+`get random …` makes a value from the operating system's secure random source. Like `get … from env`, it works anywhere a value can be read, in .fest and .festl.
+
+```
+set $code to get random text of 8 characters
+set $id to get random uuid
+set $key to get random uuid7
+set $roll to get random number between 1 and 300
+set $chance to get random decimal between 0 and 1
+print get random number between 1 and 6
+```
+
+- `get random text of N characters` gives text N characters long, drawn from the 62 letters and digits (A–Z, a–z and 0–9). These are safe in URLs, file names, headers, SQL and JSON without escaping. `of 1 character` also works. N can be a slot; 0 gives empty text, and a negative N stops the program.
+- `get random uuid` gives a version 4 UUID: 122 random bits, as 36 characters of lowercase text with hyphens. It reveals nothing about when or where it was made.
+- `get random uuid7` gives a version 7 UUID in the same form. It starts with the time it was made, in milliseconds, followed by 74 random bits, so later ones sort after earlier ones; within one program, ones made in the same millisecond still come out in order. That makes it a good database key, because new rows go at the end of the index instead of scattering across it. Anyone holding one can see when it was made, so use version 4 where that matters.
+- `get random number between A and B` gives a number between A and B. When both are whole numbers, the result is a whole number and both ends can come up, so between 1 and 6 works like a die. When either is a decimal, the result is a decimal from A up to, but not including, B. A and B can be slots. If A is greater than B, the program stops, and when both are written out it is a compile error. The `and` after `between` belongs to it, so `if get random number between 1 and 6 equals 6 and $lucky equals true then …` reads as two comparisons.
+- `get random decimal between A and B` always gives a decimal from A up to, but not including, B, even when both bounds are whole numbers. `get random decimal between 0 and 1` gives values such as 0.4172…, where `get random number between 0 and 1` would give only 0 or 1.
+
+**Length.** Each character carries about 6 bits, so 8 characters give about 48 bits, which is fine for a short code a person types in. Anything that guards an account, such as a session token, a password reset link or an API key, should use at least 22 characters, about 128 bits.
+
+**Source.** `libfestrt` asks the operating system for random bytes: `getrandom` on Linux, `arc4random_buf` on macOS and the BSDs, and `BCryptGenRandom` on Windows. These come with each system, so nothing new is linked. There is no weaker fallback: if the system source fails, the program stops rather than make guessable values. Bytes are turned into characters and numbers by rejection sampling, so every character and every number in range is equally likely. There is no seed, so a run can't be repeated with the same values.
+
+### 3.21 HTTP requests
+
+Programs can send HTTP and HTTPS requests to other servers. HTTPS uses the Mbed TLS library built into `libfestrt` (6).
+
+`request <method> <address>` sends one request. Like `query`, it can stand alone, or give its reply to `set … from`:
+
+```
+request delete https://api.example.com/users/$id
+set $reply from request get https://api.example.com/users/$id
+set $reply from request post https://api.example.com/users with $body
+set $reply from request get https://api.example.com/me with headers $headers
+set $reply from request put https://api.example.com/users/$id with $body and headers $headers
+```
+
+- **Method.** The word after `request` is the method: get, post, put, patch, delete, head or options. Like other Festina words, it ignores case.
+- **Address.** It starts with `http://` or `https://`, which decides whether the request is encrypted, and runs to `with` or the end of the line. It can also be a slot or `get … from env`, as in `request get $url`.
+- **Values in the address.** A `$name` inside a written address is filled in and percent-encoded, so a value holding spaces, `&`, `?` or `/` can't change the address. This is the same protection `query` gets from bound parameters. When the whole address is one slot, it is used as it is.
+- **Body.** `with $body` sends text as the body, or a thing or group as JSON (see JSON below).
+- **Headers.** `with headers $headers` takes a thing: each property is one header, named by the property. For both, write `with $body and headers $headers`.
+- **Non-blocking.** `request` works inside `without blocking`, so a request handler can call another server without holding up other requests.
+
+**Replies.** The reply is a thing. `status of $reply` is the status code as an integer, and `body of $reply` is the body as text. `<name> header of $reply` reads one header, such as `content-type header of $reply`; header names ignore case, and a missing header reads as empty text.
+
+```
+assign $reply as a thing
+set $reply from request get https://api.example.com/users/$id
+if status of $reply equals 200 then print body of $reply
+else print error of $reply
+```
+
+**Failures.** A reply with an error status, such as 404 or 500, is still a reply, and the program checks `status of` itself. When no reply arrives at all, because the server can't be reached, its certificate isn't trusted or time runs out, the status is 0 and `error of $reply` says why, such as `certificate for api.example.com is not trusted`. Otherwise `error of` is empty. A request whose reply isn't stored has nothing to check, so that kind of failure stops the program, as a failed `query` does: `app.fest, line 4: request failed: could not connect to api.example.com.`
+
+**Timeouts and redirects.** A request waits up to 30 seconds by default. `with timeout N seconds` sets its own limit and joins the other options with `and`, as in `with $body and headers $headers and timeout 5 seconds`. Redirects are followed automatically, up to 10, but never from `https` to `http`, and headers from `with headers` are dropped when a redirect leads to a different host, so credentials aren't sent somewhere new.
+
+**JSON.** `from` converts between text and things or groups as JSON, so a reply body becomes data in one line, and data becomes a body:
+
+```
+assign $user as a thing
+set $user from body of $reply
+print city of address of $user
+
+assign $users as a group of things
+set $users from body of $reply
+
+set $reply from request post https://api.example.com/users with $user
+```
+
+- **Mapping.** An object becomes a thing and an array becomes a group. A string becomes text, and `true` and `false` become booleans. A number becomes an integer when it is whole and fits in 64 bits, and a decimal otherwise. Things and groups nest, so `city of address of $user` works.
+- **null.** Festina has no null, so a null property is left out and reads as empty, like any missing property. A null inside an array fails, since a group has no gaps.
+- **Failures.** A group holds one type, so an array of mixed types fails to convert, and so does text that isn't JSON. Both stop the program, like other failed conversions.
+- **Sending.** A thing or group given to `with` or to `respond with` goes out as JSON, with `content-type: application/json` unless that header was set. Converting one to text with `from` writes the same JSON, with properties in the order they were first set.
+- **Key case.** JSON keys keep their spelling, but reading ignores case, as everywhere in Festina, so `name of $user` finds `Name`. When two keys differ only in case, reading either fails, and the message names both.
+
+### 3.22 Error handling
+
+`attempt` runs statements that might fail without stopping the program, much like try and catch in other languages. If a run-time failure happens inside, the rest of the attempt is skipped and the program carries on after it, and `if attempt failed` checks whether that happened:
+
+```
+attempt start
+    set $count from get count from env
+    set $rows from query select * from orders
+end
+if attempt failed then print 'Could not load orders'
+```
+
+An attempt closes with `end`, like every other `start` block, and can carry a label: `attempt start load` … `end load`. A single statement can be attempted on one line, the same way `without blocking` takes one:
+
+```
+attempt set $port from get port from env
+if attempt failed then set $port to 8080
+```
+
+**Checking an attempt.** `if attempt failed` checks the most recent attempt before it in the same context, and `if attempt load failed` checks the one labeled `load`. A failed attempt's details are its properties, read with `of`:
+
+```
+attempt start load
+    set $rows from query select * from orders
+end load
+if attempt load failed then start
+    print message of attempt load
+    print line of attempt load
+end
+```
+
+- `message of attempt` is what went wrong, as text, such as `query failed: no such table: orders`: the same text that would have been printed had the program stopped.
+- `line of attempt` is the line number in the .fest file where the failure happened, as an integer.
+
+Without a label, `of attempt` reads the most recent attempt. After a success, the message is empty and the line is 0. Checking or reading an attempt when none comes before it, or naming a label no attempt carries, is a compile error.
+
+**What an attempt catches.**
+
+- **Every run-time failure in its own context:** failed conversions, queries and connects, file errors, bad JSON and requests that get no reply. When attempts are nested, the innermost one catches the failure.
+- **Not failures in non-blocking blocks.** A `without blocking` block started inside an attempt runs in its own context, so its failures don't reach that attempt. To catch them, put the attempt inside the block.
+- **No rollback.** Whatever ran before the failure stays done: slots set, files written, rows changed.
+- **Locks are released.** A lock taken inside a failed attempt is released, so nothing stays locked.
+- **Maybe-set slots.** A slot first set inside an attempt counts as possibly set after it, as inside an `if` (3.9).
+- **No `respond` inside an attempt.** A failure after `respond` would break the one-response rule, so `respond` comes after the attempt, and putting it inside is a compile error:
+
+```
+attempt set $user from query select * from users where id = $id
+if attempt failed then respond with status 500
+else respond with $user
+```
+
+**Uncaught failures.** `on error` runs when a failure isn't caught by any attempt. When a program has one, a failure no longer stops it: the work that failed ends, and everything else carries on. Inside the block, `the` reads the failure's details, the way it reads a request's inside `on request`:
+
+```
+on error start
+    print the line
+    print the message
+end
+```
+
+Inside `on error`, `the message` and `the line` give the uncaught failure's details, the same ones `message of attempt` and `line of attempt` give for an attempt.
+
+A program has at most one `on error` block, and each uncaught failure runs it once, in its own context. A failure inside `on error` itself stops the program. Without `on error`, an uncaught failure stops the program, as before (7).
+
+**After an uncaught failure.** With `on error`, the work that failed ends and the rest carries on:
+
+- **In a request handler,** the client gets status 500 right away, with an empty body, and the server keeps handling other requests.
+- **In a non-blocking block,** that block ends. A `wait for` on it then fails in the waiting context, with a message such as `block load failed: query failed: no such table: orders`, and `attempt wait for load` can catch that, so a waiting block never carries on with half-loaded data.
+- **In the main program,** the rest of it is skipped, while open ports and running blocks carry on. When nothing is left, the program ends with exit code 1, so scripts and CI still see that something went wrong.
+- **Messages.** With `on error`, Festina prints nothing itself; the block decides what to log. Without it, the first uncaught failure prints its message and stops the program (7).
+
+Wherever this spec says a failure stops the program, it means unless an attempt catches it or `on error` handles it.
+
+### 3.23 Tasks
+
+A task is a named block of statements that can be run from anywhere in the program, much like a function in other languages. `define task <name> start` … `end` defines one, and `run <name>` runs it:
+
+```
+define task 'greet user' start
+    print block quote
+    Hello, $this!
+    end quote
+end
+
+run 'greet user' with $name
+run 'greet user'
+```
+
+- **Names.** A task's name goes in single quotes when it has a space, and needs none otherwise: `define task greet start`, `run greet`.
+- **The argument.** `run <name> with <value>` hands the task one value, which the task reads as `this`. `run <name>` hands it nothing.
+- **Several values.** A task takes one argument, so several values travel as the properties of one thing (3.19).
+
+**Giving a value back.** `give back <value>` ends the task and hands a value to the line that ran it, reading its value the way `print` does. `set <slot> from run <name>` stores it, as `set … from query` stores rows:
+
+```
+define task double start
+    assign $result as a number
+    set $result to this
+    multiply $result by 2
+    give back $result
+end
+
+assign $answer as a number
+set $answer from run double with 21
+```
+
+- **Type.** A task's result has one type: every `give back` in it must give the same type, and that type is checked against the slot that receives it, converting as `from` does (3.4).
+- **Tasks that give nothing back** are run on a line of their own. `set … from run` on one is a compile error.
+- **A result nobody stores** is dropped: `run double with 21` on its own line is allowed.
+- `give back` only works inside a task.
+
+**`this` in a task.**
+
+- **One type.** Every `run` of a task hands over the same type, and that is the type of `this` inside it. `run double with 21` beside `run double with Bob` is a compile error.
+- **All or none.** Every `run` of one task hands over a value, or none does. In a task that is run without `with`, reading `this` is a compile error.
+- **Inside a `for each` loop,** `this` is the loop's current item, as everywhere else (3.19), and the task's argument is hidden. A task that needs both copies its argument into a slot before the loop:
+
+```
+define task 'print all' start
+    assign $list as a group of text
+    set $list to this
+    for each text in $list do print this
+end
+```
+
+**A task's slots.**
+
+- **A slot the task assigns is its own.** Each run of the task gets a fresh one, which lives for that run and is freed when the run ends, so two runs at the same time, such as two requests, never share it and it needs no lock. This holds for the whole task, even on lines above the `assign`, and even when the program has a slot of the same name.
+- **A slot the task doesn't assign is the program's.** The task reads and changes it directly. The transpiler checks at every `run` line that each program slot the task uses is assigned there, and the lock rules of 3.15 apply to it when it is shared between contexts that can run at the same time.
+
+```
+assign $site_name as text
+set $site_name to Archtelos
+
+define task 'load user' start
+    assign $rows as a group of things
+    set $rows from query select * from users where id = $this
+    print $site_name
+    give back $rows
+end
+```
+
+Here `$rows` belongs to each run, and `$site_name` is the program's.
+
+**Defining and running.**
+
+- **At the top level only.** A `define task` can't sit inside an `if`, a loop, a request handler, an attempt or another task.
+- **Any order.** A task can be run on a line above its definition.
+- **Names** are unique and ignore case. Tasks and patterns have separate names, so one of each can be called `user`.
+- **A task can run itself,** since each run has its own slots. A task that runs itself more than 10,000 deep fails while running with `task 'count down' ran itself too deeply.`, which an attempt can catch.
+- **`without blocking run …`** works, like any other statement.
+- **Failures pass through.** A failure inside a task is a failure of the `run` line, so `attempt run 'load user' with 5` catches it (3.22).
+- **No `respond` inside a task.** It is a compile error, as inside an attempt, so the one-response check never has to follow a task; the task gives a value back and the handler responds.
+
+### 3.24 Patterns
+
+A pattern describes the shape of a piece of text, in words, so text can be searched without a regular expression. `define pattern <name>` names one, with its parts joined by `then`:
+
+```
+define pattern 'product code' 3 digits then 3 alphanumerics then end
+set $results from search for 'product code' in $page
+```
+
+- **Names** follow the rule for task names.
+- **Parts.** Each part is a count and a kind of character, quoted text, or a place:
+
+| Part | Matches | In FNB |
+| --- | --- | --- |
+| `digits` | 0 to 9 | `[0-9]` |
+| `letters` | Any letter, upper or lower case, accented ones included | `\p{L}` |
+| `alphanumerics` | Letters or digits | `[\p{L}0-9]` |
+| `spaces` | Spaces and tabs | `[ \t]` |
+| `characters` | Anything except a line break | `[^\n]` |
+| Quoted text, such as `'-'` or `'ID:'` | Exactly that text | The text, escaped |
+| `3 digits` | Exactly three | `{3}` |
+| `2 to 4 digits` | A range | `{2,4}` |
+| `1 or more digits` | At least that many | `{1,}` |
+| `any number of spaces` | None or more | `*` |
+| `optional '-'`, `optional 3 digits` | The part, or nothing | `(?:…)?` |
+| `start`, as the first part | The text must begin here | `^` |
+| `end`, as the last part | The text must stop here | `$` |
+
+A count of 1 takes the singular: `1 digit`, `1 letter`. A phone number reads:
+
+```
+define pattern phone 3 digits then optional '-' then 3 digits then optional '-' then 4 digits
+```
+
+- **In FNB,** a pattern is stored as a regular expression in the small subset the table's last column shows, so the phone number above is `[0-9]{3}(?:-)?[0-9]{3}(?:-)?[0-9]{4}`. Reverse transpilation turns it back into words.
+- **Matching** takes time in proportion to the text's length, whatever the pattern and the text, so no input can make a search hang (6).
+- **Searching.** `search for <pattern> in <slot>` looks through the slot's text for the pattern, and `set <slot> from search for …` stores what it finds, as `set … from query` stores rows. A search also works in a condition: `if search for 'product code' in $page is empty then …`.
+
+**What a search gives back.** A group of things, one per match, in the order they appear in the text:
+
+```
+assign $results as a group of things
+set $results from search for 'product code' in $page
+
+print count of $results
+for each thing in $results do print text of this
+```
+
+| Property | Holds |
+| --- | --- |
+| `text` | What matched, as text |
+| `position` | Where the match starts in the searched text, as an integer, counting characters from 1 |
+| `length` | How many characters matched, as an integer |
+
+- **No matches** gives an empty group, so `is empty` and `count of` work as they do for query results (3.19).
+- **Matches don't overlap.** After a match, the search carries on from where it ended.
+- **The longest match wins.** `1 or more digits` on `12345` gives one match, `12345`.
+- `position of <match>`, with no `in`, is this property; `position of <thing> in <group>` is still a thing's place in a group (3.19).
+
+Taking named pieces out of a match, choices between parts, such as `'cat' or 'dog'`, and one pattern used inside another may come later.
+
+### 3.25 Splitting and joining text
+
+`split <text> by <delimiter>` breaks text into a group of text at each delimiter, and `join <group> by <delimiter>` puts a group back together:
+
+```
+assign $parts as a group of text
+set $parts from split $line by ','
+
+for each text in $parts do print this
+
+assign $line as text
+set $line from join $parts by ', '
+```
+
+- **The text** is a text slot or quoted text.
+- **The delimiter** is quoted text or a text slot, and can be longer than one character, such as `', '`. It is never part of the pieces. An empty delimiter is a compile error when written out, and fails while running when it comes from a slot.
+- **Empty pieces are kept.** `a,,b` split by `','` gives three items, the middle one empty, so columns stay lined up. Empty text gives one empty item.
+- **No delimiter found** gives a group with one item, the whole text.
+- **A pattern as the delimiter.** `split $line by pattern <name>` splits at every match of a pattern (3.24), so `define pattern gap 1 or more spaces` and `split $line by pattern gap` split on runs of spaces.
+- **Joining** takes a group of text, integers, decimals or booleans, writes each item as `print` shows it (3.7), and puts the delimiter between items. An empty group gives empty text, and the delimiter may be empty.
+
+## 4. Opcode categories and keyword registry
+
+Every opcode belongs to one of three categories, set by where it may appear in a line.
+
+| Category | Where it appears | Opcodes |
+| --- | --- | --- |
+| Lead | Only as a line's first word | `while`, `for each`, `else`, `end` (with an optional label), `end quote`, `comment` (.fest only), `without blocking`, `attempt`, `on`, `define` |
+| Dual | As a line's first word, or right after `then`, `do` or `else` | `assign`, `set`, `print`, `write`, `append`, `add`, `subtract`, `multiply`, `divide`, `open`, `connect`, `disconnect`, `run` (also inner, after `from`), `give back`, `query` and `unsafe query` (also inner, after `from` or `of`), `request` (also inner, after `from`), `extract`, `remove`, `respond`, `lock`, `unlock`, `wait for`, `stop loop`, `free`, `clear`, `if` (as a first word, or after `else`) |
+| Inner | Only after another opcode | `memory`, `get` (.festl, plus `get … from env` and `get random …` anywhere), `start` (with an optional label), `block quote`, `input`, `port`, `the`, `this`, `index … of`, `<name> of`, `<name> header of`, `<name> of attempt`, `attempt … failed`, `count of`, `position of … in`, `changed rows`, `search for` (after `from`, or in a condition), `split` and `join` (after `from`), `has`, `is empty`, the comparisons, `and` |
+
+**First-word rule.** Transpilation fails when a line's first word is not a defined lead or dual opcode, and the error names the line and the word. After `then`, `do`, `attempt` or `without blocking`, the next word must be `start` or a dual opcode other than `if`; after `else`, it must be `start` or any dual opcode. An `if` line needs `then`, and a `while` or `for each` line needs `do`; text in a condition is single-quoted (3.10), so the first unquoted `then` or `do` ends it. A line whose first word is `$name`, `memory`, a number or quoted text fails the same way, and so, in .festl, does a blank line or a `comment` line, since .festl has neither. Lines inside a block quote are text and are not checked.
+
+**Operand shape.** Each verb's pattern records what must follow each of its words: nothing, a slot (`memory N` or `$name`), an index, a type word, a literal or a path. `memory` takes an index. Shape is separate from category, and the registry itself holds only words, phrases and categories, so one verb, such as `set`, can have several patterns.
+
+**Registry.** The transpiler matches a line's first word in a trie, word by word, taking the longest registered phrase, so `end quote` wins over `end` and `greater than or equal to` over `greater than`. It then matches that verb's fixed pattern.
+
+| Pattern | Opcode chosen by |
+| --- | --- |
+| `assign <slot> as <type>` | The type word |
+| `set <slot> to <value>` | The slot's type |
+| `set <slot> to block quote` … `end quote` | Text only; MEMORY\_SET\_TEXT\_PARTS when it interpolates |
+| `set <slot> from <slot>` | Both slots' types |
+| `set <slot> from file <path>` | Text only; READ\_FILE\_TEXT |
+| `get <slot> as <type>` | The type word (.festl only); folded into the instruction that uses it |
+| `print <value>` | The value's type |
+| `write <slot> to file <path>` | The slot's type |
+| `write <slot> to <file slot>` | The slot's type |
+| `append <slot> to file <path>` | The slot's type |
+| `append <slot> to <file slot>` | The slot's type |
+| `free <slot>`, `clear <slot>` | One opcode each |
+| `if <condition> then <statement>` | One opcode; the statement may be `start`, but not `if` or `while` |
+| `else <statement>` | One opcode; the statement may be `start` |
+| `start` … `end` | Groups several statements into one; start \<label> … end \<label> names the block |
+| while \<condition> do \<statement> | One opcode; the statement may be start, but not if or while |
+| add \<value> to \<slot> | The slot's type |
+| subtract \<value> from \<slot> | The slot's type |
+| multiply \<slot> by \<value> | The slot's type |
+| divide \<slot> by \<value> | The slot's type |
+| set \<slot> from input | The slot's type; READ\_INPUT\_\<TYPE> |
+| print from input | One opcode; PRINT\_INPUT\_LINE |
+| without blocking \<statement> | One opcode, NONBLOCKING, closed by END; the statement may be start |
+| on request start … end | One opcode, ON\_REQUEST, closed by END |
+| open port \<value> | One opcode, OPEN\_PORT |
+| open port N with certificate \<path> and key \<path> | Serves HTTPS; OPEN\_PORT with certificate and key operands |
+| get \<name> from env | Text; ENV\_GET |
+| the \<property> | The property's type; a value of the current request inside on request, or of the failure inside on error |
+| lock \<slot>, lock \<slot> and \<slot> | One opcode, LOCK, with a list of slots |
+| unlock \<slot>, unlock \<slot> and \<slot> | One opcode, UNLOCK, with a list of slots |
+| wait for \<label> | One opcode, WAIT, naming the block |
+| respond with \<value> | The value's type; RESPOND\_TEXT and the like |
+| respond with file \<path> | One opcode, RESPOND\_FILE |
+| respond with status \<number> | One opcode, RESPOND\_STATUS |
+| set the http code to \<number> | One opcode, SET\_STATUS |
+| set the \<name> header to \<value> | One opcode, SET\_HEADER |
+| env has \<name> | A condition; ENV\_HAS inside an IF or WHILE |
+| set \<slot> to get \<name> from env | ENV\_GET; the slot must be text, or use from to convert |
+| connect to sqlite \<path> | One opcode, CONNECT\_SQLITE |
+| connect to postgres \<connection string> | One opcode, CONNECT\_POSTGRES |
+| query \<sql> | One opcode, QUERY, with a non-blocking form |
+| set \<slot> from query \<sql> | QUERY into the slot |
+| index \<number> of \<value> | One opcode, GROUP\_INDEX |
+| unsafe query \<sql> | One opcode, UNSAFE\_QUERY, with a non-blocking form |
+| \<thing or group> is empty | A condition; IS\_EMPTY inside an IF or WHILE |
+| \<name> of \<thing> | One opcode, GET\_PROPERTY, checking the property's type while running |
+| set \<name> of \<thing> to \<literal>, or from \<value> | One opcode, SET\_PROPERTY |
+| \<thing> has \<name> | A condition; HAS\_PROPERTY inside an IF or WHILE |
+| extract index \<number> of \<group> to \<slot> | One opcode, GROUP\_EXTRACT |
+| for each \<type> in \<group> do \<statement> | One opcode, FOR\_EACH, closed by END; the statement may be start |
+| this \<property>, this index | GET\_PROPERTY on the current item; LOOP\_INDEX |
+| stop loop, stop loop \<label> | One opcode, STOP\_LOOP, naming the loop |
+| add \<value> to \<group> | One opcode, GROUP\_ADD |
+| remove index \<number> of \<group> | One opcode, GROUP\_REMOVE |
+| count of \<group> | An integer; GROUP\_COUNT |
+| position of \<thing> in \<group> | An integer; GROUP\_POSITION |
+| disconnect | One opcode, DISCONNECT |
+| connect to postgres \<connection string> with \<number> connections | CONNECT\_POSTGRES with a pool size |
+| changed rows | An integer; CHANGED\_ROWS |
+| get random text of N characters | Text; RANDOM\_TEXT |
+| get random uuid | Text; RANDOM\_UUID |
+| get random uuid7 | Text; RANDOM\_UUID7 |
+| get random number between A and B | An integer, or a decimal if either bound is one; RANDOM\_INTEGER or RANDOM\_DECIMAL |
+| get random decimal between A and B | A decimal; RANDOM\_DECIMAL |
+| request \<method> \<address> | Sends one request; REQUEST, with a non-blocking form |
+| set \<slot> from request \<method> \<address> | Stores the reply as a thing; REQUEST |
+| request … with \<body> and headers \<thing> | Body text and headers from a thing's properties; operands of REQUEST |
+| request … with timeout N seconds | Sets the time limit, 30 seconds by default; an operand of REQUEST |
+| status of / body of / error of \<reply> | An integer, text and text; ordinary thing properties |
+| \<name> header of \<reply> | Text, empty when missing; REPLY\_HEADER |
+| attempt start … end | Runs a block, catching run-time failures; ATTEMPT, closed by END |
+| attempt \<statement> | ATTEMPT around one statement |
+| on error start … end | Runs for each uncaught failure; ON\_ERROR, closed by END |
+| if attempt \[label\] failed | A condition on the latest or labeled attempt; ATTEMPT\_FAILED inside an IF or WHILE |
+| message of attempt \[label\] / line of attempt \[label\] | Text and an integer; value operands naming the ATTEMPT |
+| the message / the line (inside on error) | Text and an integer; value operands, like request properties |
+
+Connector words (`as`, `to`, `from`, `file`, `then`, `do`, `by`, `block`, `quote`) are part of each pattern, so a phrase with a slot or value between its words still maps to one opcode. Only the transpiler uses the registry; the compiler never looks up keywords.
+
+```c
+typedef enum { OPCAT_LEAD, OPCAT_INNER, OPCAT_DUAL } OpcodeCategory;
+
+/* One word of a registered phrase. keyword is KW_NONE while the words so
+   far only begin a longer phrase, as "for" begins "for each". */
+typedef struct KeywordNode {
+    const char *word;
+    Keyword keyword;
+    OpcodeCategory category;
+    const struct KeywordNode *first_child;
+    const struct KeywordNode *next_sibling;
+} KeywordNode;
+
+/* What a verb's pattern expects after each of its words. */
+typedef enum {
+    OPERAND_NONE, OPERAND_SLOT, OPERAND_INDEX,
+    OPERAND_TYPE, OPERAND_LITERAL, OPERAND_PATH
+} OperandShape;
+```
+
+## 5. Transpiler and FNB binary format
+
+The transpiler, written in C, works in two phases: phase 1 turns .fest into .festl, and phase 2 turns .festl into binary FNB. The whole program is type-checked before anything runs.
+
+### 5.1 Responsibilities
+
+Phase 1, .fest to .festl:
+
+1. Remove blank lines and comments.
+2. Apply the first-word rule and match each line's pattern.
+3. Reserve every `memory N` the file writes, then give each named variable the lowest unused memory ID and write it as `memory N`.
+4. Record each slot's declared or inferred type and write it into its `assign`.
+5. Check that every value matches its slot's type.
+6. Track each slot's state through every branch and loop, and reject any use that might hit a freed or unassigned slot.
+7. Find slots shared between contexts that can run at the same time, and check that every use of them is locked and every `lock` is paired with an `unlock`.
+8. Check that every path through `on request` responds exactly once, with the http code and headers set before the response.
+9. Check that no `respond` sits inside an attempt, and that every `attempt … failed` and `of attempt` comes after an attempt, with a label that exists.
+10. Spell out every read as `get memory N as <type>`.
+11. Check that every `start` has a matching `end` with the same label, if any, and that every `else` follows an `if`; then drop the labels.
+
+Phase 2, .festl to FNB:
+
+1. Map each line's pattern to its typed opcode.
+2. Check every `get … as <type>` against its slot's assigned type.
+3. Store text literals in the constant-data section.
+4. Resolve comparisons and `and`.
+5. Write binary FNB.
+
+### 5.2 Variable registry
+
+Each entry holds the name, memory ID, type, assignment state and source location. The name is kept as first written, for error messages, and compared without case.
+
+| Name | ID | Type |
+| --- | --- | --- |
+| `$counter` | 1 | a number, resolved to an integer |
+| `$greeting` | 2 | text |
+
+### 5.3 FNB file layout
+
+A FNB file is a 56-byte header followed by up to four sections, each starting on an 8-byte boundary. Every multibyte value is little-endian, and the format never depends on C struct padding.
+
+| Offset | Bytes | Field |
+| --- | --- | --- |
+| 0 | 4 | Magic number: `FNB` and a zero byte |
+| 4 | 2 | Major version |
+| 6 | 2 | Minor version |
+| 8 | 4 | Flags, zero for now |
+| 12 | 4 | Highest memory ID, so the slot table is sized once |
+| 16 | 8 | Instructions: offset and size, 4 bytes each |
+| 24 | 8 | Operands: offset and size |
+| 32 | 8 | Constant data: offset and size |
+| 40 | 8 | Debug metadata: offset and size, zero when absent |
+| 48 | 8 | Reserved, zero |
+
+The current version is 0.1. A loader rejects a different major version, or a newer minor version than its own. The instructions follow the header at offset 56, then the operands, then the constant data, with zero bytes filling the gap before each 8-byte boundary; an empty section has size zero. There is no declarations section: each MEMORY\_ASSIGN opcode carries its slot's type, so a freed slot can be assigned again as another type.
+
+Every instruction record is a fixed 12-byte header.
+
+```c
+typedef struct {
+    uint16_t opcode;
+    uint16_t flags;
+    uint32_t operand_offset;
+    uint16_t operand_count;
+    uint16_t reserved;
+} Instruction;
+```
+
+- Opcodes are 16 bits.
+- `operand_offset` counts operands, not bytes, from the start of the operand section.
+- Every operand is 8 bytes, and the opcode fixes what each one means.
+- A slot ID uses the low 32 bits of its operand.
+- A number constant fills all 8 bytes, as the opcode's type says.
+- A text constant packs its offset into the constant-data section in the low 32 bits and its length in bytes in the high 32 bits. Constant text is UTF-8 with no terminator.
+- An integer constant is a 64-bit two's-complement number, a decimal constant is an IEEE 754 double, and a boolean constant is 0 or 1.
+- In the instruction flags, bit 0 says the instruction's value operand is a constant rather than a slot ID, and bit 1 says the value is an integer slot to be widened to a decimal.
+
+### 5.4 Conditions
+
+An IF's operands are a flat list of conditions that must all be true; that is what `and` means, so FNB has no AND opcode. Each condition takes three operands:
+
+1. The comparison: a typed comparison opcode such as GREATER\_THAN\_INTEGER in the low 16 bits, with bit 16 set when the left value is a constant, bit 17 set when the right value is, and bits 18 and 19 set when the left or right value is an integer to be widened to a decimal.
+2. The left value: a slot ID or a constant.
+3. The right value: a slot ID or a constant.
+
+The compiler emits one compare and one branch per condition, and the first false condition jumps to the ELSE or END, so short-circuiting needs no extra work. `if $counter greater than 10 and $counter does not equal 0` becomes `IF [GREATER_THAN_INTEGER, slot 1, 10] [DOES_NOT_EQUAL_INTEGER, slot 1, 0]`. When `or` or parentheses arrive, a second encoding can join this one.
+
+WHILE uses the same condition list, and its END jumps back to test the conditions again.
+
+A comparison of an integer with a decimal uses the decimal opcode. An integer slot sets its widening bit; a whole number written in the source is stored as a decimal constant, so a constant never sets one. A text constant is packed as in MEMORY\_SET\_TEXT.
+
+`input remains` is a condition with no values: its comparison operand holds INPUT\_REMAINS, and its two value operands are zero.
+
+### 5.5 Verification
+
+The loader checks every .fnb file in one pass before generating any code. A file that fails is never compiled. The loader stops at the first problem, since one damaged byte can make everything after it look wrong, and the error names the instruction, counting from 0, and the reason (5.7). The loader checks:
+
+- The magic number, the version, that the header's flags and reserved bytes are zero, and that every section starts on an 8-byte boundary and lies inside the file without overlapping another, with a size that is a whole number of instructions or operands.
+- That every opcode is in range and has a handler.
+- That each instruction's operands lie inside the operand section, in the count its opcode expects; an IF or WHILE needs a positive multiple of three. Its reserved field is zero, and it sets only the flags its opcode uses.
+- That each memory ID is at least 1 and no higher than the header's highest ID.
+- That every slot is definitely assigned wherever it is used, by the same rules as phase 1.
+- That every shared slot is used only while locked, by the same rules as phase 1.
+- That every path through an ON\_REQUEST block responds exactly once.
+- That each typed opcode matches its slot's assigned type.
+- That every text constant lies inside the constant-data section and is valid UTF-8, every boolean constant is 0 or 1, every decimal constant is finite, and every text part has a known kind.
+- That each condition of an IF or WHILE holds a comparison opcode, sets only the four bits of 5.4, and compares values of the opcode's type.
+- That IF, WHILE, FOR\_EACH, NONBLOCKING, ON\_REQUEST, ATTEMPT, ON\_ERROR, ELSE and END nest correctly, with at most one ELSE per IF, none in a WHILE, and no RESPOND inside an ATTEMPT.
+
+### 5.6 Typed opcodes
+
+This is the master list of FNB opcodes; the dispatch table and every example follow it. Every opcode is specific to its type, so the backend never resolves a type while the program runs. A read is the slot ID operand of the instruction that uses it, so FNB has no get opcodes.
+
+| Family | Opcodes |
+| --- | --- |
+| Assign | MEMORY\_ASSIGN\_TEXT, MEMORY\_ASSIGN\_INTEGER, MEMORY\_ASSIGN\_DECIMAL, MEMORY\_ASSIGN\_BOOLEAN, MEMORY\_ASSIGN\_FILE, MEMORY\_ASSIGN\_THING, MEMORY\_ASSIGN\_GROUP |
+| Set | MEMORY\_SET\_TEXT, MEMORY\_SET\_TEXT\_PARTS, MEMORY\_SET\_INTEGER, MEMORY\_SET\_DECIMAL, MEMORY\_SET\_BOOLEAN, MEMORY\_SET\_FILE |
+| Convert | `CONVERT_<SOURCE>_TO_<TARGET>`, one per pair in the conversion table (3.4) |
+| Output | PRINT\_TEXT, PRINT\_TEXT\_CONSTANT, PRINT\_TEXT\_PARTS, PRINT\_INTEGER, PRINT\_DECIMAL, PRINT\_BOOLEAN, PRINT\_THING, PRINT\_GROUP |
+| Files | WRITE\_TEXT and APPEND\_TEXT, each with one per other writable type and taking a literal path or a file slot; READ\_FILE\_TEXT |
+| Memory | MEMORY\_FREE, MEMORY\_CLEAR |
+| Control | IF, WHILE, FOR\_EACH, ELSE, END, STOP\_LOOP, LOOP\_INDEX |
+| Comparison | EQUALS, DOES\_NOT\_EQUAL, GREATER\_THAN, LESS\_THAN, GREATER\_EQUAL and LESS\_EQUAL, each typed (GREATER\_THAN\_INTEGER, EQUALS\_TEXT, …); used only inside an IF or WHILE |
+| Arithmetic | ADD, SUBTRACT, MULTIPLY and DIVIDE, each typed (ADD\_INTEGER, DIVIDE\_DECIMAL, …) |
+| Input | READ\_INPUT\_TEXT, READ\_INPUT\_INTEGER, READ\_INPUT\_DECIMAL, READ\_INPUT\_BOOLEAN, PRINT\_INPUT\_LINE; INPUT\_REMAINS inside an IF or WHILE |
+| Concurrency | NONBLOCKING, closed by END; a flag bit selects the non-blocking form of each I/O opcode; WAIT; LOCK and UNLOCK |
+| Network | OPEN\_PORT (with certificate and key operands for HTTPS), ON\_REQUEST (closed by END), SET\_STATUS, SET\_HEADER, RESPOND\_TEXT and the other typed RESPOND opcodes, RESPOND\_FILE, RESPOND\_STATUS; request properties are value operands |
+| Environment | ENV\_GET; ENV\_HAS inside an IF or WHILE |
+| Database | CONNECT\_SQLITE, CONNECT\_POSTGRES, DISCONNECT, QUERY and UNSAFE\_QUERY (each with a non-blocking form), CHANGED\_ROWS, GROUP\_INDEX; IS\_EMPTY inside an IF or WHILE |
+| Things and groups | GET\_PROPERTY, SET\_PROPERTY, GROUP\_INDEX, GROUP\_EXTRACT, GROUP\_ADD, GROUP\_REMOVE, GROUP\_COUNT, GROUP\_POSITION; HAS\_PROPERTY and IS\_EMPTY inside an IF or WHILE |
+| Random values | RANDOM\_TEXT, RANDOM\_UUID, RANDOM\_UUID7, RANDOM\_INTEGER, RANDOM\_DECIMAL |
+| HTTP requests | REQUEST (with a non-blocking form), REPLY\_HEADER |
+| Patterns | DEFINE\_PATTERN, with the pattern's regular expression as a text constant; SEARCH |
+| Splitting and joining | SPLIT\_TEXT, SPLIT\_PATTERN, JOIN\_TEXT and the other typed JOIN opcodes |
+| Error handling | ATTEMPT and ON\_ERROR (each closed by END); ATTEMPT\_FAILED inside an IF or WHILE; an attempt's message and line, and the message and the line, are value operands |
+
+**Opcode numbers.** An opcode's high byte is its family and its low byte its place in the family. Zero is never an opcode. Types have codes that the numbers reuse: text 1, integer 2, decimal 3, boolean 4, file 5, thing 6, group 7.
+
+| Family | High byte | Opcodes, by low byte |
+| --- | --- | --- |
+| Assign | 0x01 | MEMORY\_ASSIGN\_ plus the type, numbered by type code: MEMORY\_ASSIGN\_TEXT is 0x0101, MEMORY\_ASSIGN\_GROUP is 0x0107 |
+| Set | 0x02 | MEMORY\_SET\_TEXT 1, MEMORY\_SET\_TEXT\_PARTS 2, MEMORY\_SET\_INTEGER 3, MEMORY\_SET\_DECIMAL 4, MEMORY\_SET\_BOOLEAN 5, MEMORY\_SET\_FILE 6 |
+| Convert | 0x03 | The source's type code in the high four bits and the target's in the low four: CONVERT\_TEXT\_TO\_INTEGER is 0x0312 |
+| Output | 0x04 | PRINT\_TEXT 1, PRINT\_TEXT\_CONSTANT 2, PRINT\_TEXT\_PARTS 3, PRINT\_INTEGER 4, PRINT\_DECIMAL 5, PRINT\_BOOLEAN 6, PRINT\_THING 7, PRINT\_GROUP 8 |
+| Files | 0x05 | The operation in the high four bits (WRITE 1, APPEND 2, READ\_FILE 3) and the value's type code in the low four: WRITE\_TEXT is 0x0511, APPEND\_BOOLEAN 0x0524 and READ\_FILE\_TEXT 0x0531 |
+| Memory | 0x06 | MEMORY\_FREE 1, MEMORY\_CLEAR 2 |
+| Control | 0x07 | IF 1, WHILE 2, FOR\_EACH 3, ELSE 4, END 5, STOP\_LOOP 6, LOOP\_INDEX 7 |
+| Comparison | 0x08 | The comparison in the high four bits (EQUALS 1, DOES\_NOT\_EQUAL 2, GREATER\_THAN 3, LESS\_THAN 4, GREATER\_EQUAL 5, LESS\_EQUAL 6) and the type code in the low four: GREATER\_THAN\_INTEGER is 0x0832. Booleans have only EQUALS and DOES\_NOT\_EQUAL |
+| Arithmetic | 0x09 | ADD\_INTEGER 1, ADD\_DECIMAL 2, SUBTRACT\_INTEGER 3, SUBTRACT\_DECIMAL 4, MULTIPLY\_INTEGER 5, MULTIPLY\_DECIMAL 6, DIVIDE\_INTEGER 7, DIVIDE\_DECIMAL 8 |
+| Input | 0x0A | READ\_INPUT\_TEXT 1, READ\_INPUT\_INTEGER 2, READ\_INPUT\_DECIMAL 3, READ\_INPUT\_BOOLEAN 4, PRINT\_INPUT\_LINE 5 |
+
+The other families get their numbers when they are built.
+
+**Operands.** Each of these instructions takes the operands listed, in order:
+
+| Instruction | Operands |
+| --- | --- |
+| MEMORY\_ASSIGN\_…, MEMORY\_FREE, MEMORY\_CLEAR, READ\_INPUT\_… | The slot |
+| MEMORY\_SET\_… (but not TEXT\_PARTS), CONVERT\_…, and the arithmetic opcodes | The target slot, then the value: a slot of the opcode's type, or of its source type for CONVERT, or a constant when flag bit 0 is set |
+| PRINT\_TEXT, PRINT\_INTEGER, PRINT\_DECIMAL, PRINT\_BOOLEAN | The slot to print |
+| PRINT\_TEXT\_CONSTANT | A text constant |
+| MEMORY\_SET\_TEXT\_PARTS | The target slot, then two operands per part |
+| PRINT\_TEXT\_PARTS | Two operands per part |
+| WRITE\_…, APPEND\_… | The destination, a file slot or, when flag bit 0 is set, a path as a text constant; then the slot to write |
+| READ\_FILE\_TEXT | The target text slot, then the path as a text constant |
+| IF, WHILE | Three operands per condition (5.4) |
+| ELSE, END | None |
+
+A part's first operand is its kind: 0 for a text constant, or the type code of a slot whose value is converted to text. Its second is the constant or the slot. A `set … to` that puts an integer slot into a decimal slot is CONVERT\_INTEGER\_TO\_DECIMAL, and a `set … from` between slots of one type is a MEMORY\_SET. A decimal arithmetic opcode whose value is an integer slot sets flag bit 1.
+
+**Literals.** Phase 2 reads each literal as its target's type (3.5). Quotes are removed, and `''` becomes one apostrophe, only when the whole value is one quoted text; any other value is kept as written. A whole number must fit 64 bits, and a decimal must be finite. `print` with a literal always prints it as text.
+
+**Blocks.** `start` and block labels exist only in source. In FNB, IF holds its condition, an optional ELSE separates the two branches, and END closes every IF; WHILE holds its condition the same way, and its END jumps back to test it again. One-line and block forms encode the same way, and the compiler opens and closes LLVM basic blocks with a simple stack as it meets these opcodes. `else if` is an ELSE that holds an IF, so a chain ends with one END for each IF.
+
+**Interpolated text.** MEMORY\_SET\_TEXT\_PARTS takes the target slot, then a list of parts. Each part is two operands: its kind, then a packed text constant or a slot ID whose value is converted to text. The compiler adds up the lengths, allocates once and copies the parts in order.
+
+**File modes.** Each MEMORY\_ASSIGN\_FILE carries what its handle is used for in its instruction flags, so libfestrt never switches modes: bit 8 for reading, bit 9 for writing and bit 10 for appending. Assigns of one slot that meet where branches join carry the same bits, and the loader rejects a use the bits don't allow. MEMORY\_SET\_FILE takes a path as a text constant, or a file slot whose path it copies; CONVERT\_TEXT\_TO\_FILE takes the path from text, and CONVERT\_FILE\_TO\_TEXT reads the file.
+
+**Arithmetic.** ADD, SUBTRACT, MULTIPLY and DIVIDE take the target slot and a value, a slot or a constant marked by the instruction flags. The integer forms use LLVM's overflow-checking intrinsics, and DIVIDE tests for a zero divisor, so either problem fails while running instead of wrapping silently.
+
+**Non-blocking forms.** Rather than a second copy of every I/O opcode, one instruction flag bit marks the non-blocking form. Inside a NONBLOCKING block, phase 2 sets that bit on every opcode that has a non-blocking form.
+
+**Waiting and locks.** WAIT names the NONBLOCKING instruction it waits for by its index, so labels still never reach FNB. LOCK and UNLOCK take a list of slots. `libfestrt` builds them on the operating system's own locks, and slots that are never shared get no lock at all.
+
+**Queries.** QUERY takes its SQL as a text constant with placeholders (UNSAFE\_QUERY pastes its values into the text instead), then its parameter slots in order, then an optional target slot. With the non-blocking flag set, SQLite queries run on the file thread pool, and PostgreSQL queries wait on the event loop.
+
+**Things.** A thing stores each property as a name, a type tag and a value. GET\_PROPERTY checks the tag and, when the target slot's type differs, converts through the conversion table.
+
+### 5.7 Error messages
+
+Every error, at compile time or while running, reads `file, line N: what went wrong`, in the source's own words.
+
+```
+report.fest, line 3: $counter is a number but received text.
+report.fest, line 7: "sett" isn't a statement. Did you mean "set"?
+report.fest, line 12: can't convert 'abc' to an integer.
+```
+
+- Errors from .fest use `$names`; errors from .festl or .fnb, where names are gone, say `memory N`.
+- When a line nearly matches a pattern, the error suggests the right phrase.
+- The transpiler reports every error it finds, up to 20, before stopping.
+
+**Line errors.** The first-word rule (4), the quote rules (3.4) and slot numbering (3.1) report these messages:
+
+| Problem | Message |
 |---|---|
-| [api.md](api.md) | The standard library reference as implemented, with worked examples, caveats and performance notes. Where this specification summarizes a built-in, api.md carries the full description. |
-| [decisions.md](decisions.md) | The numbered, chronological decision log (formerly `claude.md`). A reference of the form `claude.md #N` anywhere in the repository means entry N of that file. This specification cites entries as `[#N]` for rationale; those citations are informative. |
-| [tests/CONTRACT.md](tests/CONTRACT.md) | What is verified, and how. |
-| [claude.md](claude.md) | Working instructions for AI agents implementing this specification. |
-| [setup.md](setup.md), [macos.md](macos.md), [windows.md](windows.md), [wasm.md](wasm.md) | Toolchain and per-platform notes. |
+| The first word is no statement | `"sett" isn't a statement.`, adding `Did you mean "set"?` when a lead or dual word is within two letter changes of it, and within fewer changes than it has letters |
+| The first word is an inner word, `$name`, `memory`, a number or quoted text | `"memory" can't start a line.` |
+| A word that can't follow `then`, `do`, `else`, `attempt` or `without blocking` | `"while" can't follow "then".` For `if`, it adds `Put it inside a start block.` |
+| Nothing after one of them | `nothing follows "then".` |
+| No `then` or `do` | `"if" needs "then".`, `"while" needs "do".` or `"for each" needs "do".` |
+| A single quote left open | `a quote isn't closed.` |
+| A block quote with no `end quote`, reported at the `block quote` line | `"block quote" has no "end quote".` |
+| `end quote` with no block quote open | `"end quote" has no block quote to close.` |
+| `memory` with a number that is no slot | `"memory 0" isn't a slot. Slots are numbered from 1 to 4294967295.` |
+| More slots than there are numbers | `this file needs more than 4294967295 slots.` |
+| A blank line or comment in .festl | `.festl can't have blank lines.` or `.festl can't have comments.` |
 
-## Contents
+**Type errors.** `assign`, `set` and arithmetic report these messages:
 
-1. [Scope](#1-scope)
-2. [Conformance](#2-conformance)
-3. [Normative References](#3-normative-references)
-4. [Overview](#4-overview)
-5. [Notational Conventions](#5-notational-conventions)
-6. [Source Text and Program Structure](#6-source-text-and-program-structure)
-7. [Lexical Grammar](#7-lexical-grammar)
-8. [Types](#8-types)
-9. [Expressions](#9-expressions)
-10. [Statements](#10-statements)
-11. [Declarations](#11-declarations)
-12. [Execution Model](#12-execution-model)
-13. [Memory Management](#13-memory-management)
-14. [Errors and Diagnostics](#14-errors-and-diagnostics)
-15. [The Built-in Database](#15-the-built-in-database)
-16. [The Standard Library](#16-the-standard-library)
-17. [Graphics](#17-graphics)
-18. [Audio](#18-audio)
-19. [HTTP and WebSocket](#19-http-and-websocket)
-20. [Threads](#20-threads)
-21. [Compilation, Targets and Tooling](#21-compilation-targets-and-tooling)
-
-Annexes
-
-- [Annex A — Grammar Summary](#annex-a--grammar-summary)
-- [Annex B — Reserved Words and Global Names](#annex-b--reserved-words-and-global-names)
-- [Annex C — Removed and Superseded Features](#annex-c--removed-and-superseded-features)
-- [Annex D — Non-goals](#annex-d--non-goals)
-- [Annex E — Correspondence with the Original Numbered Specification](#annex-e--correspondence-with-the-original-numbered-specification)
-
----
-
-## 1 Scope
-
-This specification defines the Festina programming language. It covers:
-
-- the lexical and syntactic grammar of Festina source text;
-- the static type system, name resolution and every condition that is a
-  compile error;
-- the runtime semantics of expressions, statements and declarations;
-- the memory-management model a program may rely on;
-- the built-in facilities that are part of the language rather than
-  libraries: the automatic SQLite database, files and directories,
-  graphics, audio, timers, HTTP/WebSocket serving and requesting,
-  threads, JSON conversion, regular expressions, and process control;
-- the compilation model: import resolution, the generated program entry
-  point, native executables, and the supported targets.
-
-This specification does not cover the internal structure of the
-reference compiler (`festina/`) or runtime (`runtime/`), the benchmark
-methodology, or the documentation site. Signatures and behaviors of the
-standard library are specified here to the level of what a program may
-rely on; [api.md](api.md) is the complete reference and is normative
-where this document defers to it explicitly.
-
-## 2 Conformance
-
-### 2.1 Conforming implementations
-
-A conforming implementation of Festina:
-
-1. must accept every program this specification defines as valid, and
-   give it the semantics this specification defines;
-2. must reject, with a compile error (§14.1), every program this
-   specification designates as a compile error, and must not accept
-   syntax or behavior this specification does not define;
-3. must produce a native executable that runs without the Festina
-   compiler, its sources, or a Python installation present (§21.3);
-4. must provide the built-in database (§15) on every target, and the
-   other built-in facilities on every target where §21.4 says they are
-   available;
-5. must report the errors of §14 with file, line, column and a
-   human-readable message.
-
-### 2.2 Normative and informative text
-
-The words **must**, **must not**, **may** and **may not** are normative.
-Text introduced by *Note:* is informative, as are citations of the form
-`[#N]` into [decisions.md](decisions.md) and every example. Where an
-example and normative text disagree, the normative text governs.
-
-A **compile error** is a diagnostic emitted by the compiler that prevents
-an executable from being produced (§14.1). A **runtime failure** is the
-`fail()` mechanism (§14.2): a message on standard error followed by
-process exit with status 1. A behavior is **undefined** when this
-specification places no requirement on it; a conforming program must not
-rely on it (§14.4). A behavior is **implementation-defined** when an
-implementation must choose one and document it; it is **unspecified**
-when an implementation may choose freely and need not document it.
-
-### 2.3 The "test, don't fail" convention
-
-Unless a clause says otherwise, a built-in operation whose outcome
-depends on the environment rather than on the program (a file that
-cannot be read, a directory that already exists, a port that is in use,
-an audio channel out of range, a division by zero) must not fail the
-program. It must instead answer a value the program can test: `null`,
-`false`, `-1`, an empty value, or a silent no-op, as each clause
-specifies. A runtime failure is reserved for a program-authoring mistake
-(a certificate that does not parse, saving a value that has no path,
-reading an enum field of the wrong variant). [#93, #97, #132, #160]
-
-### 2.4 Resolving ambiguity
-
-Where this specification does not determine behavior, an implementation
-must apply these rules in order and must not invent behavior: [#2, #54]
-
-1. Prefer the simplest implementation.
-2. Prefer compile-time behavior over runtime behavior.
-3. Prefer native representations over runtime abstractions.
-4. Prefer JavaScript-like syntax.
-5. Prefer static typing.
-6. Prefer performance; among implementations that satisfy this
-   specification, choose the one with the lowest runtime overhead.
-7. Do not introduce new syntax without necessity.
-8. Do not silently change existing semantics.
-9. If behavior genuinely cannot be determined from this specification,
-   treat it as an unresolved language-design decision, record it, and
-   do not guess.
-
-An implementation must follow this specification rather than assume
-behavior from JavaScript, TypeScript, SQLite or any other language
-wherever Festina defines its own.
-
-### 2.5 Relationship to JavaScript
-
-Festina is JavaScript-inspired and is not JavaScript-compatible. Familiar
-syntax is retained where it does not conflict with static typing or
-performance: template strings, the ternary operator, arrow functions,
-`for`/`while`/`if`, property access, array and map literals, regex
-literals, `try`/`catch`/`throw`. Festina does not inherit JavaScript's
-dynamic semantics: there is no truthiness, no implicit coercion other
-than the numeric promotion of §8.3, no `var`/`let`, no `===`/`!==`, no
-prototypes, no closures, no runtime module loading. Annex D lists the
-non-goals. When a Festina rule differs from JavaScript, the Festina rule
-always takes precedence. [#1, #45, #53]
-
-### 2.6 Evolution of the language
-
-A change to the language is made by changing this specification and
-recording the decision as a new numbered entry in
-[decisions.md](decisions.md); [api.md](api.md), [CHANGELOG.md](CHANGELOG.md)
-and [tests/CONTRACT.md](tests/CONTRACT.md) follow. Entry numbers are
-permanent. Annex C records features that were specified and later
-removed; an implementation must not provide them.
-
-## 3 Normative References
-
-The following documents are referenced by this specification. Only the
-parts cited are normative.
-
-- **LLVM** — the LLVM compiler infrastructure. Festina programs are
-  compiled through LLVM IR to native code (§21.1).
-- **SQLite** — the SQLite database engine, including its JSON1 and FTS5
-  extensions where present (§15).
-- **IEEE 754-2008** — binary floating-point arithmetic; `float` is a
-  64-bit binary64 value (§8.3).
-- **RFC 3629** — UTF-8; `text` is UTF-8 (§8.4).
-- **IEEE Std 1003.1 (POSIX), Regular Expressions** — the Extended
-  Regular Expression syntax `regex` uses (§8.15).
-- **RFC 8259** — JSON, the interchange format of `.toText()`,
-  `.toStruct()` and `.toArr()` (§8.21, §16.4).
-- **RFC 9110 and RFC 9112** — HTTP semantics and HTTP/1.1 (§19).
-- **RFC 6455** — the WebSocket protocol (§19.4).
-- **WASI Preview 1** — the system interface of the `wasm32-wasi`
-  target (§21.5).
-- **CSS Color Module Level 4** — the 148 named colors and hexadecimal
-  color notation `color` literals accept (§8.14).
-- **ISO C, `strftime`** — the format language of `formatTime()` (§16.2).
-
-*Note:* Cairo, X11, ALSA, Cocoa, Win32, winsock2 and mbedTLS are the
-reference implementation's platform backends. They are named in this
-document only to describe implementation-defined behavior; a conforming
-implementation may use others.
-
-## 4 Overview
-
-### 4.1 Design priorities
-
-Festina is a statically typed language for high-performance native
-applications. Its primary design priority is **performance over
-flexibility**. Its secondary priorities are simplicity, predictability,
-static typing, low runtime overhead, familiar syntax and native
-performance. [#1]
-
-These priorities are visible throughout the language: every type is
-resolved at compile time (§8.19); conditions must be `bool` (§9.8);
-colors and fonts are resolved at their declaration (§8.14); array
-indexing is unchecked (§9.3); a `match` statement compiles to exactly the
-`if` chain it abbreviates (§10.9); memory is reclaimed without a garbage
-collector (§13).
-
-### 4.2 The shape of a program
-
-A Festina program is a set of source files with the `.f` extension, one
-of which is the *entry file* passed to the compiler. There is no `main()`:
-the entry file's executable statements are the program. Declarations
-(functions, structs, tables, enums, event handlers, threads) may appear
-anywhere in a file and are hoisted (§6.6).
-
-```festina
-table People {
-    id:int
-    name:text
-}
-
-text func greet(name:text) {
-    return `Hello, ${name}!`
-}
-
-log(greet('Festina'))
-arr[People] people = sqlite('SELECT * FROM People')
-```
-
-Compiling and running this program creates `festina.sqlite`, creates or
-synchronizes the `People` table, prints the greeting and runs the query,
-with no imports, configuration or initialization written by the
-programmer.
-
-### 4.3 Built-in facilities
-
-The following are part of the language and need no import:
-
-| Facility | Clause |
+| Problem | Message |
 |---|---|
-| SQLite database with automatic schema synchronization | §15 |
-| Files (`blob`), directories, environment, command line, process spawning | §16 |
-| A drawing canvas, a window, mouse and keyboard events, images | §17 |
-| Audio playback with channels | §18 |
-| Timers | §12.4 |
-| HTTP/1.1 and WebSocket servers, an HTTP client, TLS serving | §19 |
-| Isolated message-passing threads and thread pools | §20 |
-| JSON rendering and parsing, regular expressions, structured logging | §8.21, §8.15, §16 |
-
-### 4.4 Execution model in brief
-
-A compiled program runs on one main OS thread. After the entry file's
-top-level statements finish, the program exits unless something keeps it
-alive: a pending timer, an open window, a listening port, or a
-background load in flight; in that case a single event loop services
-timers, window events, connections and callbacks until none remain
-(§12). Threads declared with `thread` run on their own OS threads and
-communicate with the main program only by message (§20).
-
-### 4.5 Organization of this specification
-
-Clauses 6 through 11 define the language proper: source structure,
-lexical grammar, types, expressions, statements and declarations.
-Clauses 12 through 14 define the execution, memory and error models.
-Clauses 15 through 21 define the built-in facilities and the compilation
-model. The annexes collect the grammar, the reserved words, removed
-features, non-goals, and the mapping from the original numbered
-specification to this document.
-
-## 5 Notational Conventions
-
-### 5.1 Grammar notation
-
-Syntax is given in an EBNF-style notation:
-
-- *Nonterminal* names are written in *italics*; terminals are written in
-  `monospace`.
-- `::=` introduces a production; `|` separates alternatives.
-- `[ x ]` means `x` is optional; `{ x }` means zero or more repetitions.
-- *Identifier*, *NumericLiteral*, *StringLiteral*, *TemplateLiteral* and
-  *RegexLiteral* are the lexical tokens of §7.
-- Newlines are statement separators (§7.1); the grammar does not show
-  them.
-
-Annex A collects every production in one place.
-
-### 5.2 Code and examples
-
-Examples are Festina source in fenced blocks. A comment `// error:` on a
-line indicates that the line is a compile error; `// fail:` indicates a
-runtime failure. Examples are informative.
-
-### 5.3 Terms
-
-- **binding** — a variable, constant, parameter, struct field, array
-  element, map value or catch variable that holds a value.
-- **managed value** — a value whose memory is reclaimed automatically
-  (§13.1); every value except `int`, `float`, `bool`, `color`, `font`
-  and table declarations themselves.
-- **handle** — a managed value that refers to a runtime resource: `img`,
-  `aud`, `blob`, `regex`, `http`, `socket`, `url`.
-- **zero value** — the value a binding of a type has before anything is
-  assigned to it (§8.2).
-- **entry file** — the file passed to the compiler (§6.3).
-- **top level** — statements and declarations that are not inside a
-  function, handler, thread or block.
-
-## 6 Source Text and Program Structure
-
-### 6.1 Source files
-
-A Festina source file is a UTF-8 text file with the extension `.f`. A
-program consists of the *entry file* and, transitively, every file it
-imports. [#4]
-
-### 6.2 Imports
-
-*ImportDeclaration* ::= `import` *Path*
-
-*Path* is a bare (unquoted) relative file path ending in `.f`, such as
-`import database.f` or `import ui/graphics.f`. There is no
-`import { ... } from`, no `require()`, and no runtime module loading;
-an import is a compile-time operation. [#5, #53]
-
-Import resolution must be recursive and must produce one compilation
-unit containing every reachable file exactly once:
-
-1. Paths are resolved relative to the importing file and compared by
-   canonical path, so `./utils.f` and `src/../utils.f` are one file.
-2. A file already in the unit is not processed again.
-3. A circular import (`a.f` → `b.f` → `a.f`) must be detected and
-   reported, or handled deterministically without reprocessing either
-   file.
-4. Imported files are processed before the file that imports them, and
-   all imports are resolved before any semantic analysis. [#6, #8]
-
-An imported file's declarations join the single global scope (§6.7);
-imported files do not become modules or namespaces. Diagnostics must
-name the file a statement actually came from (§14.1).
-
-### 6.3 The entry file and the generated entry function
-
-The file passed to the compiler is the entry file. The programmer does
-not write `main()`. Every executable top-level statement of the
-compilation unit is placed, in order, into a compiler-generated entry
-function whose internal name is implementation-defined; that function
-is the runtime entry point. [#7]
-
-```festina
-log('Hello')
-```
-
-is conceptually
-
-```festina
-void func __festina_main() {
-    log('Hello')
-}
-```
-
-Top-level statements of imported files run before the entry file's, in
-import order. Declarations are not executable statements and are
-hoisted (§6.6).
-
-### 6.4 The `DatabaseURL` statement
-
-*DatabaseURLStatement* ::= `DatabaseURL` `=` *Expression*
-
-The entry file's first statement, before any other code and before any
-import, may set the path of the automatic database (§15.1). The
-expression must be `text`; it may be any text expression, including
-`environment.NAME`. `DatabaseURL` anywhere else in the entry file is a
-compile error, and it has no effect in an imported file. `DatabaseURL`
-is not a reserved word; it is recognized by name in this position only,
-and inside a thread body (§20.7). [#70]
-
-### 6.5 Program startup
-
-A compiled program must perform these steps before the entry function
-runs, and the entry function before the event loop: [#8, #196]
-
-1. Register every event handler (§11.5) and start every declared thread
-   (§20.2).
-2. Open or create the automatic database (§15.1) and synchronize the
-   schema of every declared `table` (§15.2).
-3. Populate `argv` (§16.2).
-4. Run the generated entry function.
-5. If anything keeps the program alive (§12.2), run the event loop
-   until nothing does; then exit with status 0.
-
-The relative order of steps 1 through 3 is implementation-defined.
-Schema synchronization must complete before any application code can
-touch a declared table.
-
-### 6.6 Hoisting
-
-The following declarations are visible throughout the whole
-compilation unit regardless of where they appear, including above
-their own text and inside branches that never execute: [#140, #178]
-
-- function declarations (§11.1), including functions declared inside
-  blocks, other functions, handlers or threads (a nested function is an
-  ordinary global function);
-- `struct`, `table` and `enum` declarations (§11.2–11.4), which may
-  reference each other and themselves in any order;
-- event handlers (§11.5): every handler is registered before the first
-  top-level statement runs;
-- `thread` declarations (§11.6).
-
-Variables and constants are not hoisted: a top-level variable's
-initializer runs at its position in the entry function, so a handler
-triggered synchronously by a statement above the variable's declaration
-sees the variable's zero value (§8.2).
-
-### 6.7 Scope and namespaces
-
-Festina has one global scope per program plus lexical block scopes for
-variables. A variable declared in a block (a function body, a handler
-body, an `if`/`else`/`while`/`for`/`try`/`catch`/`match` body, a
-thread body) is visible from its declaration to the end of that block.
-A `for` loop's initialization variable is scoped to the loop. A `catch`
-variable is scoped to the `catch` body.
-
-Functions have no lexical environment beyond the global scope: a
-function body sees the global variables, the global constants, every
-declared type and function, and its own parameters and locals. There
-are no closures (§11.1.4).
-
-Names live in two namespaces: [#58]
-
-- **type names**: `struct`, `table` and `enum` names, which share one
-  namespace and must be unique within it;
-- **value names**: variables, constants, functions and thread names,
-  which share another namespace.
-
-A struct named `User` and a variable named `User` may coexist.
-Redeclaring a name within its namespace in the same scope is a compile
-error. A user function or variable must not take the name of a built-in
-function (§16.1) or a built-in global (§16.2); doing so is a compile
-error. [#89, #131, #195]
-
-A thread body is its own scope with its own visibility rules (§20.3).
-
-## 7 Lexical Grammar
-
-### 7.1 Whitespace, line terminators and statement termination
-
-Space, tab, carriage return and line feed are whitespace. A line feed
-terminates a statement; a semicolon `;` may also terminate a statement
-and is otherwise ignored. Semicolons are optional and the preferred
-style omits them. [#9]
-
-```festina
-text name = 'Festina'
-log(name)
-```
-
-### 7.2 Comments
-
-*Comment* ::= `//` any characters to end of line | `/*` any characters `*/`
-
-Comments are whitespace. Block comments do not nest.
-
-### 7.3 Identifiers
-
-*Identifier* ::= ( letter | `_` ) { letter | digit | `_` }
-
-Letters are the ASCII letters `A`–`Z` and `a`–`z`. Identifiers are
-case-sensitive.
-
-### 7.4 Reserved words
-
-The following words are reserved and may not name a variable, constant,
-function, type or thread: [#51]
-
-```
-amor    arr     ascii   aud     blob    bool    break   catch
-clear   const   continue delete else    enum    fail    false
-float   for     free    func    http    if      img     import
-int     let     log     map     match   null    on      return
-socket  sqlite  struct  table   text    thread  throw   true
-try     typeof  var     void    while
-```
-
-`var` and `let` are reserved so that using them is a clear compile
-error naming the Festina spelling; they have no meaning (Annex D).
-
-A reserved word may still be used as a member name after `.`, so
-`file.delete()`, `'x'.match(re)` and `s.length` parse as method or
-property accesses. [#111, #252]
-
-The following words are **contextual**: they have meaning only in one
-position and are ordinary identifiers elsewhere.
-
-| Word | Meaning | Clause |
-|---|---|---|
-| `default` | the fall-through arm of a `match` | §10.9 |
-| `use` | `on request use NAME` | §20.9 |
-| `DatabaseURL` | database path assignment | §6.4, §20.7 |
-
-The built-in global function and global object names of §16 (`log`,
-`sqlite`, `Math`, `environment`, `argv`, `clientWidth`, `postMessage`,
-…) are not reserved words but may not be redeclared (§6.7). Annex B
-lists them.
-
-### 7.5 Literals
-
-#### 7.5.1 Numeric literals
-
-*NumericLiteral* ::= digit { digit } [ `.` digit { digit } ]
-
-A literal without a fractional part has type `int`; one with a
-fractional part has type `float`. There is no exponent, hexadecimal,
-octal or binary form, and no numeric separator. A negative number is
-the unary `-` operator applied to a literal (§9.6). An integer literal
-must be representable as an `int`.
-
-#### 7.5.2 String literals
-
-*StringLiteral* ::= `'` { character | escape } `'` | `"` { character | escape } `"`
-
-Single- and double-quoted strings are equivalent and have type `text`.
-A string may not contain an unescaped line terminator. Escapes are
-`\n`, `\t`, `\r`, `\\`, `\'`, `\"` and `` \` ``; a backslash before
-any other character yields that character. The `\0` escape is a compile
-error: `text` cannot hold a NUL. [#272] A string literal
-assigned to an `ascii` binding is converted at compile time (§8.5).
-[#206, #266]
-
-#### 7.5.3 Template literals
-
-*TemplateLiteral* ::= `` ` `` { character | escape | `${` *Expression* `}` } `` ` ``
-
-A template literal has type `text`. Each `${...}` substitution is
-evaluated left to right and rendered as if by `.toText()` (§8.21); a
-value with no text form is a compile error. A template literal always
-produces a fresh text value. The character sequence `${` outside a
-template literal is a compile error. [#9, #83, #114]
-
-#### 7.5.4 Boolean and null literals
-
-`true` and `false` have type `bool`. `null` is a value of every type
-(§8.2); its type is determined by context.
-
-#### 7.5.5 Regular expression literals
-
-*RegexLiteral* ::= `/` pattern `/` [ flags ]
-
-A regular expression literal has type `regex`. It may appear only where
-an expression may begin; a `/` that follows an operand is the division
-operator. The literal ends at the first unescaped `/` not inside a
-bracket expression and must be terminated on the same line. *flags*
-immediately follows the closing `/` with no space and is any
-combination of `i` and `g`; any other flag letter is a compile error.
-The pattern itself is not validated at compile time (§8.15). [#67]
-
-#### 7.5.6 Array, map and `http` literals
-
-Array literals `[ ... ]`, map literals `{ ... }` and `http` literals are
-expressions, defined in §9.1.
-
-### 7.6 Punctuators and operators
-
-```
-{  }  (  )  [  ]  .  ,  :  ;  ?  =  =>
-+  -  *  /  %  ++  --
-==  !=  <  >  <=  >=  !  &&  ||
-```
-
-`===` and `!==` are recognized so that using them is a compile error
-naming `==`/`!=`. [#18]
-
-## 8 Types
-
-### 8.1 Overview
-
-Every binding, parameter, field, element and expression has a static
-type fixed at compile time. Every type is resolved during semantic
-analysis, before code generation, from the declarations in scope; the
-compiler must not infer a type category from a naming convention, and
-an unknown type name is a compile error. [#11–#13, #50]
-
-*Type* ::=
-  `int` | `float` | `bool` | `text` | `ascii` | `blob`
-| `img` | `aud` | `regex` | `color` | `font`
-| `http` | `socket` | `url` | `thread`
-| [ `amor` ] `arr` `[` *Type* `]`
-| `map` `[` *Type* `]`
-| `func` `[` [ *Type* { `,` *Type* } ] `]` `:` ( *Type* | `void` )
-| *Identifier*
-
-*DeclaredType* ::= *Type* [ `?` ]
-
-An *Identifier* used as a type names a `struct`, `table` or `enum`
-declaration. `void` is not a type; it is the return annotation of a
-function that returns nothing. The `?` suffix is the manually-managed
-modifier (§8.18).
-
-| Category | Types | Representation | Memory (§13) |
-|---|---|---|---|
-| Scalars | `int`, `float`, `bool` | native machine values | not managed |
-| Strings | `text` | UTF-8 buffer | owned, copied on alias |
-| | `ascii` | one byte per character, with header | reference counted |
-| Records | `struct` types, `table` row types | heap record | reference counted |
-| Unions | `enum` types | member pointer or box | reference counted |
-| Collections | `arr[T]`, `amor arr[T]`, `map[T]` | heap header + buffer | reference counted |
-| Handles | `blob`, `img`, `aud`, `regex`, `http`, `socket`, `url` | opaque runtime handle | reference counted |
-| Style | `color`, `font` | packed integer / pointer to constant | not managed |
-| Functions | `func[...]:R` | code pointer | not managed |
-| Threads | `thread` | opaque identity | not managed |
-
-The compiler must keep every category distinct internally; in
-particular a `struct` and a `table` are never interchangeable. [#35]
-
-### 8.2 `null` and zero values
-
-`null` is a valid value of every type; the compiler must preserve the
-static type of a binding that holds `null`. `null` is not a `bool` and
-never participates in a condition. [#10, #25]
-
-Each type has a **zero value**, which is what a binding holds before
-anything is assigned to it:
-
-| Type | Zero value |
+| A value of the wrong type | `$counter is a number but received text.` The slot is named as its `assign` declared it, and the value as text, a number, an integer, a decimal, a boolean, a file, a thing or a group |
+| A conversion the table in 3.4 doesn't have | `can't convert a boolean to an integer.` |
+| An untyped slot that never receives a value, reported at its `assign` | `$x has no type. Give it one with "as", or set a value.` |
+| `assign` with no slot | `"assign" needs a slot, such as $name or memory 1.` |
+| `free` or `clear` with anything but one slot | `"free" needs one slot, such as $name or memory 1.` |
+| `print` with no value | `"print" needs a value.` |
+| A slot read or set where it has no `assign` before it | `$total isn't assigned.` |
+| Unquoted text that holds a `$name` (3.7) | `use a block quote to insert values.` |
+| Printing a file slot, or inserting one into a block quote | `$log is a file and can't be printed. Copy its contents into a text slot first.` or `$log is a file and can't be put into text. Copy its contents into a text slot first.` |
+| `assign` with words after the slot other than `as` | `"assign" needs "as" before the type.` |
+| `as` with no type, or an unknown one | `"as" needs a type: text, a number, an integer, a decimal, a boolean, a file, a thing or a group.` |
+| `set <slot>` with neither `to` nor `from` | `"set" needs "to" or "from" after the slot.` |
+| Nothing after `to` or `from` | `"set" needs a value after "to".` |
+| Arithmetic on a slot that holds no number | `"add" needs a number slot, but $greeting is text.` |
+| Arithmetic with a value that is no number | `"add" needs a number, but received text.` |
+| `write` or `append` with anything but a slot before `to` | `"write" needs a slot to write, then "to".` |
+| `write` or `append` whose destination is neither `file <path>` nor a slot | `"write" needs "file" and a path, or a file slot, after "to".` |
+| `file` with no path after it | `"write" needs a path after "file".` |
+| A destination slot that is no file | `"write" needs a file slot after "to", but $total is an integer.` |
+| Writing a file slot, a thing or a group | `$log is a file and can't be written. Copy its contents into a text slot first.` |
+| `set … from file <path>` into a slot that isn't text | `can't convert a file to an integer.` |
+| An untyped slot whose first value is a file slot | `$copy needs a type first: "as text" takes the file's contents, and "as a file" its path.` |
+| A line of input set into a file slot | `input can't go into a file slot. Read it into text first.` |
+| A slot assigned while it is already assigned | `$total is already assigned.` |
+| A slot used, freed or cleared where only some paths leave it assigned | `$total might not be assigned here.` |
+| A slot assigned where only some paths leave it freed | `$total might already be assigned here.` |
+| A slot that the branches of an `if` leave with different types, reported where the branches meet | `$value is text in one branch but an integer in the other.` |
+| A slot assigned inside a loop and still assigned where the body ends | `$line is assigned inside the loop but not freed before it repeats.` |
+| A slot assigned before a loop and freed where the body ends | `$line is freed inside the loop, so it is missing when the loop repeats.` |
+| A slot whose state where a loop's body ends is uncertain | `$line might not be assigned when the loop repeats.` |
+
+**Block and condition errors.**
+
+| Problem | Message |
 |---|---|
-| `int` | `0` |
-| `float` | `0.0` |
-| `bool` | `false` |
-| `text`, `ascii`, handles, `enum`, `func`, `table` rows | `null` |
-| `color` | `null` (the same value as `none`) |
-| `struct`, `arr[T]`, `map[T]` | an empty value, created on first reach (§8.9.2) |
-
-A struct field, a global, or a local of struct, array or map type reads
-as a fresh empty value the first time it is reached, and that value
-persists. An `int`, `float` or `bool` local declared without an
-initializer must be assigned before it is read; reading it first is
-undefined. A `table`-row local must be declared with an initializer
-(§8.10). [#97, #178, #191]
-
-The representation of `null` for a scalar is implementation-defined but
-must be distinguishable from every valid value: a null `int` or `bool`
-compares equal to `null` with `==`; a null `float` is an IEEE 754 NaN,
-so `x == null` and `x != null` are both `false` for it (§9.8). [#57, #143]
-
-### 8.3 Numeric types
-
-`int` is a 64-bit signed two's-complement integer. `float` is an IEEE
-754 binary64 value. [#14, #15]
-
-**Promotion.** `int` and `float` mix freely in every binary operator.
-When one operand is `int` and the other `float`, the `int` operand is
-converted to `float` as if `.toFloat()` had been written, and the
-result is `float`. `/` always yields `float`, even for two `int`
-operands. `+`, `-`, `*` and `%` yield `int` for two `int` operands.
-Promotion affects what an expression evaluates to, not what a declared
-type accepts: `int x = a + b` with `b:float` is a compile error, and so
-is `float x = 5`. The only conversions from `float` to `int` are
-`Math.floor`, `Math.ceil`, `Math.round` and `Math.trunc` (§16.2). [#143]
-
-**Division and modulo by zero** do not fail the program: the result is
-the operand type's `null` (§8.2). `Math.floorDiv` follows the same
-rule. Using a null number in further arithmetic is unspecified. [#57, #188]
-
-**Methods.** `int` has `.toFloat()`, `.toText()` and `.toChar()`;
-`float` and `bool` have `.toText()` (§16.3). Integer overflow wraps.
-
-### 8.4 `text`
-
-`text` is an immutable UTF-8 string. Characters are Unicode code
-points: `s[i]`, `.length`, `.charCodeAt(i)` and `.split('')` all count
-code points, never bytes or UTF-16 units. [#150, #249, #251]
-
-- `s[i]` yields the `i`-th code point as a fresh one-character `text`,
-  or `null` when `i` is negative or past the end; it is read-only.
-- `.length` is the code-point count, computed by a scan; `null` reads 0.
-- `a == b` and `a != b` compare content. `a + b` concatenates two
-  `text` values. A template literal builds text from any values with a
-  text form.
-- Every `text` binding owns a private copy of its buffer (§13.2); no
-  two bindings share one, so assignment is always a copy.
-- Methods: §16.3.
-
-### 8.5 `ascii`
-
-`ascii` is a string of one-byte characters with its length stored in a
-header, so `.length`, `s[i]` and `.charCodeAt(i)` are O(1). It is
-reference counted: `ascii b = a` shares one buffer. [#256]
-
-- A string literal assigned to an `ascii` is converted at compile time;
-  a literal containing a non-ASCII character is a compile error.
-- `text.toAscii()` converts at runtime and yields `null` when the text
-  is not representable; `ascii.toText()` always succeeds and copies.
-- `s[i]` yields a one-character `ascii` from a table of 128 immortal
-  values, or `null` out of range. `.slice(start, end)`, `+`, `==`, `!=`,
-  and interpolation are supported (§16.3).
-- `text` and `ascii` are distinct types with no implicit conversion.
-
-### 8.6 `blob`
-
-A `blob` is the bytes of a file together with the path they came from.
-Declaring `blob f = path` loads the file synchronously; an unreadable
-path yields an empty blob whose `.exists()` is `false`. Its bytes are
-readable through `.length`, `.byteAt(i)` and `.slice(start, end)`
-(§16.3). A blob is reference counted; assignment shares the handle. A blob read from a
-database column has no path (§15.3). Methods: §16.3. [#36, #109]
-
-### 8.7 Arrays: `arr[T]` and `amor arr[T]`
-
-`arr[T]` is a growable, homogeneous, zero-indexed sequence whose
-element type `T` may be any type, including another array or map. An
-array is a single reference-counted value; `arr[int] b = a` aliases,
-so growth through `b` is visible through `a`. [#26, #79]
-
-- **Literals**: `[e1, e2, ...]`; every element must be assignable to
-  `T`. A literal of only `null`s is assignable to any array type. [#62]
-- **Indexing**: `xs[i]` with `i:int` reads or writes an element and is
-  **not bounds-checked** (§9.3, §14.4).
-- **`.length`**: a read-only `int`. [#63]
-- **Growth**: `push`, `pop`, `shift`, `unshift`, `splice`, and search
-  `indexOf`, sorting `sort`, joining `join` (§16.3). `pop`/`shift` on
-  an empty array yield `null`; `splice` clamps; `indexOf` yields `-1`.
-  A plain `arr[T]` resizes its buffer to exactly the new length on every
-  growth. [#96, #130, #184]
-- **`amor arr[T]`** is a distinct type with the same operations whose
-  buffer grows geometrically. It is not assignment-compatible with
-  `arr[T]` in either direction, and a variable of that type must have
-  an initializer. `amor` may only precede `arr`; `amor map[T]` is a
-  compile error. [#156, #174, #175]
-- **Media arrays**: `arr[img]`, `arr[blob]` and `arr[aud]` literals
-  accept a text path per element, loading each, or an existing value of
-  the element type, and may mix the two. [#137]
-
-### 8.8 Maps: `map[T]`
-
-`map[T]` associates `text` keys with values of one type `T`, where `T`
-may be any type except `arr[...]` or `map[...]`. A map is a
-reference-counted hash table with average O(1) get, set and delete and
-**unspecified iteration order**. [#72, #175]
-
-- **Literals**: `{ key: value, ... }` and `{}`. Every key is a `text`
-  expression: a string literal, or any other expression of type `text`
-  (an unquoted identifier is a variable reference, never a bareword
-  key). `{ name }` is shorthand for `{ 'name': name }`. All values must
-  have one type (`null` excepted). Two identical string-literal keys in
-  one literal are a compile error; otherwise the last value for a key
-  wins. [#154, #162]
-- **Access**: `m[key]` reads a value, yielding `null` for a missing
-  key; `m[key] = v` adds or replaces.
-- **Removal**: `delete m[key]` / `delete m.key` (§10.11).
-- **Methods**: `.forEach(fn)`, `.keys()`, `.values()` (§16.3). [#186]
-
-### 8.9 Structs
-
-#### 8.9.1 Declaration and instances
-
-*StructDeclaration* ::= `struct` *Identifier* `{` { *Identifier* `:` *Type* } `}`
-
-A struct is a record type declared at the top level; its fields are
-statically typed. A field may be of the struct's own
-type or of any struct or table declared anywhere in the program. There
-is no struct literal: a declaration `User u` creates a fresh instance,
-and fields are populated by assignment. [#27, #78, #106]
-
-```festina
-struct User {
-    id:int
-    name:text
-    active:bool
-}
-
-User user
-user.id = 1
-user.name = 'Patrick'
-```
-
-A struct value is a reference: `User b = a` makes `b` and `a` name the
-same instance, and a struct passed to a function is the caller's
-instance. Equality with `==`/`!=` between two structs is not defined;
-`x == null` is. `indexOf` compares structs by identity. [#97, #102]
-
-#### 8.9.2 Zero values and auto-vivification
-
-A never-assigned field reads as its type's zero value (§8.2). A field,
-local or global whose type is a struct, array or map is created empty
-on first reach — read or write — once, and keeps its identity
-afterwards, so `b.inner.n` and `b.xs.push(1)` work with nothing assigned
-first. [#97]
-
-#### 8.9.3 Structs as query targets
-
-Any struct whose fields are all of queryable types may receive the
-rows of a `sqlite()` query (§15.5). [#112]
-
-### 8.10 Tables
-
-*TableDeclaration* ::= `table` *Identifier* `{` { *Identifier* `:` *Type* } `}`
-
-A table declares both a SQLite table, kept in sync with the declaration
-(§15.2), and a *row type* usable as `arr[Table]`, as a binding, a
-parameter, a return type, an element or a field. Column types must be
-queryable: `int`, `float`, `bool`, `text`, `blob`, `img` or `aud`.
-[#28, #101]
-
-A row is an ordinary reference-counted value that may outlive the array
-it came from; row bindings alias. In addition to its columns a row has
-the read-only `rowid` and the method `undefined(col)` (§15.5). A row
-binding must be declared with an initializer (there is no fresh row
-constructor); a row may not cross a thread boundary. [#178, #265]
-
-### 8.11 Enums
-
-*EnumDeclaration* ::= `enum` *Identifier* `=` *Type* { `,` *Type* }
-
-An enum is a tagged union over its member types, which may be any
-types (structs, primitives, arrays, maps, handles) but not another
-enum, and may be declared in any order. Duplicate members are a compile
-error. [#176]
-
-- **Coercion** is one-directional: a member value is assignable to the
-  enum type at every assignable position (declaration, argument,
-  return, field, element, message). The reverse is a compile error.
-- **`typeof e`** (§9.6) yields the name of the member currently held,
-  never the enum's own name.
-- **Field access** `e.field` is permitted only when every member is a
-  struct and exactly one member declares that field name; an enum whose
-  members share a field name is a compile error at the declaration.
-  Reading a field the current variant lacks is a runtime failure.
-- A never-assigned enum binding is `null`; `typeof` or field access on
-  it is a runtime failure.
-- **`match`** (§10.9) dispatches on the tag with exhaustiveness
-  checking.
-- **Representation** is implementation-defined: a pure-struct enum
-  must cost no allocation beyond the member itself; a mixed enum may
-  box the value. A struct produced by JSON parsing is a valid member
-  of every enum that lists its type. [#267]
-
-### 8.12 Function types
-
-`func[P1, P2, ...]:R` is the type of a function taking parameters of
-types `P1, P2, ...` and returning `R` (`void` for none); `func[]:void`
-is the zero-argument void type. Function types are compared
-structurally. A function value is a plain reference to one declared or
-arrow function (§11.1); it is not reference counted and captures
-nothing. `null` is a valid value. A function value may be stored in a
-variable, parameter, field, element or map value and called through any
-of them with the same checking as a direct call. [#141, #142]
-
-### 8.13 Images and audio: `img`, `aud`
-
-`img` is a decoded raster image; `aud` a decoded audio clip. Each is
-declared from a text expression naming a file, loaded synchronously
-(`img hero = 'hero.png'`, `aud hit = dir + 'hit.wav'`), from a database
-column (§15.3), from a builtin (`blankImage`, `saveCanvas()`, `clip`),
-or in the background with `.callback()` (§12.5). The format is sniffed
-from the bytes, never the extension: PNG and JPEG for `img`; 16-bit
-PCM WAV and MP3 for `aud`. A synchronous load of an unreadable,
-unrecognized or corrupt file is a runtime failure. Both are reference
-counted handles; assignment shares. Neither has a text form: passing
-one to `log()`, a template or `throw` is a compile error. [#37, #38,
-#101, #114, #118, #172]
-
-### 8.14 Style types: `color`, `font`
-
-`color` and `font` are declared from a **string literal** and resolved
-by the compiler at that declaration; a name the compiler does not
-recognize is a compile error. A runtime `text` can never become a
-`color` or `font`; the numeric forms `fillStyle(r, g, b)`,
-`borderColor(r, g, b)` and `changeFont(px, style, family)` exist for
-values computed at runtime. Neither type is managed; both are copied
-freely. [#90, #91]
-
-- A **color literal** is one of the 148 CSS named colors
-  (case-insensitive), `#rgb`, `#rrggbb`, `none` or `transparent`. A
-  `color` is a packed `0xRRGGBB` integer; `none` is a negative value
-  and is the same value as `null`, so `c == null` tests for "no color".
-  [#189]
-- A **font literal** is the CSS shorthand with its parts in any order
-  and any part omitted: `italic`/`oblique`, `bold`, a size as a bare
-  number or `<n>px`, and a family. An omitted part means "unchanged".
-  The empty literal is a compile error.
-
-### 8.15 `regex`
-
-A `regex` is a compiled POSIX Extended Regular Expression created from
-a literal `/pattern/flags` (§7.5.5) or the builtin `regex(pattern[,
-flags])`. Flags: `i` (case-insensitive) and `g` (every match, honored
-by `.replace()` only). `\w`, `\d`, `\s`, their negations and `\b` are
-guaranteed on every platform; there are no capture groups,
-backreferences or non-greedy quantifiers; inside `[...]` a backslash is
-literal. An invalid pattern is a runtime failure. A literal is compiled
-once per site for the life of the process; `regex()` is memoized per
-call site. `regex` is reference counted. Methods: `.test(text)` and,
-on `text`, `.match`, `.replace`, `.split` (§16.3). [#67, #107, #118, #122]
-
-### 8.16 Network types: `url`, `http`, `socket`
-
-- `url` is the read-only result of `parseURL(text)` (§19.6).
-- `http` is a request or response value with fields `url`, `method`,
-  `code`, `headers`, `callback` and a body; it is constructed with the
-  `http` literal (§9.1.4) or received by `on request`. Fields are
-  read-only after construction. [#162]
-- `socket` is a live WebSocket connection with the field `state` and
-  the methods `send` and `close` (§19.4).
-
-All three are reference counted. None may be sent through
-`postMessage` (§20.4).
-
-### 8.17 `thread` values
-
-A `thread` value identifies the sender of a message inside an
-`on message` handler. It has exactly one field, `.main:bool`, and one
-method, `.reply(x)`. It cannot be compared (to `null` or another
-thread), has no text form, cannot be sent as a message, and is not
-reference counted. It may be stored in fields and containers. Declared
-threads themselves are named by their declaration name, which is not an
-expression of type `thread` (§20). [#216, #218]
-
-### 8.18 Manually-managed types: `T?`
-
-A trailing `?` on the type of a variable declaration or of a function,
-handler or thread-handler parameter opts that binding out of automatic
-memory management (§13.4). `T?` is a distinct type from `T`: neither is
-assignable to the other. The one exception is that a `T?` declaration
-may be initialized from a *fresh construction* of `T` — a literal, a
-`regex()` call, or any function or method call — and `drawImage`
-accepts an `img?` source. `?` may not appear inside another type, on a
-struct field, on a return type, or with `const`. On `int`, `float`,
-`bool`, `color`, `font`, `func` and `table` it is accepted and has no
-effect; on `text` it does not change the type but does suppress
-automatic freeing. [#202–#205, #241, #257]
-
-### 8.19 Type resolution
-
-`arr[T]`, `map[T]`, `func[...]`, `T?` and identifier types are resolved
-recursively through the declarations in scope, producing an explicit
-internal representation such as `ArrayType(StructType(User))`. Unknown
-names are compile errors of the form `error: unknown type 'Person'`.
-[#12, #13, #49]
-
-### 8.20 Assignability
-
-A value of type *S* is assignable to a binding of type *T* when:
-
-1. *S* and *T* are the same type (structurally for `func`, `arr`,
-   `map`);
-2. *S* is `null` (every type accepts `null`);
-3. *T* is a numeric type and *S* is the other numeric type only through
-   the operator promotion of §8.3 — never at a declaration;
-4. *S* is a member of enum *T* (§8.11), except when *T* is manually
-   managed;
-5. *S* is `text` and *T* is `blob`, `img`, `aud`, `color`, `font` or
-   `ascii`, in which case the text is a path (loaded at runtime) or a
-   literal (resolved at compile time) as each type specifies;
-6. *T* is `T'?` and the expression is a fresh construction of `T'`
-   (§8.18);
-7. *T* is an array or map type and *S* is a literal of only `null`s.
-
-Anything else is a compile error `cannot assign value of type S to T`.
-`amor arr[T]` and `arr[T]`, `T?` and `T`, `text` and `ascii`, `struct`
-and `table` of the same shape, and `blob` and `text` are all distinct.
-[#20, #50, #109, #143]
-
-### 8.21 Text rendering of values
-
-`log()`, template substitution, `throw`, `troubleshoot()`, `fail()`, a
-`body` in an `http` literal and `socket.send()` render a value as
-text; `.toText()` is the explicit form. [#114, #115, #190, #192]
-
-| Type | Rendering |
+| `else` that doesn't follow an `if` or its block's `end` | `"else" has no "if" before it.` |
+| `end` with no open block | `"end" has no "start" to close.` |
+| An `end` whose label differs from its `start`'s | `"end thing" doesn't match "start counting" on line 3.` |
+| A `start` whose block is never closed, reported at the `start` | `"start" has no "end".` |
+| More than one word after `start` | `"start" takes one label at most.` |
+| A label that isn't a word, or is a keyword or a connector word | `"quote" can't be a block label.` |
+| A label that a block around it already uses | `the label "counting" is already used by the block on line 3.` |
+| Nothing between `if` and `then`, or `while` and `do`, or beside an `and` | `a condition is missing.` |
+| A condition with no comparison | `this condition needs a comparison, such as "equals".` |
+| A comparison with nothing on one side | `"equals" needs a value on each side.` |
+| An unquoted word in a condition that is no slot, number, `true` or `false` | `text in a condition needs single quotes, as in 'Bob'.` |
+| Values of types that can't be compared | `can't compare text with an integer.` |
+| A boolean compared by size | `booleans can only be compared with "equals" or "does not equal".` |
+
+**.festl errors.** Phase 2 reports type errors in the words of the table above, naming slots as `memory N`, and these of its own:
+
+| Problem | Message |
 |---|---|
-| `int`, `float`, `bool` | the number, `true`/`false`, or `null`; a non-finite `float` renders `null` |
-| `text`, `ascii` | the string itself |
-| `blob` | its bytes up to the first NUL, as text |
-| struct, table row, `arr`, `map`, enum | JSON: objects with field names, arrays, `null`; text escaped with `\"`, `\\`, `\n`, `\r`, `\t`, `\uXXXX` for other control characters and raw UTF-8 otherwise; a handle field renders a placeholder such as `"<blob>"` or `null`; a row column the query did not select is omitted; depth is capped at 32 |
-| `img`, `aud`, `thread`, `func`, `regex`, `http`, `socket`, `url`, `color`, `font` | no text form — a compile error |
-
-The inverse operations are `text.toStruct(T)` and `text.toArr(T)`
-(§16.4).
-
-## 9 Expressions
-
-Every expression has a static type. Operands are evaluated left to
-right. The productions below are in increasing order of precedence;
-§9.14 summarizes them.
-
-### 9.1 Primary expressions
-
-*PrimaryExpression* ::=
-  *Identifier* | *NumericLiteral* | *StringLiteral* | *TemplateLiteral*
-| *RegexLiteral* | `true` | `false` | `null` | `(` *Expression* `)`
-| *ArrayLiteral* | *MapLiteral* | *ArrowFunction*
-
-#### 9.1.1 Identifiers
-
-An identifier names a variable, constant, parameter, function (as a
-first-class value, §8.12), thread declaration (§20), or global object
-(§16.2). An unknown name is a compile error.
-
-#### 9.1.2 Array literals
-
-*ArrayLiteral* ::= `[` [ *Expression* { `,` *Expression* } ] `]`
-
-The literal's element type is taken from context (the declared type of
-the binding, parameter, field or element it initializes); every element
-must be assignable to it (§8.7). A bound-parameter array passed to
-`sqlite()` is the one place a literal may mix element types (§15.4).
-
-#### 9.1.3 Map literals
-
-*MapLiteral* ::= `{` [ *MapEntry* { `,` *MapEntry* } ] `}`
-*MapEntry* ::= *Expression* `:` *Expression* | *Identifier*
-
-See §8.8. A `{` at the start of a statement begins a block, not a map
-literal.
-
-#### 9.1.4 `http` literals
-
-A map-literal-shaped expression whose context requires an `http` value
-(an `http` binding's initializer, `req.send(...)`'s argument, the
-receiver of `{...}.send()`, or the `http {...}` statement) is an `http`
-literal. Its keys must be string literals drawn from `url`, `method`,
-`code`, `headers`, `body` and `callback`, all optional; any other key,
-or a computed key, is a compile error. `body` accepts any value with a
-text form, or a `blob`, `img` or `aud` (§19.2). [#162]
-
-#### 9.1.5 Arrow functions
-
-*ArrowFunction* ::= ( *Type* | `void` ) `(` [ *Parameters* ] `)` `=>` *Expression*
-
-An arrow function evaluates to a `func[...]:R` value referring to a
-compiler-generated top-level function. A `void` arrow's body is an
-expression evaluated for effect; otherwise the body is the return
-value. Arrow functions obey every rule of §11.1, including the absence
-of closures: the body may reference globals and its own parameters
-only. [#142]
-
-### 9.2 Member access
-
-*MemberExpression* ::= *Expression* `.` *Name*
-
-*Name* is an identifier or a reserved word. Member access reads or
-writes a struct field or table column, reads an enum member's field
-(§8.11), reads a built-in property, or names a method for a call (§9.4).
-Naming a method without calling it, or an unknown member, is a compile
-error. Built-in properties:
-
-| Receiver | Property | Type | Writable |
-|---|---|---|---|
-| `arr[T]`, `text`, `ascii`, `blob` | `length` | `int` | no |
-| `img` | `width`, `height` | `int` | no |
-| table row | `rowid` | `int` | no |
-| `http` | `url`, `method`, `code`, `headers`, `callback` | see §19.2 | no |
-| `url` | `protocol`, `username`, `password`, `hostname`, `port`, `pathname`, `searchParams`, `hash` | see §19.6 | no |
-| `socket` | `state` | `map[text]` | entries writable |
-| `thread` | `main` | `bool` | no |
-| `environment` | any name | `text` | no |
-| `Math` | `PI`, `E` | `float` | no |
-
-A struct field named `length` shadows nothing; it is an ordinary field.
-
-### 9.3 Indexing
-
-*IndexExpression* ::= *Expression* `[` *Expression* `]`
-
-| Receiver | Index | Result | Out of range |
-|---|---|---|---|
-| `arr[T]`, `amor arr[T]` | `int` | `T`, readable and writable | **undefined** (§14.4) |
-| `text` | `int` | one-character `text`, read-only | `null` |
-| `ascii` | `int` | one-character `ascii`, read-only | `null` |
-| `map[T]` | `text` | `T`, readable and writable | read `null`; write adds |
-| `environment` | `text` | `text`, read-only | `null` |
-| a pool name | `int` | a thread instance (§20.6) | silent no-op |
-
-Array indexing is a raw memory access: a read past either end yields
-arbitrary memory and a write corrupts it. `.length` is always correct;
-nothing else is checked. This is the only unchecked operation in the
-language. [#65, #97, #150]
-
-### 9.4 Calls
-
-*CallExpression* ::= *Expression* `(` [ *Arguments* ] `)`
-*Arguments* ::= *Expression* { `,` *Expression* }
-
-A call invokes a declared function by name, a `func`-typed value, a
-built-in function (§16.1), or a method on a receiver. Arguments are
-matched to parameters by position; arity and each argument's
-assignability are checked at compile time. There are no variadic
-functions, default arguments, named arguments or overloading beyond the
-fixed alternative arities that specific builtins define (for example
-`drawRect` with 4, 5 or 6 arguments). A `void` call may not be used as
-a value.
-
-Two builtin methods take a **type** argument rather than a value:
-`text.toStruct(T)` and `text.toArr(T)` (§16.4).
-
-### 9.5 Postfix increment and decrement
-
-*PostfixExpression* ::= *Expression* ( `++` | `--` )
-
-The operand must be a mutable `int` variable; any other operand is a
-compile error. `x++` adds one to `x` and `x--` subtracts one. The
-expression's own value is unspecified; use it as a statement or as a
-`for` update. [#66]
-
-### 9.6 Unary operators
-
-*UnaryExpression* ::= ( `-` | `+` | `!` ) *UnaryExpression* | `typeof` *UnaryExpression* | *PostfixExpression*
-
-- `-x` negates and `+x` yields a numeric operand unchanged; the type is
-  the operand's.
-- `!b` requires `bool` and yields `bool`.
-- `typeof e` yields a `text` naming the concrete runtime type of `e`:
-  the member name for an enum value (§8.11), otherwise the static type
-  name (`'int'`, `'User'`, `'arr[int]'`). [#176]
-
-### 9.7 Multiplicative and additive operators
-
-`*`, `/`, `%`, `+` and `-` on numeric operands follow §8.3. `+` on two
-`text` operands, or two `ascii` operands, concatenates and yields a
-fresh value. No other operand types are permitted; there is no implicit
-conversion of a number to text (use a template literal). [#55, #143, #256]
-
-### 9.8 Relational and equality operators
-
-`<`, `>`, `<=` and `>=` require numeric operands (mixed `int`/`float`
-allowed) and yield `bool`.
-
-`==` and `!=` yield `bool` and are defined for:
-
-- two numeric operands (mixed allowed), two `bool`, two `color`;
-- two `text` or two `ascii` operands, compared by content;
-- any operand and `null`, for every type except `thread`; for a
-  reference type this tests whether the binding holds a value; a null
-  `float` is NaN and is equal to nothing, itself included. [#102, #143]
-
-Comparing two structs, arrays, maps or handles for equality, comparing
-a `blob` with a `text`, comparing a `thread` value with anything, and
-`===`/`!==` are compile errors. [#18, #109, #216]
-
-### 9.9 Logical operators
-
-`&&` and `||` require two `bool` operands, short-circuit, and yield
-`bool`. [#193]
-
-### 9.10 Conditional operator
-
-*ConditionalExpression* ::= *Expression* `?` *Expression* `:` *Expression*
-
-The condition must be `bool`. The two branches must have the same type;
-either branch may be `null`, in which case the result has the other
-branch's type. An `int`/`float` mix is a compile error. [#20, #193]
-
-### 9.11 Assignment
-
-*Assignment* ::= *Target* `=` *Expression*
-*Target* ::= *Identifier* | *MemberExpression* | *IndexExpression*
-
-The right side must be assignable (§8.20) to the target's type. A
-constant, `environment`,
-`s[i]` on `text`/`ascii`, `.length`, `rowid`, `screenWidth`,
-`screenHeight`, `devicePixelRatio`, `clientWidth`, `clientHeight`, and
-the fields of `http` and `url` are read-only targets; assigning to any
-of them is a compile error. Assignment is used as a statement; its value
-is unspecified.
-
-Assigning to a struct field, array element or map entry stores the new
-value before releasing the old one (§13). Assigning a new value to a
-variable releases the old value according to §13.2.
-
-*Note:* An assignment of the exact shape `` s = `${s}...` `` or
-`s = s + ...`, where `s` is a plain `text` variable, parameter or
-global that appears once at the front and every further piece is a
-literal, a variable or a plain field read, is compiled as an in-place
-append with amortized O(1) cost. Nothing about it is observable but
-the time. [#243]
-
-### 9.12 Template literals
-
-See §7.5.3. Substitutions are rendered per §8.21.
-
-### 9.13 Operator precedence
-
-From highest to lowest: [#66]
-
-| Level | Operators | Associativity |
-|---|---|---|
-| 1 | member `.`, index `[ ]`, call `( )`, postfix `++` `--` | left |
-| 2 | unary `-` `+` `!` `typeof` | right |
-| 3 | `*` `/` `%` | left |
-| 4 | `+` `-` | left |
-| 5 | `<` `>` `<=` `>=` | left |
-| 6 | `==` `!=` | left |
-| 7 | `&&` | left |
-| 8 | `\|\|` | left |
-| 9 | `? :` | right |
-| 10 | `=` | right |
-
-### 9.14 Evaluation order
-
-Operands and arguments are evaluated left to right. `&&`, `||` and
-`? :` evaluate only the operands they need. A `match` subject is
-evaluated once per arm test but is restricted to side-effect-free
-forms (§10.9).
-
-## 10 Statements
-
-*Statement* ::=
-  *Block* | *VariableDeclaration* | *ConstantDeclaration*
-| *ExpressionStatement* | *IfStatement* | *WhileStatement*
-| *ForStatement* | *MatchStatement* | *TryStatement* | *ThrowStatement*
-| *ReturnStatement* | `break` | `continue` | *FreeStatement* | *ClearStatement*
-| *DeleteStatement* | *ImportDeclaration* | *DatabaseURLStatement*
-| *Declaration*
-
-*Declaration* (functions, structs, tables, enums, event handlers,
-threads) is defined in §11. A statement ends at a line terminator or `;`
-(§7.1).
-
-### 10.1 Blocks
-
-*Block* ::= `{` { *Statement* } `}`
-
-A block introduces a scope (§6.7). Every compound statement's body is a
-block; braces are required.
-
-### 10.2 Variable and constant declarations
-
-*VariableDeclaration* ::= *DeclaredType* *Identifier* [ `=` *Expression* ]
-*ConstantDeclaration* ::= `const` *Type* *Identifier* `=` *Expression*
-
-A declaration states its type; there is no `var`, `let` or inference.
-Without an initializer the binding holds its zero value (§8.2). The
-initializer must be assignable to the declared type (§8.20). A
-constant must be initialized and may not be reassigned or freed;
-`const` composes with `amor` (`const amor arr[int] xs = []`) but not
-with `?`. An `amor arr[T]` variable requires an initializer. A
-`table`-row variable requires an initializer. [#21, #22, #174, #178]
-
-A declaration whose type is `blob`, `img`, `aud`, `color`, `font` or
-`ascii` and whose initializer is `text` performs the conversion of
-§8.20 rule 5.
-
-### 10.3 Expression statements
-
-*ExpressionStatement* ::= *Assignment* | *CallExpression* | *PostfixExpression*
-| `http` *MapLiteral* | ( `blob` | `img` | `aud` ) *Expression*
-
-A call whose result is discarded releases that result immediately
-(§13.1). `http {...}` builds and sends an anonymous request (§19.5).
-`blob 'path'.callback(fn)` (likewise `img`/`aud`) starts an anonymous
-background load; the leading type keyword is documentary and the
-expression is evaluated for effect (§12.5). [#164, #165]
-
-### 10.4 `if`
-
-*IfStatement* ::= `if` *Expression* *Block* [ `else` ( *IfStatement* | *Block* ) ]
-
-The condition must be `bool`; there is no truthiness (§2.5).
-Parentheses around the condition are ordinary grouping and are
-optional; `if (a || b) && c { }` groups as written. `else if` chains
-are permitted. [#17, #19, #274]
-
-### 10.5 `while`
-
-*WhileStatement* ::= `while` *Expression* *Block*
-
-The condition must be `bool` and is evaluated before each iteration.
-[#61]
-
-### 10.6 `for`
-
-*ForStatement* ::= `for` *VariableDeclaration* `,` *Expression* `,` *Expression* *Block*
-
-The three clauses are separated by commas and not parenthesized. The
-initialization is a variable declaration scoped to the loop. Execution:
-initialize once; evaluate the condition (which must be `bool`); exit if
-false; run the body; run the update; repeat from the condition. [#60]
-
-```festina
-for int i = 0, i < xs.length, i++ {
-    log(xs[i])
-}
-```
-
-### 10.7 `break` and `continue`
-
-`break` leaves the nearest enclosing `for` or `while` immediately.
-`continue` proceeds to the next iteration; in a `for` loop the update
-runs first. Either outside a loop is a compile error. There is no
-labeled form; only `return` leaves more than one loop at once. Both
-reclaim the locals of the iteration (§13.1). [#73]
-
-### 10.8 `return`
-
-*ReturnStatement* ::= `return` [ *Expression* ]
-
-Inside a non-`void` function the expression is required and must be
-assignable to the return type; inside a `void` function, a handler or
-top-level code an expression is a compile error. `return` may leave a
-`try` or `catch` body and any number of loops. [#23]
-
-### 10.9 `match`
-
-*MatchStatement* ::= `match` *Subject* `{` { *StringLiteral* *Block* } [ `default` *Block* ] `}`
-*Subject* ::= *Identifier* { `.` *Name* }
-
-`match` dispatches on `typeof` of its subject. Each arm's tag is a
-string literal equal to a name `typeof` can answer for the subject's
-type; the first arm whose tag equals `typeof subject` runs, otherwise
-`default` if present. For an enum subject the arms must cover every
-member unless `default` is present; an uncovered member, an unknown
-tag, or a repeated tag is a compile error. For a non-enum subject the
-one valid tag is its static type name. The subject must be a plain
-variable or a chain of field accesses; a call, index or operator
-subject is a compile error. `match` is equivalent to, and must compile
-to, the corresponding `if typeof s == '...' { } else if ...` chain.
-`default` is contextual (§7.4). [#252]
-
-```festina
-match shape {
-    'Circle' { log(shape.radius) }
-    'Square' { log(shape.area) }
-    default  { log('other') }
-}
-```
-
-### 10.10 `try`, `catch` and `throw`
-
-*TryStatement* ::= `try` *Block* `catch` `(` *Identifier* `:` `text` `)` *Block*
-*ThrowStatement* ::= `throw` *Expression*
-
-`throw` renders its operand as text (§8.21) and transfers control to
-the nearest dynamically enclosing `catch`, through any number of
-function calls, binding the text to the catch variable, which is
-scoped to the catch body and must be annotated `text`. `catch` is
-mandatory; there is no `finally`. `return`, `break` and `continue` may
-leave either body, and a catch body may `throw` again. With no enclosing
-`try` on the current thread's call stack, `throw` behaves exactly like
-`fail(expr)` (§14.2). A throw from a timer, event or message handler
-can never reach a `try`, because none is live when the event loop
-dispatches it, and so ends the program. Unwinding releases every
-managed local and temporary between the throw and the catch (§13.7).
-Not available on `wasm32-wasi` (§21.5). [#157, #236, #259]
-
-### 10.11 `free`, `clear` and `delete`
-
-*FreeStatement* ::= `free` *Identifier*
-*ClearStatement* ::= `clear` *Identifier*
-*DeleteStatement* ::= `delete` *MemberExpression* | `delete` *IndexExpression*
-
-`free x` releases whatever the variable holds and sets it to `null`.
-For reference-counted types it is a decrement: a value still
-referenced elsewhere survives, and an alias stays usable. For `text` the
-buffer is freed. For scalars it is `x = null`. Freeing twice is a
-no-op. Constants and ordinary parameters may not be freed; a `T?`
-parameter may. After `free`, reading a field through the variable is
-undefined (§14.4). [#111]
-
-`clear x` is `free x` that overwrites the bytes with zero before they
-are released, for a value whose contents should not outlive it — a key,
-a password, a token. It is accepted wherever `free` is, rejected
-wherever `free` is, and leaves the binding `null` exactly as `free`
-does. Clearing twice is a no-op.
-
-Zeroing happens **only where the storage is actually released**. For a
-reference-counted type that means only when this was the last
-reference: a value another binding still holds is neither freed nor
-zeroed, because overwriting a buffer another binding can still read
-would be a use-after-free by construction. `clear` on such a value
-decrements and wipes nothing. A program that must guarantee the wipe
-has to hold the only reference, which a `T?` binding does by definition
-(§13.4) and a `text` binding does always (§13.2).
-
-The zeroing follows the release cascade. Clearing a struct wipes the
-struct's own storage and the storage of every field released with it;
-clearing an `arr[T]` or `map[T]` covers the elements released with it;
-and a nested value that survives on another reference is left intact,
-along with the reference that saved it.
-
-Zeroing is not elidable: an implementation must not optimize the write
-away on the grounds that the storage is dead, which is the whole reason
-the statement exists rather than being spelled `x = '' ; free x`.
-
-`clear` makes no claim about copies the program made earlier, about
-values the allocator has already recycled, or about memory the
-operating system has paged out or written to a swap file or core dump.
-It zeroes one buffer at one moment. [#283]
-
-`delete m[key]` (or `delete m.key`) removes a map entry entirely; a
-missing key is a no-op. `delete s.field` releases a struct field and
-leaves it `null` (a struct/array/map field re-vivifies on the next
-reach). `delete row.col` additionally marks the column undefined
-(§15.5). `delete x` on a whole variable is a compile error naming
-`free`. [#111]
-
-Both statements work on `T?` bindings and are the only release such a
-binding receives (§13.4).
-
-### 10.12 `import` and `DatabaseURL`
-
-See §6.2 and §6.4.
-
-## 11 Declarations
-
-### 11.1 Functions
-
-#### 11.1.1 Syntax
-
-*FunctionDeclaration* ::= ( *Type* | `void` ) `func` *Identifier* `(` [ *Parameters* ] `)` *Block*
-*Parameters* ::= *Parameter* { `,` *Parameter* }
-*Parameter* ::= *Identifier* `:` *DeclaredType*
-
-```festina
-int func add(a:int, b:int) {
-    return a + b
-}
-
-void func sayHello() {
-    log('Hello')
-}
-```
-
-The return type precedes `func`; a function returning nothing is
-declared `void`. Parameters are `name:type`. A parameter's type may
-carry the `?` modifier (§8.18). [#23, #24]
-
-#### 11.1.2 Placement and hoisting
-
-A function may be declared at the top level, inside a block, inside
-another function or handler, or inside a thread body (§20.5). Wherever
-it appears it is a single global function, hoisted per §6.6, so calls
-may precede the declaration and functions may be mutually recursive. A
-nested declaration is not executed as a statement. Duplicate function
-names, and a function named like a builtin, are compile errors. [#140]
-
-#### 11.1.3 Parameters and calls
-
-Parameters are passed by value for scalars, `color`, `font` and
-`func`; every other type is passed as a reference to the caller's
-value (a `text` is copied only if the callee reassigns it). A callee
-borrows its parameters: it may not `free` an ordinary parameter
-(§10.11). The return value is retained per §13.1. [#84]
-
-#### 11.1.4 First-class functions and closures
-
-A bare function name used as a value has type `func[...]:R` (§8.12).
-There are no closures: a function body, arrow or not, can reference
-only globals, its own parameters and its own locals. Certain builtins
-(`setTimeout`, `setInterval`, `map.forEach`) require the bare name of
-a declared function with a fixed signature rather than an arbitrary
-function-typed expression; `.callback(fn)`, `.sort(fn)` and `.live(fn)`
-accept any function-typed expression. [#141, #142, #187]
-
-### 11.2 Structs
-
-See §8.9. A struct is declared at the top level, never inside a
-function, handler or thread body. Its name lives in the type namespace
-(§6.7).
-
-### 11.3 Tables
-
-See §8.10 and §15.2. A table is declared at the top level, never inside
-a function, handler or thread body; every declared table is
-synchronized against every database the program opens, including each
-thread's own (§20.7).
-
-### 11.4 Enums
-
-See §8.11.
-
-### 11.5 Event handlers
-
-*EventHandler* ::= `on` *Identifier* `(` [ *Parameters* ] `)` *Block* | `on` `request` `use` *Identifier*
-
-An event handler declares the program's response to a named event. Its
-parameter list must match the event's fixed signature exactly, or (for
-`message`) its own declared message type. Handlers are hoisted and
-registered before any top-level statement runs (§6.6). At most one
-handler per event name per context (top level, or one thread body) is
-permitted. A handler runs to completion on the thread that dispatches
-it, and a `throw` inside it ends the program (§10.10). [#40, #178]
-
-| Event | Signature | Top level | Thread body | Fires |
-|---|---|---|---|---|
-| `mouseDown` | `(x:int, y:int, button:int)` | yes | no | a mouse button pressed over the canvas (§17.4) |
-| `mouseUp` | `(x:int, y:int, button:int)` | yes | no | a mouse button released |
-| `mouse` | `(x:int, y:int)` | yes | no | the pointer moved |
-| `mouseWheelUp` | `(x:int, y:int)` | yes | no | one wheel notch up |
-| `mouseWheelDown` | `(x:int, y:int)` | yes | no | one wheel notch down |
-| `keyDown` | `(key:text)` | yes | no | a key pressed (auto-repeats) |
-| `keyUp` | `(key:text)` | yes | no | a key released (once) |
-| `resize` | `()` | yes | no | the canvas size changed |
-| `close` | `()` | yes | no | the window's close control was used |
-| `exit` | `(code:int)` | yes | yes | the program (or thread) is exiting (§12.3, §20.2) |
-| `request` | `(req:http)` or `(req:http?)` | yes | yes | an HTTP request arrived (§19.3) |
-| `upgrade` | `(s:socket)` | yes | yes | a WebSocket handshake completed (§19.4) |
-| `socketMessage` | `(s:socket, msg:blob)` | yes | yes | a WebSocket message arrived |
-| `socketClose` | `(s:socket)` | yes | yes | a WebSocket connection ended |
-| `message` | `(worker:thread, msg:T)` | yes | yes | a message was posted to this receiver (§20.4) |
-| `load` | `()` | no | yes | the thread started (§20.2) |
-
-Declaring any of the nine window events causes a window to exist
-(§17.2). `on request use NAME` is sugar defined in §20.9. A handler
-whose name is not in this table is accepted and never fires; an
-implementation may warn. [#189]
-
-### 11.6 Threads
-
-*ThreadDeclaration* ::= `thread` *Identifier* [ `[` [ *NumericLiteral* ] `]` ] `{` { *ThreadMember* } `}`
-
-See §20.
-
-## 12 Execution Model
-
-### 12.1 The main thread and the event loop
-
-All top-level code, every function, every event handler, every timer
-callback and every `.callback(fn)` runs on the program's single main OS
-thread, one at a time. The runtime never runs two pieces of main-program
-code concurrently, so globals need no synchronization. The only code
-that runs elsewhere is a `thread` body (§20) and, for a worker-to-worker
-reply, its callback (§20.4). [#151, #163, #222]
-
-After the entry function returns, if anything of §12.2 keeps the
-program alive, one event loop multiplexes every pending source: timer
-deadlines, window events, listening ports and open connections,
-finished background loads and requests, and thread replies addressed to
-main. A slow handler delays every other source. [#69, #151, #166]
-
-### 12.2 Program lifetime and exit status
-
-The program exits with status 0 as soon as the entry function has
-returned and none of the following remain:
-
-- a pending `setTimeout` or an uncleared `setInterval` (§12.4);
-- an open window (§17.2);
-- a listening port or an open connection (§19);
-- a background load or non-blocking request whose callback has not
-  fired (§12.5, §19.5);
-- a live declared thread (§20.2).
-
-`close(code)` (§12.3) exits at once with `code`. `fail()` and an
-uncaught `throw` exit with status 1 (§14.2). Every live thread is killed
-before the process ends, and the database is closed on a normal exit.
-
-### 12.3 `close()`, `on exit` and graceful shutdown
-
-`close(code:int)` runs the top-level `on exit(code:int)` handler, if
-declared, with the same code, then exits the process with that code.
-It works with or without a window and is unrelated to the window event
-`on close`. [#131]
-
-In a program that uses timers, graphics, a listening port or threads,
-`SIGINT` and `SIGTERM` take the same path as `close(128 + signal)`:
-`on exit` fires with `130` or `143`, listening ports close immediately,
-connections already open are given up to 10 seconds to finish, threads
-are killed, and the process exits with that code. A program with none of
-those keeps the operating system's default signal behavior, and `on
-exit` does not fire. A program that combines a window with a listening
-port closes the window and exits immediately, with no connection grace
-period. `SIGTERM` handling is POSIX-only. [#161, #166, #169]
-
-### 12.4 Timers
-
-| Builtin | Effect |
+| An `assign` with no type | `.festl needs a type in every assign.` |
+| An `assign` whose type is missing, unknown or `a number` | `"as" needs a type: text, an integer, a decimal, a boolean, a file, a thing or a group.` |
+| An arithmetic line that doesn't fit its pattern | `"add" needs a value, "to" and a slot.` |
+| A slot written as a value without `get` | `.festl reads a slot with "get memory 1 as <type>".` |
+| A `get … as <type>` that names the wrong type | `memory 1 is an integer, but this line reads it as text.` |
+| A condition with more than 21845 comparisons | `this condition has too many comparisons.` |
+| A whole number past 64 bits, or a decimal past what a decimal holds | `"99999999999999999999" is too large for an integer.` or `… for a decimal.` |
+| A `{` or `}` in a block quote that is neither doubled nor part of `{get memory N as <type>}` | `a brace in a block quote must be doubled, or hold "get memory N as <type>".` |
+| A file too large for the format's 32-bit offsets, or text with more than 32767 parts | `this program is too large for one .fnb file.` |
+
+**.fnb errors.** A header problem reads `program.fnb: <reason>`, and a problem in an instruction reads `program.fnb, instruction 3: <reason>`:
+
+| Problem | Reason |
 |---|---|
-| `setTimeout(fn, delayMs:int):int` | runs `fn` once after `delayMs` milliseconds |
-| `setInterval(fn, delayMs:int):int` | runs `fn` every `delayMs` milliseconds until cleared |
-| `clearTimeout(id:int)`, `clearInterval(id:int)` | cancel a timer; the two are interchangeable |
-
-`fn` must be the bare name of a declared zero-parameter `void`
-function. Callbacks run on the main thread from the event loop. A
-pending timeout or an uncleared interval keeps the program alive.
-Timers may not be used inside a thread body. [#69]
-
-### 12.5 Background loading
-
-`path.callback(fn)`, where `path` is any `text` expression and `fn` is
-`func[blob]:void`, `func[img]:void` or `func[aud]:void`, yields an
-empty value of the matching type immediately and loads the file on a
-background worker; `fn` later runs on the main thread with the *same*
-value, now filled in. The type is determined by `fn`'s parameter. A
-load that fails leaves the value empty (an empty blob, a 1×1
-transparent image, a silent clip) and still fires `fn`; unlike a
-synchronous load it never fails the program. The program stays alive
-until every pending callback has fired. Not available on `wasm32-wasi`
-or inside a thread body. [#165, #172]
-
-```festina
-void func onLoaded(b:blob) { log(b.toText()) }
-blob b = 'large.dat'.callback(onLoaded)
-img 'sprite.png'.callback(onImage)      // anonymous statement form
-```
-
-### 12.6 Synchronous event delivery
-
-Some builtins fire a handler synchronously at the call site:
-`setClientWidth`/`setClientHeight` fire `on resize` when a window is
-open (§17.2). Because handlers are hoisted and globals are not (§6.6),
-such a call above a global's declaration runs the handler against that
-global's zero value. Every other event is delivered from the event loop
-after top-level code has finished. [#139, #178]
-
-## 13 Memory Management
-
-### 13.1 Automatic reclamation
-
-Festina has no garbage collector and no manual allocation. Memory is
-reclaimed automatically by a combination of compile-time escape
-analysis, reference counting and cycle detection, and the compiler
-must prefer stack allocation and native representations wherever a
-value's lifetime permits. A program may rely on the following: [#43,
-#74–#81, #117, #119]
-
-1. A managed local (struct, array, map, handle, `text`, `ascii`, enum,
-   row) that is never returned or stored anywhere longer-lived is
-   reclaimed when control leaves its declaring block: at the end of a
-   function, handler or branch, and at the end of **every iteration**
-   of a loop body, including via `break` and `continue`.
-2. A value that escapes — assigned to a global, stored in a field,
-   element or map value, returned, or aliased — is reference counted
-   and freed when its last reference is released. Every reassignment
-   of a binding releases the previous value.
-3. A call result used as a bare statement, or read through a member
-   chain for a scalar, is released immediately.
-4. Freeing a struct, array or map releases its managed fields,
-   elements or values recursively; freeing a map frees its keys.
-5. Query result arrays, rows and their columns are reclaimed like any
-   other value (§15.6).
-6. Reference cycles among structs, arrays and maps are collected when
-   the last outside reference is released (§13.3).
-7. `text` globals are not freed at process exit.
-
-When a `struct` local is proven non-escaping it is a stack allocation,
-and each recursive call gets its own. An implementation must never
-reclaim a value it has not proven unreachable.
-
-### 13.2 Ownership by type
-
-| Type | Assignment `b = a` | Reclamation |
-|---|---|---|
-| `int`, `float`, `bool`, `color`, `font`, `func`, `thread` | copies the value | nothing to reclaim |
-| `text` | `b` receives its own private copy | freed on every reassignment and scope exit, unconditionally |
-| `ascii`, `blob`, `img`, `aud`, `regex`, `http`, `socket`, `url`, `enum`, struct, table row, `arr[T]`, `map[T]` | `b` and `a` share one value (one reference each) | reference counted; freed when the last reference drops |
-| `/pattern/` literal | shares an immortal compilation | never freed; release is a no-op |
-| `T?` | shares without counting | never automatic (§13.4) |
-
-Because `text` is copied on every binding, two text bindings never
-observe each other; because everything else aliases, a write through
-one binding is visible through every other. [#83, #109, #118, #265]
-
-### 13.3 Cycles
-
-A type that can form a reference cycle (a struct naming itself, or
-reaching itself through fields, elements or map values) carries a cycle
-detector: when a value of such a type is released but still referenced,
-the runtime determines whether only the cycle itself holds it and frees
-the cycle if so. A cycle anything outside still reaches is never
-touched. Types that cannot form cycles pay nothing. Edges through an
-enum-typed field are not walked; a cycle closed only through an enum
-field is not collected. [#120, #176]
-
-### 13.4 Manually-managed values
-
-A `T?` binding (§8.18) is never retained on alias, never released at
-scope exit or reassignment, and never released by anyone but the
-program: `free` and `delete` are its only releases, and omitting them
-leaks by design. A `T?` local of struct, array or map type is always
-heap-allocated. A `T?` value posted to a thread is shared by reference,
-not cloned (§20.4); both sides then hold one uncounted reference, and
-exactly one of them must free it. `const T?` is a compile error, as is
-`?` on a field, element or return type. [#202–#205]
-
-### 13.5 `free` and `delete`
-
-Defined in §10.11.
-
-### 13.6 Threads
-
-A thread's private state is reclaimed on the same rules within that
-thread. Every message except a `T?` value is deep-copied across the
-boundary (§20.4), so no reference count is ever touched by two threads.
-
-### 13.7 Unwinding
-
-A `throw` releases every managed local and every call-site temporary
-of every frame between the throw and the catching `try`, newest first,
-including a rethrowing catch variable and the scratch memory of a
-runtime frame (such as a `.sort()` comparator) it passes through. A
-program containing no `try` pays nothing for this; one containing a
-`try` pays a small per-binding cost. A thrown-through `.sort()` leaves
-its array holding a permutation of its elements. [#236, #259]
-
-## 14 Errors and Diagnostics
-
-### 14.1 Compile errors
-
-A compile error must be reported at the earliest stage that can detect
-it, in the form
-
-```
-file:line:column: error: message
-```
-
-naming the file the offending statement came from (§6.2). The column
-counts characters (code points), not bytes. [#272] Lexical
-errors (an unexpected character, an unterminated string, `${` outside a
-template) are reported in the same form. Compile errors include at
-least: [#48, #266]
-
-- unknown type, variable, function, struct, table, enum, member or
-  event signature;
-- invalid argument type or count, invalid return type, non-`bool`
-  condition or logical operand, mismatched ternary branches;
-- duplicate declaration in a namespace, or redeclaring a builtin;
-- invalid or circular import, `DatabaseURL` out of position;
-- unsupported operator (`===`, `!==`, `+` on mixed text/number,
-  equality between structs), assignment to a read-only target;
-- a `color`/`font` from a non-literal, an unknown color name, an
-  invalid regex flag, a non-ASCII `ascii` literal, a mixed-type map
-  literal, duplicate literal map keys;
-- `amor` without an initializer or before `map`; misuse of `T?`;
-- `break`/`continue` outside a loop, `return` with the wrong shape;
-- `match` non-exhaustive, unknown or duplicate tag, complex subject;
-- thread isolation violations (§20.3), messaging without a matching
-  `on message`, database-file conflicts, pool misuse;
-- a feature unavailable on the selected target or platform (§21.4,
-  §21.5).
-
-### 14.2 Runtime failure: `fail()`
-
-`fail(message)` renders `message` as text, prints `fail: <message>` to
-standard error and exits with status 1. `fail(message, fields:map[text])`
-prints instead one JSON line to standard error with `timestamp`,
-`"level":"error"`, `message` and `fields`, then exits with status 1. An
-uncaught `throw` is indistinguishable from `fail(expr)`. [#42, #158]
-
-The runtime itself fails the program only for program-authoring
-mistakes, including: an unreadable or unrecognized file in a
-synchronous `img`/`aud` declaration; an invalid regex pattern; reading
-an enum field of the wrong variant or of a `null` enum; `save()` on a
-value with no path; `restoreState()` with nothing saved; a path
-operation with no open path; an unparseable or mismatched TLS
-certificate; `undefined()` with an undeclared column; an audio file in
-an unsupported format; opening a window with no display. Everything
-environmental follows §2.3.
-
-### 14.3 Exceptions
-
-`try`/`catch`/`throw` are defined in §10.10. The builtins that throw are
-`parseURL()` on malformed input, `req.send()` (client form) on a network
-or protocol failure, and `.toStruct()`/`.toArr()` on malformed or
-mismatched JSON.
-
-### 14.4 Undefined behavior
-
-The following are undefined; a conforming program must not do them:
-
-- reading or writing an array element outside `[0, length)`;
-- reading a field through a struct binding that holds `null`, including
-  after `free`;
-- reading an `int`, `float` or `bool` local before assigning it;
-- touching a `T?` value after freeing it, or after handing it off with
-  `giveRequest` (§20.9);
-- accessing a shared `T?` value from two threads at the same time
-  without the program's own synchronization;
-- writing shared state from a worker-to-worker reply callback (§20.4)
-  concurrently with the main program;
-- making a client request from a thread to that same thread's own
-  listener from inside one of its handlers.
-
-### 14.5 Implementation-defined behavior
-
-The representation of `null` for `int`, `float` and `bool`; the
-internal name of the entry function; the exact moment a cycle is
-collected; map iteration order; the width of a mouse-wheel step; the
-platform names of non-character keys and of extra mouse buttons; the
-window title; the text of diagnostic messages; audio channel count
-defaults; the compiled-size cost of a thread pool.
-
-## 15 The Built-in Database
-
-### 15.1 The automatic database
-
-Every program has a SQLite database, by default `festina.sqlite` in the
-current working directory, overridable with `DatabaseURL` (§6.4). It is
-opened or created at startup before any top-level statement runs, in
-WAL mode with `synchronous=NORMAL`, and closed when the program exits.
-The programmer never creates, opens, initializes or configures it.
-Each thread that declares its own `DatabaseURL` has its own private
-database (§20.7), and no two contexts may name the same literal path.
-[#29, #46, #113, #199]
-
-### 15.2 Table declarations and schema synchronization
-
-A `table` declaration (§8.10) is authoritative for the SQLite table of
-the same name. At every startup, for every declared table and every
-database the program opens, the runtime must: [#28, #31]
-
-1. create the table if it does not exist, as if by
-   `CREATE TABLE IF NOT EXISTS Name (col TYPE, ...)`;
-2. add columns present in the declaration but missing from the table;
-3. remove columns present in the table but absent from the declaration;
-4. change the type of columns whose declared type differs;
-5. preserve existing data wherever possible, using a temporary table
-   and data migration when SQLite cannot alter the table directly.
-
-The programmer writes no `CREATE TABLE`, `ALTER TABLE` or migration
-code. Synchronization completes before application code runs.
-
-### 15.3 Type mapping
-
-| Festina | SQLite | Notes |
-|---|---|---|
-| `int` | `INTEGER` | |
-| `float` | `REAL` | |
-| `bool` | `INTEGER` | stored as 0 or 1 |
-| `text` | `TEXT` | |
-| `blob` | `BLOB` | the file's bytes |
-| `img`, `aud` | `BLOB` | the asset's own encoded bytes, byte-identical on round trip; an image built by `clip()`/`resize()`/`blankImage()` is encoded as PNG |
-
-`null` maps to SQL `NULL` in both directions. Binding is by value; the
-program's asset is never retained by the database. A `blob`, `img` or
-`aud` read from a column has no path (§16.3). [#30, #101, #109]
-
-### 15.4 Queries
-
-`sqlite(sql:text)` and `sqlite(sql:text, params)` execute one SQL
-statement against the current context's database. SQL is passed to
-SQLite untouched, so SQLite's own JSON1 and FTS5 extensions are
-available as plain SQL. `params` must be an **array literal** whose
-elements are bound to `?` placeholders by position; it is the one
-array literal that may mix element types. A `sqlite()` call whose SQL
-is a string literal is prepared once per call site and reused. [#32,
-#33, #94, #113]
-
-A `sqlite()` call is either a statement, discarding any rows, or the
-initializer of an `arr[Table]` or `arr[Struct]` binding that receives
-the rows (§15.5). The single-value helpers `sqliteInt`, `sqliteFloat`
-and `sqliteText` no longer exist (Annex C); a scalar is read through a
-struct target. [#219]
-
-### 15.5 Result binding
-
-Result columns are matched to the target type's fields **by name**,
-case-insensitively, not by position; a query may select any subset in
-any order. A column the query did not produce reads `null`. A query that
-matches no rows yields an empty array. [#111]
-
-- **Table targets** (`arr[People]`): each element is a row of the
-  declared table. `row.undefined('col')` is `true` when the column was
-  not in the result set or has been `delete`d, `false` when the
-  database supplied a value or a NULL; naming an undeclared column is a
-  runtime failure. `row.rowid` is the SQLite rowid, populated only when
-  the SQL selects `rowid` explicitly (`SELECT *` does not). [#188]
-- **Struct targets** (`arr[Summary]`): any struct whose fields are all
-  queryable types (`int`, `float`, `bool`, `text`, `blob`, `img`, `aud`)
-  may receive rows; alias columns to field names. The elements are
-  ordinary structs; `undefined()` and `rowid` do not exist on them.
-  [#112]
-
-### 15.6 Row lifetime
-
-Rows are reference-counted values (§8.10): an array of rows holds one
-reference to each; a row bound, returned, stored or passed elsewhere
-survives its array; row bindings alias. [#265]
-
-## 16 The Standard Library
-
-This clause indexes every built-in function, global and method a
-program may use, with the clause that defines it. [api.md](api.md) is
-the complete reference for each and is normative for details this
-clause does not state.
-
-### 16.1 Global functions
-
-| Area | Functions | Clause |
-|---|---|---|
-| Output | `log(v)`, `fail(msg[, fields])`, `troubleshoot(event, fields:map[text])` | §8.21, §14.2, §16.5 |
-| Program | `close(code:int)`, `exec(args:arr[text]):int` | §12.3, §16.5 |
-| Database | `sqlite(sql[, params])` | §15.4 |
-| Files | `mkdir(path):bool`, `ls(path):arr[text]` | §16.5 |
-| Time | `now():int`, `formatTime(ms:int, fmt:text):text` | §16.5 |
-| Timers | `setTimeout`, `setInterval`, `clearTimeout`, `clearInterval` | §12.4 |
-| Regex | `regex(pattern[, flags]):regex` | §8.15 |
-| URL | `parseURL(text):url` | §19.6 |
-| Canvas drawing | `drawRect`, `drawCircle`, `drawPixel`, `drawText`, `drawImage`, `clearCanvas`, `clearRect`, `clearCircle`, `clearPixel`, `render`, `saveCanvas`, `blankImage`, `getPixelColor` | §17.3, §17.6 |
-| Canvas style | `fillStyle`, `borderColor`, `lineWidth`, `changeFont`, `fillAlpha`, `fillLinearGradient`, `fillRadialGradient`, `measureTextWidth`, `measureTextHeight` | §17.5 |
-| Paths and transforms | `beginPath`, `moveTo`, `lineTo`, `curveTo`, `closePath`, `fillPath`, `strokePath`, `translate`, `rotate`, `scale`, `resetTransform`, `saveState`, `restoreState` | §17.5 |
-| Window | `setClientWidth`, `setClientHeight`, `enterFullscreen`, `exitFullscreen`, `showCursor`, `hideCursor` | §17.2 |
-| Audio | `setMaxAudioPlayers`, `maxAudioPlayers`, `stopAudioPlayer([n])`, `isAudioPlayerPlaying(n)` | §18 |
-| Network | `openPort(port)`, `closePort(port)`, `openSecurePort(port, key:blob)` | §19.1, §19.8 |
-| Threads | `postMessage(x)` (inside a thread body) | §20.4 |
-
-A user declaration may not reuse any of these names (§6.7).
-
-### 16.2 Global objects and values
-
-| Name | Type | Description |
-|---|---|---|
-| `Math` | namespace | `floor`, `ceil`, `round`, `trunc` (`float → int`); `floorDiv(int, int):int`; `sqrt`, `abs`, `exp`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `log`, `log2`, `log10` (`float → float`); `pow`, `min`, `max`, `atan2` (`(float, float) → float`); `random():float` in `[0, 1)`; constants `PI`, `E`. Rounding a null, infinite or out-of-range float yields null. `random()` is not cryptographic. [#56, #93, #102, #188] |
-| `environment` | read-only | `environment.NAME` or `environment['NAME']` is the environment variable as `text`, or `null`. Bare `environment` is a compile error. [#71] |
-| `argv` | `arr[text]` | the process arguments, `argv[0]` being the program path; an ordinary mutable array. [#150] |
-| `clientWidth`, `clientHeight` | `int`, read-only | the canvas size (§17.2) |
-| `screenWidth`, `screenHeight` | `int`, read-only | the physical display size; needs a display [#139] |
-| `devicePixelRatio` | `float`, read-only | device pixels per canvas pixel; informational [#181] |
-| `DatabaseURL` | assignment target | §6.4, §20.7 |
-
-### 16.3 Methods by type
-
-**`int`**: `.toFloat():float`, `.toText():text`, `.toChar():text`
-(UTF-8 encodes a code point; `null` for a negative value, a value above
-`0x10FFFF` or a surrogate). **`float`**, **`bool`**: `.toText()`.
-[#55, #249]
-
-**`text`** [#68, #116, #150, #159, #249, #251]
-
-| Method | Result | Notes |
-|---|---|---|
-| `.length` | `int` | code points |
-| `s[i]` | `text` | one code point or `null` |
-| `.toInt()` | `int` | leading whitespace, optional sign, digits, trailing garbage ignored; `null` if no digits |
-| `.toAscii()` | `ascii` | `null` if not representable |
-| `.trim()` | `text` | leading and trailing ASCII whitespace removed; byte-oriented, so UTF-8 is safe |
-| `.charCodeAt(i)` | `int` | code point at `i`, or `null` |
-| `.split(sep)` | `arr[text]` | `sep` is `text` or `regex`; empty pieces kept; an empty separator splits per code point |
-| `.match(re)` | `text` | first match or `null`; `g` ignored |
-| `.replace(search, repl)` | `text` | `search` is `text` (first occurrence) or `regex` (first match, or every match with `g`) |
-| `.toStruct(T)`, `.toArr(T)` | `T`, `arr[T]` | JSON parsing (§16.4) |
-| `.callback(fn)` | `blob`/`img`/`aud` | background load (§12.5) |
-
-**`ascii`**: `.length`, `s[i]`, `.charCodeAt(i)`, `.slice(start, end)`,
-`.toText()`, `+`, `==`. [#256]
-
-**`arr[T]`, `amor arr[T]`** [#96, #116, #130, #184]
-
-| Method | Result | Notes |
-|---|---|---|
-| `.length` | `int` | |
-| `.push(v)`, `.unshift(v)` | `int` | new length |
-| `.pop()`, `.shift()` | `T` | removed element, or `null` when empty |
-| `.splice(start, count)` | `arr[T]` | removed elements; clamps, negative start counts from the end |
-| `.splice(start, count, insert:arr[T])` | `arr[T]` | also inserts; returns only the removed elements |
-| `.indexOf(v)` | `int` | first index or `-1`; by value for scalars, content for `text`, identity for structs/arrays/maps |
-| `.sort(cmp:func[T,T]:int)` | — | in place, stable; negative/zero/positive convention |
-| `.join(sep:text)` | `text` | elements of `text`/`int`/`float`/`bool`; `null` renders empty |
-| `.toText()` | `text` | JSON (§8.21) |
-
-**`map[T]`** [#72, #186]: `m[key]`, `m[key] = v`, `delete m[key]`,
-`.forEach(fn)` with `fn` the bare name of a `void` function taking
-`(value:T, key:text)`, `.keys():arr[text]`, `.values():arr[T]`
-(independent snapshots, unspecified order), `.toText()`.
-
-**struct**, **table row**: field access; `.toText()`; on a row only,
-`.rowid`, `.undefined(col:text):bool`. [#111, #188]
-
-**`blob`** [#109, #110, #251]
-
-| Method | Result | Notes |
-|---|---|---|
-| `.length` | `int` | exact byte count, O(1) |
-| `.byteAt(i)` | `int` | the byte at `i` as `0`–`255`, or `null` out of range |
-| `.slice(start, end)` | `text` | the bytes in `[start, end)`, clamped; a `text` rather than a blob, since a slice has no path |
-| `.toText()` | `text` | the bytes up to the first NUL |
-| `.exists()` | `bool` | `false` for a pathless blob |
-| `.write(t:text)`, `.append(t:text)` | `bool` | update the bytes and the file; `false` on failure or without a path |
-| `.delete()` | `bool` | deletes the file, keeps the bytes |
-| `.save()`, `.save(path)`, `.saveCopy(path)` | `bool` | §16.6 |
-
-**`img`** [#92, #134, #135, #188, #189, #234]: `.width`, `.height`;
-`.clip(x, y, w, h):img` (a new image; a non-positive size is a runtime
-failure); `.resize(w, h)` (in place); `.getPixelColor(x, y):color`;
-`.drawRect`, `.drawCircle`, `.drawPixel`, `.drawText`, `.drawImage`
-(3- and 5-argument forms) with the canvas argument shapes of §17.3;
-`.clear()`, `.clearRect`, `.clearCircle`, `.clearPixel`; `.translate`,
-`.rotate`, `.scale`, `.resetTransform`, `.saveState`, `.restoreState`
-(the image's own transform, §17.6); `.save()`, `.save(path)`,
-`.saveCopy(path)`; `.callback(fn)`.
-
-**`aud`** [#38, #98, #99, #109]: `.play([n]):int`, `.playLoop([n]):int`
-(the channel used, or `-1`), `.stop()`, `.isPlaying():bool`, `.save()`,
-`.save(path)`, `.saveCopy(path)`, `.callback(fn)` (§18).
-
-**`regex`**: `.test(t:text):bool`. [#67]
-
-**`http`** (§19.2–§19.5): `.ok()`, `.redirect(url:text)`, `.upgrade()`,
-`.send(res:http)`, `.send()`, `.toText()`, `.toBlob()`, `.toImg()`,
-`.toAud()`.
-
-**`socket`** (§19.4): `.state:map[text]`, `.send(data)`, `.close()`.
-
-**`url`** (§19.6): eight read-only fields.
-
-**`thread`** value (§8.17): `.main`, `.reply(x)`.
-
-**Declared thread name** `NAME` or `NAME[i]` (§20): `.postMessage(x)`,
-`.kill()`, `.live(fn)`, `.isAlive()`, `.drain()`, `.giveRequest(r)`;
-`.postMessage(x).callback(fn)`.
-
-### 16.4 JSON
-
-`v.toText()` renders any struct, row, array, map or enum as JSON
-(§8.21). `text.toStruct(T)` and `text.toArr(T)` parse JSON into a
-struct `T` or an `arr[T]`: [#159, #173, #192, #206, #267]
-
-- JSON object keys match struct fields by name, case-insensitively;
-  unknown keys are skipped; missing fields keep their zero value; a
-  duplicate key's last value wins; JSON `null` is `null`.
-- Fields and element types may be nested structs, arrays and maps to
-  any depth, including self-referencing structs; a `map[T]` field takes
-  every key of the object. A field of any other type (`img`, `func`,
-  …) is a compile error, however deeply nested.
-- Integers parse with full 64-bit precision; `\uXXXX` escapes,
-  including surrogate pairs, are decoded; nesting deeper than 1000
-  levels throws.
-- Malformed JSON, a value of the wrong shape, or trailing data
-  **throws** a descriptive `text` (§10.10). A parse that fails partway
-  leaks nothing. JSON parsing does not depend on `try` support and is
-  available on every target.
-
-### 16.5 Process, files, time and logging
-
-- `exec(args:arr[text]):int` runs `args[0]` (searched on `PATH`, never
-  through a shell) with the remaining arguments, inheriting the
-  standard streams, blocks, and yields the exit code, or `-1` if the
-  process could not start. Not available on `wasm32-wasi`. [#150, #221]
-- `mkdir(path):bool` is `true` only if it created the directory.
-  `ls(path):arr[text]` lists entry names (never `.` or `..`) in OS
-  order, or an empty array. Neither fails the program. [#132]
-- `now():int` is milliseconds since the Unix epoch.
-  `formatTime(ms, fmt):text` is `strftime` in local time, or `null` if
-  the format produces nothing. [#93]
-- `log(v)` prints the text form of `v` (§8.21) and a newline to
-  standard output and flushes. [#41, #126]
-- `troubleshoot(event, fields:map[text])` prints one JSON line to
-  standard output with `timestamp` (UTC), `"level":"info"`, `event`
-  (rendered as text) and `fields`; both arguments are required. [#158]
-
-### 16.6 Saving bytes
-
-`blob`, `img` and `aud` share `.save()` (write to the value's own
-path), `.save(path)` (adopt `path`, then write) and `.saveCopy(path)`
-(write there, keep the own path), each yielding `true` if the write
-landed. What is written is the value's own encoded bytes; an image with
-no source bytes is written as PNG. `save()` on a value with no path is a
-runtime failure; a path naming a directory yields `false`; a failed
-save does not adopt the path. [#110]
-
-## 17 Graphics
-
-### 17.1 The canvas model
-
-Every program has an offscreen canvas of `clientWidth` × `clientHeight`
-pixels, 800 × 600 by default, whose fresh or cleared pixels are fully
-transparent. Drawing calls paint the canvas and never need a display.
-`render()` presents the canvas in a window, opening it on first use.
-Only `render()`, `enterFullscreen()`, `exitFullscreen()`, the window
-events, `screenWidth`/`screenHeight` and `devicePixelRatio` need a
-display; `saveCanvas`, image loading, image operations and text
-metrics work headless. Graphics builtins may not be used inside a
-thread body; `img` methods may. [#39, #95, #136]
-
-### 17.2 The window
-
-A window exists once `render()` runs or the entry function finishes
-with any of the nine window events declared; it opens lazily, at the
-size `clientWidth`/`clientHeight` have by then, as a normal decorated,
-resizable OS window. While a window is open the program blocks in the
-event loop until the window closes; closing it runs `on close`, then
-the loop ends and the program exits. On screen, transparent canvas
-regions appear opaque white. [#95, #179, #180]
-
-- `setClientWidth(w)` / `setClientHeight(h)` resize the canvas at once;
-  a non-positive size is ignored. With a window open they also resize
-  the window, clear the resized content and fire `on resize` once,
-  synchronously. Before the window exists they only set its initial
-  size and fire nothing. [#139]
-- `enterFullscreen()` / `exitFullscreen()` toggle OS fullscreen; before
-  the window exists they set its initial state; the resulting size
-  change and `on resize` arrive asynchronously; a redundant call is a
-  no-op. [#180]
-- `showCursor()` / `hideCursor()` toggle cursor visibility without
-  forcing a window open. [#182]
-
-### 17.3 Drawing
-
-All coordinates are `int` pixels. Fills use the current fill style,
-outlines the current border color and line width (§17.5); an optional
-trailing `color` argument overrides the fill for that one call only,
-and a second trailing `color` on `drawRect`/`drawCircle` overrides the
-border for that call. [#37, #133, #188]
-
-| Builtin | Effect |
+| Too short for a header, or the wrong magic number | `this isn't an FNB file.` |
+| A major version other than the loader's, or a newer minor version | `this is FNB version 1.0, and this festina reads version 0.1 and older.` |
+| Flags or reserved bytes that aren't zero, or a section that is misplaced, overlaps another or has a broken size | `the header is damaged.` |
+| An opcode with no handler | `unknown opcode 0x7777.` |
+| A reserved field that isn't zero, or a flag the opcode doesn't use | `the instruction is damaged.` |
+| Operands outside the operand section | `its operands lie outside the file.` |
+| The wrong number of operands | `MEMORY_SET_INTEGER has the wrong number of operands.` |
+| A slot number of 0, past 32 bits, or above the header's highest ID | `memory 9 is no slot of this file.` |
+| A slot used with no assign before it | `memory 2 isn't assigned.` |
+| A slot of the wrong type for the opcode | `memory 2 is text, but MEMORY_SET_INTEGER needs an integer.` |
+| A text constant outside the constant data, or not UTF-8 | `its text lies outside the file.` or `its text isn't valid UTF-8.` |
+| A boolean constant other than 0 or 1, a decimal constant that isn't finite, or an unknown kind of text part | `its constant is damaged.` |
+| A condition whose comparison is no comparison opcode, or sets bits it shouldn't | `its condition is damaged.` |
+| An ELSE outside an IF, a second ELSE, or an END with nothing to close | `ELSE has no IF to belong to.` or `END has nothing to close.` |
+| A block still open where the file ends, reported without an instruction | `a block is never closed.` |
+| While reverse transpiling: text that .festl has no way to spell (section 8) | `its text can't be written in .festl.` |
+| A slot assigned while assigned, or assigned or used where only some paths assign it | `memory 2 is already assigned.`, `memory 2 might already be assigned here.` or `memory 2 might not be assigned here.` |
+| A file slot used in a way its assign's flags don't allow | `memory 2 isn't opened for reading.`, `… for writing.` or `… for appending.` |
+| A slot that branches leave with different types, or whose state changes across a loop body | `memory 2 has a different state on each path.` |
+
+**Run-time failures.** These stop the program (7), each after `program.fest, line N: `, or after `program.fnb, instruction N: ` when the file carries no source lines:
+
+| Problem | Message |
 |---|---|
-| `drawRect(x, y, w, h[, fill[, border]])` | filled, optionally outlined rectangle |
-| `drawCircle(x, y, r[, fill[, border]])` | filled, optionally outlined circle |
-| `drawPixel(x, y[, fill])` | one pixel, no border |
-| `drawText(t:text, x, y)` | text in the current font and fill; never outlined |
-| `drawImage(img, x, y)` | an image at its stored size |
-| `drawImage(img, x, y, w, h)` | scaled into a `w`×`h` box |
-| `drawImage(img, sx, sy, sw, sh, dx, dy, dw, dh)` | a source rectangle scaled into a destination rectangle |
-| `clearCanvas()` | everything to transparent, ignoring the transform |
-| `clearRect(x, y, w, h)`, `clearCircle(x, y, r)`, `clearPixel(x, y)` | a region to transparent, honoring the transform |
-| `saveCanvas(path):bool` | write the canvas as PNG, with alpha |
-| `saveCanvas():img` | a snapshot of the canvas |
-| `render()` | present the canvas on screen |
-| `getPixelColor(x, y):color` | the painted color of one canvas pixel, or `null` when transparent or out of bounds |
-| `blankImage(w, h):img` | a fresh, fully transparent image |
-
-`drawImage` accepts an `img?` source as well as an `img` (§8.18). A
-source region past the image's edge draws only the overlap. [#185, #241]
-
-### 17.4 Events
-
-The nine window events are listed in §11.5. `mouseDown`/`mouseUp`
-report the pointer position and the button: `1` left, `2` middle, `3`
-right, `8` back, `9` forward, otherwise a platform number. `mouse`
-reports movement. `mouseWheelUp`/`mouseWheelDown` fire once per notch
-with no magnitude. `keyDown`/`keyUp` report the same name for the same
-key: the character for a character key, otherwise a platform key name
-(`'Left'`, `'Escape'`, `'Return'`); `keyDown` auto-repeats while held,
-`keyUp` fires exactly once on release. Wheel scrolling never fires
-button events. [#98, #106, #181, #182]
-
-### 17.5 Style, paths, transforms, gradients and text metrics
-
-Style is global state applied to every later draw, on the canvas and
-on images alike. Defaults: black fill, no border, 16px sans-serif, full
-opacity, identity transform. [#89–#91, #94, #183]
-
-- `fillStyle(c:color)` / `fillStyle(r, g, b)`; `borderColor(c)` /
-  `borderColor(r, g, b)` (a negative component means `none`);
-  `lineWidth(px:int)`; `changeFont(f:font)` / `changeFont(px, style,
-  family)` (`style`/`family` may be `null`; `px <= 0` keeps the size).
-  `none` as a fill leaves interiors untouched; as a border it disables
-  borders.
-- `fillAlpha(a:float)` in `[0, 1]` applies to every fill and to
-  `drawImage`, canvas and image forms alike.
-- `fillLinearGradient(x1, y1, c1, x2, y2, c2)` and
-  `fillRadialGradient(cx, cy, r, inner, outer)` replace the flat fill
-  until the next `fillStyle()`; exactly two stops.
-- Paths: `beginPath()`, `moveTo`, `lineTo`, `curveTo(cx1, cy1, cx2,
-  cy2, x, y)`, `closePath()`, then `fillPath()` or `strokePath()`, each
-  of which consumes the path. A path call with no path open is a
-  runtime failure.
-- Transforms: `translate(dx, dy)`, `rotate(degrees:float)`,
-  `scale(sx:float, sy:float)`, `resetTransform()`; the transform applies
-  to everything drawn or cleared afterwards. `saveState()` /
-  `restoreState()` push and pop the whole drawing state; `restoreState()`
-  with nothing saved is a runtime failure.
-- `measureTextWidth(t):int` is the advance width and
-  `measureTextHeight(t):int` the inked height of `t` in the current
-  font; neither needs a display.
-
-*Note:* An opaque flat-color rectangle, circle or pixel at an integer
-position with no alpha, gradient, border, scale or rotation may be
-painted by a direct pixel path; its output must be identical to the
-general path. `FESTINA_NO_DIRECT_FILL=1` disables it. [#240]
-
-### 17.6 Images as drawing targets
-
-An `img` is a self-contained drawing target with its own pixel
-coordinates and its own transform and state stack, independent of the
-canvas's transform but sharing the global style. Its `drawRect`,
-`drawCircle`, `drawPixel`, `drawText`, `drawImage`, `clearRect`,
-`clearCircle` and `clearPixel` honor its transform; `clear()` ignores
-it. `saveState()`/`restoreState()` on an image push and pop only its
-transform, to a depth of 64. Drawing an image onto itself copies the
-source first. `resize` changes the image in place for every alias;
-`clip` never touches the source. [#134, #234]
-
-## 18 Audio
-
-An `aud` is decoded once at its declaration (WAV 16-bit PCM or MP3,
-sniffed from the bytes) and plays through a process-global pool of
-numbered **channels**, on a background thread, without blocking the
-program. Audio builtins may not be used inside a thread body. [#38, #98–#101, #146]
-
-| Call | Effect |
-|---|---|
-| `clip.play()` | play once on a channel the pool picks; yields the channel or `-1` |
-| `clip.play(n)` | play once on channel `n`, taking it over and releasing any reservation |
-| `clip.playLoop()` | loop on a channel the pool picks and **reserve** it |
-| `clip.playLoop(n)` | loop on channel `n`, taking it over and reserving it |
-| `clip.stop()` | silence this clip on every channel, releasing reservations |
-| `clip.isPlaying()` | `true` while any channel plays this clip |
-| `stopAudioPlayer(n)` | stop channel `n` and release it |
-| `stopAudioPlayer()` | stop every channel |
-| `isAudioPlayerPlaying(n)` | `true` while channel `n` plays anything |
-| `setMaxAudioPlayers(n)` | channels the pool may assign on its own, clamped to `[1, 64]` |
-| `maxAudioPlayers()` | the value actually in effect |
-
-Overlapping `play()` calls layer rather than restart. When every
-unreserved channel is busy, the oldest is stolen; when every channel is
-reserved, an unnamed `play()` is dropped. A reserved channel is never
-auto-assigned or stolen. Channel numbers are clamped into `[0, 64)`.
-Freeing the last reference to a clip stops it. [#118]
-
-## 19 HTTP and WebSocket
-
-### 19.1 Servers
-
-`openPort(port:int)` starts accepting HTTP/1.1 connections on `port`;
-`closePort(port:int)` stops. Both are silent no-ops on failure (§2.3).
-A program may open several ports. Connections are serviced from the
-event loop (§12.1), one handler at a time; a listening port or an open
-connection keeps the program alive. HTTP/1.1 requests default to
-keep-alive, HTTP/1.0 to close, `Connection: close` always closes, and
-an idle connection is closed after about 15 seconds. Chunked request
-bodies are decoded transparently. Fragmented WebSocket messages are
-reassembled. Messages and bodies are capped at 8 MB. [#151, #167, #168]
-
-### 19.2 The `http` value
-
-An `http` value carries `url:text`, `method:text`, `code:int` (`null`
-until a response exists), `headers:map[text]` (names lowercased; a
-repeated header's last value wins), `callback:func[http]:void` (`null`
-means blocking), and a body read through `.toText()`, `.toBlob()`,
-`.toImg()` and `.toAud()` (the last two `null` when the body does not
-decode; an absent body is an empty `text`/`blob`). It is built by the
-`http` literal (§9.1.4), whose `body` may be a `text`, number, `bool`,
-struct/row/array/map (rendered as JSON), `blob` (raw bytes), `img` or
-`aud` (encoded bytes). Fields are read-only after construction. The
-`Host`, `Content-Length`, `Connection` and `Transfer-Encoding` headers
-are always computed by the runtime and never taken from `headers`.
-[#162, #247]
-
-### 19.3 `on request`
-
-`on request(req:http)` fires once per request with the request fully
-parsed. Exactly one of `req.ok()` (200, empty), `req.redirect(url)`
-(302), `req.send(res:http)` (`res.code` defaults to 200) or
-`req.upgrade()` answers it; later calls on the same request are silent
-no-ops, and a handler that answers nothing yields a 200 with an empty
-body. [#151]
-
-### 19.4 WebSocket
-
-`req.upgrade()` completes the RFC 6455 handshake (a silent no-op if the
-request is not a valid handshake). Thereafter `on upgrade(s:socket)`
-fires once, `on socketMessage(s:socket, msg:blob)` once per complete
-message (always a `blob`), and `on socketClose(s:socket)` exactly once
-when the connection ends, however it ends. `s.state` is a per-connection
-`map[text]`; `s.send(data)` sends a text frame (a `blob` sends a binary
-frame) and `s.close()` sends a close frame. Pings are answered
-automatically; extensions are unsupported. A protocol violation closes
-with code 1002, an oversize message with 1009. [#151, #168, #208]
-
-### 19.5 The client
-
-`req.send()` with **zero** arguments sends `req` as an outbound request
-to `req.url` (`http://` or `https://`) and, in blocking mode, waits for
-the whole response and overwrites `req.code`, `req.headers` and the
-body in place; `req.url` and `req.method` are untouched, so a value may
-be re-sent. A network or protocol failure **throws**. Same-host plain
-HTTP requests reuse a keep-alive connection per OS thread on POSIX.
-There is no `fetch()`. [#162, #248]
-
-With a non-null `callback`, `req.send()` returns immediately, the
-request runs in the background, and `callback(req)` later runs on the
-main thread with the response filled in; on failure `req.code` stays
-`null` and the body holds the failure message. The value stays alive
-until the callback fires. Not available on Windows (the call blocks) or
-inside a thread body. Shorthands: `http req = {...}.send()` as an
-initializer, and the statement `http {...}` for an anonymous send.
-[#163, #164]
-
-### 19.6 The `url` type
-
-`parseURL(t:text):url` splits an absolute URL into the read-only fields
-`protocol` (with its trailing colon), `username`, `password`,
-`hostname`, `port:int` (`null` if absent), `pathname`,
-`searchParams:map[text]` (percent-decoded) and `hash`; it throws when
-`t` has no `://` or a non-numeric port. [#162]
-
-### 19.7 Combining with graphics and timers
-
-Timers, a listening port and a window may coexist; once a window is
-open, the graphics loop services the port with up to about 20 ms of
-added latency and no shutdown grace period (§12.3). A genuinely separate
-server loop is obtained by declaring the handlers inside a thread
-(§20.8). [#166, #228]
-
-### 19.8 TLS
-
-`openSecurePort(port:int, key:blob)` is `openPort` over TLS, sharing
-the same handlers and loop; `key` is one PEM blob holding the
-certificate (or chain, leaf first) and the unencrypted private key. An
-unparseable or mismatched key is a runtime failure. Server-side only,
-one certificate per port, no SNI, no client certificates, no ALPN.
-[#160]
-
-## 20 Threads
-
-### 20.1 Declaration
-
-*ThreadDeclaration* ::= `thread` *Identifier* [ `[` [ *NumericLiteral* ] `]` ] `{` { *ThreadMember* } `}`
-*ThreadMember* ::= *DatabaseURLStatement* | *VariableDeclaration* | *ConstantDeclaration* | *FunctionDeclaration* | *EventHandler*
-
-`thread NAME { ... }` declares an isolated worker with its own OS
-thread, private state and inbound message queue. `thread NAME[N]`
-declares a pool of `N` independent instances (§20.6) and `thread
-NAME[]` an auto-sized pool. A body may contain only state
-declarations, private function declarations and handlers; a `struct`,
-`table` or `enum` is declared at the top level. The handlers a body may
-declare are
-`load`, `message`, `exit`, `request`, `upgrade`, `socketMessage` and
-`socketClose` (§11.5); an unknown handler name in a thread body is a
-compile error. Not available on `wasm32-wasi`. [#195, #196, #209, #220]
-
-### 20.2 Lifecycle
-
-Every declared thread starts before the first top-level statement runs,
-initializes its private state, runs `on load()` if declared, then waits
-for messages. From the main program only: `NAME.kill()` runs the
-thread's `on exit(0)`, discards queued messages and callbacks, and
-blocks until it has stopped; `NAME.live(fn:func[bool]:void)` restarts a
-killed thread and calls `fn(true)`; `NAME.isAlive():bool`;
-`NAME.drain()` blocks until everything already queued has been
-processed, leaving the thread running. A live thread keeps the program
-alive; when the program exits every live thread is killed first, its
-`on exit` receiving `0`. A thread never controls another's lifecycle.
-[#196, #200, #231, #232]
-
-### 20.3 Isolation
-
-A thread body sees its own state, its own private functions, every
-type name and every declared thread name. It cannot read or write a
-global variable or constant, call a top-level function, or use canvas,
-window, audio, timer, `close`, or background-load builtins. It may use
-`log`, `fail`, `throw`/`try`, string, array, map, struct and enum
-operations, `Math`, `now`/`formatTime`, `regex`, `mkdir`, `ls`, the
-blocking `exec`, `blankImage` and every `img` method, the blocking
-`req.send()`, `sqlite` if it declares a `DatabaseURL` (§20.7), and
-`openPort`/`closePort`/`openSecurePort` if it declares an HTTP handler
-(§20.8). Violations are compile errors. [#195, #211, #212]
-
-### 20.4 Messaging
-
-Each receiver — the main program, or one thread — declares at most one
-`on message(worker:thread, msg:T)` naming the type it accepts.
-`NAME.postMessage(x)` sends `x` to thread `NAME`, from main or from
-another thread; a bare `postMessage(x)` inside a thread body sends to
-main. Sending to a receiver with no `on message`, or a value not
-assignable to its `T`, is a compile error; more than one shape needs an
-`enum`. `worker` is never `null`; `worker.main` tells whether main sent
-the message. [#208, #216]
-
-Every message is a **deep copy**. Sendable types are `int`, `float`,
-`bool`, `text`, `color`, `font`, `blob`, `img`, `aud`, `url`, and
-structs, arrays, maps and enums built from them; a self-referencing
-struct, array or map type is rejected. `func`, `http`, `socket`,
-`regex`, `table` rows and `thread` values are not sendable. A `T?`
-value is the exception: it crosses by reference, uncounted (§13.4).
-[#197, #198, #203]
-
-**Request/response.** `worker.reply(x)` inside a handler answers the
-message being handled; the first `.reply` in a receiver fixes its
-reply type. Every `postMessage` to a receiver that replies must chain
-`.callback(fn:func[ReplyType]:void)`, and `.callback` on a receiver that
-never replies is a compile error. `fn` runs on main's thread when the
-send was addressed to main or made by main, and on the sending
-worker's thread when one worker messages another (where writing shared
-state from `fn` is a data race, §14.4). A message is answered at most
-once; a stashed `thread` value replies to nothing; `kill()` drops
-pending callbacks. [#217, #222, #230]
-
-### 20.5 Private state and functions
-
-A variable declared directly in a thread body persists across messages
-and is visible only inside that thread. A function declared in the body
-is private: callable only from that thread's handlers and other private
-functions, able to read and write the thread's state, able to
-`postMessage`, hoisted within the body, and without a first-class
-value form. [#210]
-
-### 20.6 Pools
-
-`thread NAME[N]` compiles its body once per instance, each with its own
-thread, state, queue, database and HTTP context. An instance is
-addressed `NAME[i]` with any `int` expression; an out-of-range index is
-a silent no-op whose arguments are not evaluated and whose `isAlive()`
-is `false`. `NAME.postMessage(x)` and `NAME.giveRequest(r)` without an
-index route to an idle instance, falling back to round-robin, never
-blocking; every other method requires an index. `thread NAME[]` takes
-`N` from the CPU count of the compiling machine minus every other
-declared thread's instances, at least 1. A pool may not declare
-`DatabaseURL`. [#209, #215, #220, #245, #246]
-
-### 20.7 A thread's own database
-
-A thread body's first statement may be `DatabaseURL = '<literal>'`
-(a string literal only). Such a thread has a private database, closed
-when it stops, against which every declared table is synchronized, and
-may call `sqlite()`; a thread without it may not. The main program's
-path (its literal `DatabaseURL`, or `festina.sqlite`) and every thread's
-literal must be pairwise distinct, checked at compile time. [#199, #207]
-
-### 20.8 A thread's own HTTP context
-
-A thread that declares `on request`, `on upgrade`, `on socketMessage` or
-`on socketClose` has a private connection table and may call
-`openPort()`, `closePort()` and `openSecurePort()`, serving traffic
-independently of main and of other threads; without such a handler
-those calls are compile errors. Two contexts binding the same port fail
-as the OS dictates. A thread must not request its own listener from its
-own handlers. [#212]
-
-### 20.9 Live connection hand-off
-
-`NAME.giveRequest(r)` (or `NAME[i].giveRequest(r)`), callable only from
-the main program, hands a live request to a thread that declares `on
-request`, whose handler then answers on the connection's own socket. `r`
-must be a manually-managed `http?`, so main's top-level handler must be
-declared `on request(req:http?)`; after the hand-off `r` belongs to the
-thread and main must not touch it. TLS, already-answered and
-already-upgraded connections make it a silent no-op. `on request use
-NAME` desugars at parse time to `on request(req:http?) {
-NAME.giveRequest(req) }`. [#213, #225, #246]
-
-## 21 Compilation, Targets and Tooling
-
-### 21.1 The compiler pipeline
-
-A conforming compiler must perform, in order: import resolution into
-one compilation unit (§6.2); lexing; parsing to an AST; name
-resolution; type resolution; semantic analysis (including every check
-of §14.1, escape analysis and the `match` desugaring); table metadata
-collection; entry function generation; LLVM IR generation; LLVM
-optimization; native linking. IR generation must not begin before
-name resolution, type resolution and semantic analysis have completed.
-The compiler must produce a native executable that does not depend on
-the Festina sources, the compiler or Python. [#3, #47]
-
-Performance is a requirement: the compiler must prefer compile-time
-work, use LLVM's optimizations (constant folding, dead-code
-elimination, inlining, constant propagation, allocation optimization),
-and avoid runtime reflection, dynamic type checks, boxing, dynamic
-dispatch and unnecessary heap allocation. [#44]
-
-### 21.2 The command line
-
-The compiler executable is named `festina`. [#1, #144, #145, #148, #250]
-
-| Command | Effect |
-|---|---|
-| `festina compile entry.f [-o out] [--emit-llvm] [--cc CC] [--target=native\|wasm32-wasi]` | compile to an executable (default name: the entry file without `.f`; `.exe` on Windows, `.wasm` for the WASI target) or print LLVM IR |
-| `festina run entry.f [--target=...]` | compile to a temporary executable, run it with inherited streams, exit with its code |
-| `festina doctor [--fix [--yes]]` | check every dependency and `PATH`; with `--fix`, install what is missing via the detected package manager and fix `PATH`, confirming first |
-| `festina update` | fast-forward the installation's own git checkout; refuses on a dirty tree, detached HEAD, diverged history or a packaged binary |
-| `festina help` | print the command list |
-
-The compiler caches lex and parse results per source file on disk,
-keyed by the file's content and the grammar version; `FESTINA_NO_PARSE_CACHE=1`
-disables it. No language behavior depends on the cache. [#253]
-
-### 21.3 Executables and linking
-
-A compiled program links only what it uses: the graphics, audio, HTTP,
-TLS and threading runtime parts are linked only when the program calls
-into them, so a program without graphics has no display dependency.
-SQLite is always linked, statically when possible. Every `log()` write
-is flushed; the database is closed on exit. Missing build dependencies
-must produce a clear, actionable error naming what is missing and how
-to obtain it, and the compiler must not depend on a single specific C
-compiler where a common alternative works. [#59, #126, #147]
-
-### 21.4 Platforms
-
-| Target | Core language, database, files, regex, JSON, timers | Windowed graphics | Audio | HTTP/WebSocket, TLS | Threads | `try`/`catch` | Background loads |
-|---|---|---|---|---|---|---|---|
-| Linux | yes | yes | yes | yes | yes | yes | yes |
-| macOS | yes | opt-in (`FESTINA_ENABLE_MACOS_GRAPHICS=1`) | opt-in (`FESTINA_ENABLE_MACOS_AUDIO=1`) | opt-in (`FESTINA_ENABLE_MACOS_HTTP=1`) | yes | yes | yes |
-| Windows (MSYS2 UCRT64) | yes | yes | opt-in (`FESTINA_ENABLE_WINDOWS_AUDIO=1`) | yes; no `SIGTERM` grace, client always blocks, no keep-alive reuse | yes | yes | yes |
-| `wasm32-wasi` | yes | no | no | no | no | no | no |
-
-Offscreen drawing (no `render()` and no window events) needs no display
-and is never gated. A program using a feature its target does not
-provide is rejected at compile time. Key names, mouse button numbers
-beyond the standard five, and the audio device are platform-defined.
-[#121–#129, #169, #235, #238]
-
-### 21.5 The `wasm32-wasi` target
-
-`--target=wasm32-wasi` produces a standalone `.wasm` for a WASI Preview 1
-host, with the filesystem sandboxed to the host's preopened directory.
-Available: the core language, `table`/`sqlite()` (with a vendored
-SQLite, linked only when used), `blob`, `mkdir`/`ls`, regex, JSON
-parsing, timers, `argv`, `close`/`fail`. Rejected at compile time:
-graphics, audio, HTTP, threads, `try`/`catch`/`throw`, `exec`,
-`.callback()`. An uncaught parse failure still ends the program like
-any uncaught throw. A compiled `.wasm` also runs in a browser on the
-project's own WASI host. [#148, #237, #242, #263]
-
-### 21.6 Runtime environment variables
-
-| Variable | Effect |
-|---|---|
-| `FESTINA_NO_DIRECT_FILL=1` | disable the direct pixel path (§17.5) |
-| `FESTINA_AUDIO_NULL=1` | use a silent audio device |
-| `FESTINA_NO_PARSE_CACHE=1` | disable the compiler's parse cache |
-| `FESTINA_ENABLE_MACOS_GRAPHICS`, `FESTINA_ENABLE_MACOS_AUDIO`, `FESTINA_ENABLE_MACOS_HTTP`, `FESTINA_ENABLE_WINDOWS_AUDIO` | compile-time platform opt-ins (§21.4) |
-
----
-
-## Annex A — Grammar Summary
-
-```
-Program            ::= { Statement }
-
-Statement          ::= Block | VariableDeclaration | ConstantDeclaration
-                     | ExpressionStatement | IfStatement | WhileStatement
-                     | ForStatement | MatchStatement | TryStatement
-                     | ThrowStatement | ReturnStatement | 'break' | 'continue'
-                     | FreeStatement | ClearStatement | DeleteStatement
-                     | ImportDeclaration
-                     | DatabaseURLStatement | Declaration
-Declaration        ::= FunctionDeclaration | StructDeclaration | TableDeclaration
-                     | EnumDeclaration | EventHandler | ThreadDeclaration
-
-Block              ::= '{' { Statement } '}'
-VariableDeclaration::= DeclaredType Identifier [ '=' Expression ]
-ConstantDeclaration::= 'const' Type Identifier '=' Expression
-ExpressionStatement::= Assignment | CallExpression | PostfixExpression
-                     | 'http' MapLiteral | ('blob' | 'img' | 'aud') Expression
-IfStatement        ::= 'if' Expression Block [ 'else' ( IfStatement | Block ) ]
-WhileStatement     ::= 'while' Expression Block
-ForStatement       ::= 'for' VariableDeclaration ',' Expression ',' Expression Block
-MatchStatement     ::= 'match' Subject '{' { StringLiteral Block } [ 'default' Block ] '}'
-Subject            ::= Identifier { '.' Name }
-TryStatement       ::= 'try' Block 'catch' '(' Identifier ':' 'text' ')' Block
-ThrowStatement     ::= 'throw' Expression
-ReturnStatement    ::= 'return' [ Expression ]
-FreeStatement      ::= 'free' Identifier
-ClearStatement     ::= 'clear' Identifier
-DeleteStatement    ::= 'delete' ( MemberExpression | IndexExpression )
-ImportDeclaration  ::= 'import' Path
-DatabaseURLStatement ::= 'DatabaseURL' '=' Expression
-
-FunctionDeclaration::= ( Type | 'void' ) 'func' Identifier '(' [ Parameters ] ')' Block
-Parameters         ::= Parameter { ',' Parameter }
-Parameter          ::= Identifier ':' DeclaredType
-StructDeclaration  ::= 'struct' Identifier '{' { Identifier ':' Type } '}'
-TableDeclaration   ::= 'table' Identifier '{' { Identifier ':' Type } '}'
-EnumDeclaration    ::= 'enum' Identifier '=' Type { ',' Type }
-EventHandler       ::= 'on' Identifier '(' [ Parameters ] ')' Block
-                     | 'on' 'request' 'use' Identifier
-ThreadDeclaration  ::= 'thread' Identifier [ '[' [ NumericLiteral ] ']' ] '{' { ThreadMember } '}'
-ThreadMember       ::= DatabaseURLStatement | VariableDeclaration | ConstantDeclaration
-                     | FunctionDeclaration | EventHandler
-
-Type               ::= 'int' | 'float' | 'bool' | 'text' | 'ascii' | 'blob'
-                     | 'img' | 'aud' | 'regex' | 'color' | 'font'
-                     | 'http' | 'socket' | 'url' | 'thread'
-                     | [ 'amor' ] 'arr' '[' Type ']' | 'map' '[' Type ']'
-                     | 'func' '[' [ Type { ',' Type } ] ']' ':' ( Type | 'void' )
-                     | Identifier
-DeclaredType       ::= Type [ '?' ]
-
-Expression         ::= Assignment | ConditionalExpression
-Assignment         ::= Target '=' Expression
-Target             ::= Identifier | MemberExpression | IndexExpression
-ConditionalExpression ::= LogicalOr [ '?' Expression ':' Expression ]
-LogicalOr          ::= LogicalAnd { '||' LogicalAnd }
-LogicalAnd         ::= Equality { '&&' Equality }
-Equality           ::= Relational { ( '==' | '!=' ) Relational }
-Relational         ::= Additive { ( '<' | '>' | '<=' | '>=' ) Additive }
-Additive           ::= Multiplicative { ( '+' | '-' ) Multiplicative }
-Multiplicative     ::= Unary { ( '*' | '/' | '%' ) Unary }
-Unary              ::= ( '!' | '-' | '+' ) Unary | 'typeof' Unary | PostfixExpression
-PostfixExpression  ::= CallMember [ '++' | '--' ]
-CallMember         ::= PrimaryExpression { '.' Name | '[' Expression ']' | '(' [ Arguments ] ')' }
-Arguments          ::= Expression { ',' Expression }
-PrimaryExpression  ::= Identifier | NumericLiteral | StringLiteral | TemplateLiteral
-                     | RegexLiteral | 'true' | 'false' | 'null' | '(' Expression ')'
-                     | ArrayLiteral | MapLiteral | ArrowFunction
-ArrayLiteral       ::= '[' [ Expression { ',' Expression } ] ']'
-MapLiteral         ::= '{' [ MapEntry { ',' MapEntry } ] '}'
-MapEntry           ::= Expression ':' Expression | Identifier
-ArrowFunction      ::= ( Type | 'void' ) '(' [ Parameters ] ')' '=>' Expression
-Name               ::= Identifier | any reserved word
+| Text that isn't a number or a boolean, converted to one | `can't convert 'abc' to an integer.`, `… to a decimal.` or `… to a boolean.` |
+| A decimal too large for an integer | `1.5e+25 is too large for an integer.` |
+| An integer result past 64 bits | `the result is too large for an integer.` |
+| Dividing by zero | `can't divide by zero.` |
+| Reading input when none remains | `there is no more input to read.` |
+| A file that can't be read | `can't read notes.txt: it doesn't exist.` |
+| A file that can't be written | `can't write reports/notes.txt: its folder doesn't exist.` |
+| Other reasons a file can't be read or written | `…: permission was denied.`, `…: it is a folder.`, or the operating system's own words |
+| A handle used before it has a path | `this file slot has no path yet.` |
+| A path that is empty, holds a zero byte, or starts with `~/` when the home folder isn't known | `the path is empty.`, `a path can't hold a zero byte.` or `can't find the home folder.` |
+| No memory left | `out of memory.` |
+
+## 6. FNB compiler and LLVM backend
+
+The Festina compiler, written in C, turns FNB instructions into LLVM IR; it never parses source or resolves names. Compiled code calls the Festina runtime library, `libfestrt`, a small C library for printing, growing text, secure clear, file handles, conversions, error messages, the event loop, the SQLite library, a PostgreSQL client and the Mbed TLS library. `libfestrt` is linked into every AOT executable, so compiled programs need nothing installed; in JIT mode it is part of `festina` itself.
+
+**TLS.** `libfestrt` includes Mbed TLS, statically linked like SQLite, for HTTPS requests, HTTPS serving and encrypted PostgreSQL connections. It speaks TLS 1.2 and 1.3 and checks certificates against the operating system's trusted roots: the CA bundle file on Linux, the Keychain on macOS and the certificate store on Windows. Each compiled program carries its own copy, so a security fix in Mbed TLS reaches compiled programs only when they are rebuilt. Festina stays on one Mbed TLS release line and upgrades on purpose, since its major versions change its interface.
+
+**Attempts.** ATTEMPT opens a block that ends at its END. Inside one, the compiler follows each instruction that can fail with a check that jumps past the block, and `libfestrt` hands the failure back to compiled code instead of stopping the program. There is no unwinding and no `setjmp`, and code outside attempts compiles exactly as before, so attempts cost nothing where they aren't used.
+
+**Tasks.** Each task compiles to one private function, with its own slots in that function's frame. The O2 pipeline copies a task's body into the lines that run it wherever that is faster, so a small task costs no call, and a task run from only one line is always copied in. The transpiler never copies tasks itself, which keeps executables small and lets LLVM choose.
+
+**Patterns.** The compiler reads each pattern's regular expression from FNB, builds a deterministic state machine for it, and emits that machine as native code: one function per pattern, a loop over the text with a branch per state. No regular-expression library is linked, nothing is interpreted while the program runs, and a search never backtracks, so its time grows only with the length of the text.
+
+### 6.1 Instruction dispatch
+
+A table indexed by opcode maps each opcode to the handler that generates its LLVM IR. The compiler checks each opcode against the table's range, and for a missing handler, before indexing. Handlers generate IR; they never execute instructions one at a time like an interpreter. Comparisons live inside IF and WHILE operands, so `compile_if` and `compile_while` emit them, and reads are slot operands of the instruction that uses them. The excerpt below follows the master list in 5.6.
+
+```c
+typedef void (*InstructionHandler)(
+    CompilerContext *ctx,
+    const Instruction *instruction
+);
+
+InstructionHandler instruction_table[] = {
+    [OP_MEMORY_ASSIGN_TEXT]    = compile_assign_text,
+    [OP_MEMORY_ASSIGN_INTEGER] = compile_assign_integer,
+    [OP_MEMORY_ASSIGN_DECIMAL] = compile_assign_decimal,
+    [OP_MEMORY_SET_TEXT]       = compile_set_text,
+    [OP_MEMORY_SET_TEXT_PARTS] = compile_set_text_parts,
+    [OP_MEMORY_SET_INTEGER]    = compile_set_integer,
+    [OP_MEMORY_SET_DECIMAL]    = compile_set_decimal,
+    [OP_ADD_INTEGER]           = compile_add_integer,
+    [OP_DIVIDE_DECIMAL]        = compile_divide_decimal,
+    [OP_PRINT_TEXT]            = compile_print_text,
+    [OP_PRINT_TEXT_CONSTANT]   = compile_print_text_constant,
+    [OP_PRINT_INTEGER]         = compile_print_integer,
+    [OP_PRINT_DECIMAL]         = compile_print_decimal,
+    [OP_READ_INPUT_TEXT]       = compile_read_input_text,
+    [OP_WRITE_TEXT]            = compile_write_text,
+    [OP_APPEND_TEXT]           = compile_append_text,
+    [OP_READ_FILE_TEXT]        = compile_read_file_text,
+    [OP_MEMORY_FREE]           = compile_free,
+    [OP_MEMORY_CLEAR]          = compile_clear,
+    [OP_IF]                    = compile_if,
+    [OP_WHILE]                 = compile_while,
+    [OP_ELSE]                  = compile_else,
+    [OP_END]                   = compile_end,
+};
 ```
 
-## Annex B — Reserved Words and Global Names
+### 6.2 Compiler context
 
-**Reserved words** (§7.4): `amor arr ascii aud blob bool break catch
-clear const continue delete else enum fail false float for free func
-http if img import int let log map match null on return socket sqlite
-struct table text thread throw true try typeof var void while`.
+Each handler receives a context holding the LLVM context, module and IR builder; memory metadata; type information; constant-data references; the current function and basic block; a stack of open blocks (IF, ELSE, WHILE, FOR\_EACH, NONBLOCKING, ON\_REQUEST, ATTEMPT and ON\_ERROR), so each ELSE and END finds its match; and the error state.
 
-**Contextual words**: `default`, `use`, `DatabaseURL`.
+### 6.3 Memory slots
 
-**Global names that may not be redeclared** (§16): every function in
-§16.1, plus `Math`, `environment`, `argv`, `clientWidth`,
-`clientHeight`, `screenWidth`, `screenHeight`, `devicePixelRatio`.
+Slots are logical allocations. The implementation tracks each slot's size, current length, type, assignment state, alignment and ownership. LLVM may keep a slot's value in registers, except for slots that are ever cleared (6.4).
 
-## Annex C — Removed and Superseded Features
+Each `assign` gets a stack allocation in the program's function: 8 bytes for an integer or a decimal, 1 for a boolean, and for text a record of its buffer, its length in bytes and its capacity, which `libfestrt` grows as needed. A slot starts at its default value (3.3). Text still assigned when the program ends is released.
 
-An implementation must not provide any of the following. Each was once
-specified or shipped and was replaced; the entry that removed it is
-cited.
+### 6.4 Secure clear
 
-| Removed | Replaced by | Entry |
-|---|---|---|
-| `int`/`float` never mix; `int / int` yields `int` | implicit promotion; `/` always `float` (§8.3) | #143 |
-| `text.replaceAll()` | the `g` flag on `.replace()` (§8.15) | #107 |
-| `loadImage()`, `loadAudio()` | `img x = 'path'`, `aud x = 'path'` (§8.13) | #100, #101, #109 |
-| `readFile`, `writeFile`, `appendFile`, `fileExists`, `deleteFile` | `blob` methods (§16.3) | #109 |
-| `fillStyle('red')`, `font(...)` with inline strings; runtime color/font strings | `color`/`font` types, `changeFont()`, numeric forms (§8.14) | #90, #91 |
-| drawing that opens a window implicitly; a white blank canvas; a borderless window; 800×600 opened before top-level code | `render()`, transparent canvas, decorated lazy window (§17) | #95, #136, #179, #180 |
-| `on click(x, y)`, `on key(key)`; two-argument `on mouseDown`/`on mouseUp` | `mouseDown`/`mouseUp` with `button`, `keyDown`/`keyUp` (§11.5) | #98, #106, #182 |
-| per-clip audio; `aud.stop(n)` | process-global channels; `stopAudioPlayer(n)` (§18) | #99, #109 |
-| positional query column matching | matching by name (§15.5) | #111 |
-| `sqliteInt()`, `sqliteFloat()`, `sqliteText()` | struct query targets (§15.4) | #219 |
-| `amor map[T]` | `map[T]` is always a hash table (§8.8) | #175 |
-| `amor arr[T]` as an alias of `arr[T]` | a distinct amortized type (§8.7) | #174 |
-| "functions must be declared before use"; functions not first-class | hoisting; `func[...]:R`; arrow functions (§11.1) | #140–#142 |
-| `throw` forbidden ("use `fail()`") | `try`/`catch`/`throw` (§10.10) | #157 |
-| `http.port`, `http.path`; `req.send(data, code, headers)`; `fetch()` | `http.url` + `parseURL()`; `req.send(res)`; `req.send()` (§19) | #162 |
-| `exec(args, callback)` | blocking `exec(args)` only (§16.5) | #221 |
-| top-level `on message(s:socket, msg:blob)` for WebSocket | `on socketMessage` (§19.4) | #208 |
-| thread `on message(msg:T)`, `NAME.onMessage(cb)`, outbound-type inference | `on message(worker:thread, msg:T)` (§20.4) | #208 |
-| `worker == null` to detect main | `worker.main` (§8.17) | #216 |
-| every HTTP response closes the connection; no chunked bodies; no fragment reassembly | keep-alive, chunked decoding, reassembly (§19.1) | #167, #168 |
-| `http` + graphics in one program rejected | combined loop (§19.7) | #166 |
-| `.callback()` for `img`/`aud` "not yet" | all three media types (§12.5) | #172 |
-| scalar-only JSON parsing; no `\u` escapes | nested parsing and `\u` decoding (§16.4) | #173, #206 |
-| Windows graphics/HTTP opt-in variables; macOS `try` rejection | first-class (§21.4) | #169, #235 |
-| rows owned by their array and un-returnable | reference-counted rows (§8.10) | #265 |
-| the `\0` string escape | a compile error; `text` cannot hold a NUL (§7.5.2) | #272 |
+`clear` zeroes memory before releasing it with LLVM's `memset` intrinsic, its volatile flag set, which optimization can never remove and which needs no C library call. Every slot that is ever cleared stays in memory: its loads and stores are volatile, so the optimizer never moves it into registers, and whenever its text grows libfestrt zeroes the old buffer before releasing it. Values may still pass briefly through CPU registers while in use; `clear` zeroes memory, not registers.
 
-## Annex D — Non-goals
+### 6.5 Code generation and optimization
 
-The following are deliberately absent and must not be implemented
-unless this specification is changed: JavaScript truthiness; `var` and
-`let`; `===` and `!==`; `require()` and runtime module loading;
-dynamic typing; implicit type coercion beyond §8.3 and §8.20; closures
-and bound-argument callbacks; labeled `break`/`continue`; `finally`;
-variadic, default or named arguments; struct literals; bounds-checked
-array indexing; a TLS client certificate or SNI; WebSocket extensions;
-manual SQLite initialization or connection management; media formats
-beyond PNG, JPEG, WAV and MP3; a raw byte-buffer type; graphics or audio
-on `wasm32-wasi`. [#53, #187, #255]
+The prototype compiles the whole program as one function, so LLVM can optimize across instructions. The default level is O2 and is configurable. The pipeline includes constant propagation, dead-code elimination, memory-to-register promotion, instruction combining, inlining, control-flow simplification and loop optimizations.
 
-## Annex E — Correspondence with the Original Numbered Specification
+The backend uses only LLVM's C API, with no C++ bridge: ORC LLJIT from `llvm-c/LLJIT.h` for JIT, `LLVMRunPasses` with `default<O2>` for optimization, and `LLVMTargetMachineEmitToFile` for AOT object files, which the system linker then links into an executable.
 
-The original specification was written as numbered sections, kept
-verbatim as entries 1–73 of [decisions.md](decisions.md). This table
-maps each to the clause that now carries its content; where a later
-entry changed the rule, the current clause governs.
+### 6.6 Non-blocking execution
 
-| Original | Subject | Now |
-|---|---|---|
-| 1 | Project, priorities | §4.1, §21.2 |
-| 2 | Core implementation principles | §2.1, §2.4 |
-| 3 | Compiler pipeline | §21.1 |
-| 4 | Source files | §6.1 |
-| 5, 6 | Imports and resolution | §6.2 |
-| 7 | Entry file | §6.3 |
-| 8 | Program startup | §6.5 |
-| 9 | Lexical conventions | §7 |
-| 10–13 | Primitive types, categories, resolution, unknown types | §8.1, §8.2, §8.19 |
-| 14–16 | `int`, `float`, `bool` | §8.3 |
-| 17 | Truthiness | §2.5, §10.4 |
-| 18 | Equality | §9.8 |
-| 19, 20 | Conditionals, ternary | §10.4, §9.10 |
-| 21, 22 | Variables, constants | §10.2 |
-| 23, 24 | Functions, arguments | §11.1 |
-| 25 | `null` | §8.2 |
-| 26 | Arrays | §8.7 |
-| 27 | Structs | §8.9 |
-| 28–31 | Tables, automatic database, type mapping, synchronization | §8.10, §15.1–§15.3 |
-| 32–34 | Queries, parameters, result types | §15.4, §15.5 |
-| 35 | Struct/table distinction | §8.1 |
-| 36 | `blob` | §8.6 |
-| 37, 38 | `img`, `aud` | §8.13, §18 |
-| 39 | Graphics | §17 |
-| 40 | Events | §11.5 |
-| 41, 42 | `log`, `fail` | §16.5, §14.2 |
-| 43 | Memory management | §13 |
-| 44 | Performance | §21.1 |
-| 45 | JavaScript-like features | §2.5 |
-| 46 | Built-in SQLite | §15 |
-| 47 | Executable generation | §21.1, §21.3 |
-| 48 | Compiler errors | §14.1 |
-| 49, 50 | Symbol table, type checking | §8.19, §8.20 |
-| 51 | Reserved words | §7.4, Annex B |
-| 52 | Example program | §4.2 |
-| 53 | Non-goals | Annex D |
-| 54 | Ambiguity rule | §2.4 |
-| 55 | Numeric conversion (superseded) | §8.3, Annex C |
-| 56, 57 | `Math`, division by zero | §16.2, §8.3 |
-| 58 | Namespaces | §6.7 |
-| 59 | Minimal dependencies | §21.3 |
-| 60, 61 | `for`, `while` | §10.6, §10.5 |
-| 62, 63, 65 | Array literals, length, indexing | §8.7, §9.3 |
-| 66 | Postfix `++`/`--` | §9.5 |
-| 67, 68 | Regular expressions, match/replace | §8.15, §16.3 |
-| 69 | Timers | §12.4 |
-| 70 | `DatabaseURL` | §6.4 |
-| 71 | Environment variables | §16.2 |
-| 72 | Maps | §8.8 |
-| 73 | `break`, `continue` | §10.7 |
+Each NONBLOCKING block, each request an ON\_REQUEST block handles, and each run of ON\_ERROR, compiles to an LLVM coroutine, a function that can pause partway and resume later. At each non-blocking I/O call, and at a LOCK that has to wait, the block pauses instead of holding a thread. `libfestrt` runs one event loop per program, which watches network connections with the platform's own system (epoll on Linux, kqueue on macOS, IOCP on Windows) and resumes a block when its data is ready. File operations run on a small thread pool sized to the number of CPU cores, since most systems cannot read files without blocking. None of this adds a dependency.
+
+## 7. Execution modes
+
+One executable, `festina`, picks its path from the file extension.
+
+| Command | What happens |
+| --- | --- |
+| `festina program.fest` | Run phase 1 and phase 2, generate IR, optimize, JIT-compile, run |
+| `festina program.festl` | Run phase 2, then the same |
+| `festina program.fest --save-fnb` | The same as `festina program.fest`, and keep the .fnb file |
+| `festina program.fnb` | Load and validate FNB, generate IR, optimize, JIT-compile, run |
+| `festina program.fest --compile` | Build a standalone native executable; also works on .festl and .fnb |
+| `festina program.fnb --to-festl` | Write literal .festl source |
+| `festina program.fest --to-festl` | Run phase 1 only, and write `program.festl` beside the source |
+| `festina program.fest --save-fnb --no-run` | Write `program.fnb` without running; also works on .festl |
+| `festina doctor` | Check that this machine can run Festina programs, and say how to fix what can't |
+| festina app.fest --allow-unencrypted-postgres | Run, allowing unencrypted connections to PostgreSQL servers off the local machine; compiled programs accept the same flag |
+
+A compiled executable needs no Festina compiler: `libfestrt` is linked into it, so it runs with nothing installed.
+
+**`festina doctor`** checks the things a first setup most often gets wrong, one per line, and says how to fix each one that fails:
+
+```
+ok    LLVM 18.1.3
+ok    native code for x86_64-pc-linux-gnu
+ok    a test program compiled and ran
+ok    linker found: cc (needed by --compile)
+```
+
+A check that fails starts with `FAIL` in place of `ok`, and the next line, indented, says how to fix it. The command exits with 0 when this machine can run programs and 1 when it can't. The linker is the one check that doesn't decide that: only `--compile` needs it, so a missing linker is reported and the exit code stays 0.
+
+**Run-time failures.** A failure that can only happen while running, such as a missing file, text that isn't a number, or a write into a missing folder, stops the program, unless an attempt catches it or the program has on error (3.22). The message goes to standard error in the format of 5.7, for example `report.fest, line 12: can't convert 'abc' to an integer.` A .fnb file without source locations reports the instruction number instead; JIT runs from .fest always keep source locations. Open files are flushed and closed first, and the program exits with code 1.
+
+## 8. Reverse transpilation
+
+`--to-festl` rebuilds .festl from FNB, using memory numbers because FNB stores no names.
+
+Original .fest:
+
+```
+assign $counter as a number
+set $counter to 32
+print $counter
+```
+
+Reverse-transpiled .festl:
+
+```
+assign memory 1 as an integer
+set memory 1 to 32
+print get memory 1 as an integer
+```
+
+The output keeps instruction order, memory IDs, types, literal values, comparisons, logical operations and control flow. A one-statement `if`, `else`, `while`, `for each`, `without blocking` or `attempt` body comes out on the same line, and a longer body, an empty one, or one that is itself a block as `start` … `end`, indented by 4 spaces. An `else` that holds nothing but an `if` comes out as `else if`. Keywords come out in lowercase. Names and comments come back only when debug metadata kept them; block labels never do.
+
+**Values.** Text comes out unquoted when that reads back the same, as in `set memory 2 to Hello World`. It is put in single quotes when it is empty, starts or ends with a space, holds a tab, a `$`, or an apostrophe at the start of a word, or starts with a word that would be read as something else (`get`, `memory`, `block`, `input` or `file`). Text in a condition is always quoted. Text with a line break comes out as a block quote, and so does every text built from parts, with literal braces doubled. A decimal always shows a decimal point, as in `2.0`, and is written in full, never in scientific form, with the fewest digits that read back as the same number.
+
+**What the result promises.** Compiling the .festl again gives a program that behaves the same. For a file `festina` wrote, it gives the same bytes. The .fnb file is verified first, as it is before running.
+
+**Text .festl can't write.** A line of a block quote can't end with a carriage return or read `end quote`, and text outside a block quote can't hold a line break; `festina` never writes such a file from source. Reverse transpiling one stops with `program.fnb, instruction 4: its text can't be written in .festl.`
+
+`festina program.fnb --to-festl` writes `program.festl` beside the file, replacing one that is there.
+
+## 9. Complete demonstration
+
+`example.fest` prints "Hello World" and then 32.
+
+```
+comment Initialize variables
+assign $counter as a number
+assign $greeting as text
+
+set $counter to 32
+set $greeting to Hello World
+
+comment Check the counter
+if $counter greater than 10 and $counter does not equal 0 then print $greeting
+
+print $counter
+```
+
+Phase 1 writes `example.festl`:
+
+```
+assign memory 1 as an integer
+assign memory 2 as text
+set memory 1 to 32
+set memory 2 to Hello World
+if get memory 1 as an integer greater than 10 and get memory 1 as an integer does not equal 0 then print get memory 2 as text
+print get memory 1 as an integer
+```
+
+The header of `example.fnb` records 2 as the highest memory ID, and each slot's type travels in its assign opcode.
+
+Instructions:
+
+| Index | Opcode | Operands |
+| --- | --- | --- |
+| 0 | MEMORY\_ASSIGN\_INTEGER | 1 |
+| 1 | MEMORY\_ASSIGN\_TEXT | 2 |
+| 2 | MEMORY\_SET\_INTEGER | 1, 32 |
+| 3 | MEMORY\_SET\_TEXT | 2, text at offset 0 with length 11 |
+| 4 | IF | \[GREATER\_THAN\_INTEGER, slot 1, 10\] \[DOES\_NOT\_EQUAL\_INTEGER, slot 1, 0\] |
+| 5 | PRINT\_TEXT | 2 |
+| 6 | END | None |
+| 7 | PRINT\_INTEGER | 1 |
+
+Constant data holds `Hello World`. When the program runs, the first false condition in the IF jumps straight to END.
+
+Expected output:
+
+```
+Hello World
+32
+```
+
+Run it from source with `festina example.fest` or from FNB with `festina example.fnb`; add `--compile` to either for a native executable, or run `festina example.fnb --to-festl` to get `example.festl` back.
+
+## 10. Technical decisions
+
+| Component | Decision |
+| --- | --- |
+| Language name | Festina |
+| Binary format | FNB |
+| File extensions | .fest source, .festl literal source, .fnb binary |
+| Implementation | C |
+| Transpiler and compiler | Same executable |
+| LLVM integration | LLVM C API only, no C++ bridge |
+| JIT | LLVM ORC LLJIT |
+| AOT | LLVM native object generation |
+| Statement form | Verb first, with required connector words |
+| Declaration | `assign <slot> as <type>`, no size |
+| Literal or slot | `to` takes a literal or a value of the slot's type, read as `print` reads; `from` converts and reads sources |
+| Opcode categories | Lead, inner, dual |
+| First-word rule | An unknown or inner first word fails transpilation |
+| Opcode width | 16 bits |
+| Instruction header | 12 bytes |
+| Operand storage | Separate section of 8-byte operands |
+| Memory IDs | 32 bits |
+| Types | text, a number (an integer or a decimal), a boolean, a file, a thing, a group |
+| Text | UTF-8, grows as needed |
+| Boolean | 1 byte |
+| Default optimization | O2 |
+| Keyword resolution | Trie on the first word, then the verb's pattern |
+| Runtime dispatch | Opcode-indexed function table |
+| Type system | Declared or inferred, fixed until freed; ambiguous first values fail |
+| Memory management | Explicit assign, free and clear |
+| Comparisons | One opcode per English phrase |
+| Logical conjunction | `and`, short-circuit |
+| Output | `print` |
+| Comments | Own line, starting with `comment` |
+| Reverse transpilation | Supported, to .festl |
+| Execution targets | JIT and AOT |
+| Blocks | if … then one statement; several statements between start and end |
+| Transpilation | Two phases: .fest to .festl, then .festl to FNB |
+| Reading a slot | Name it in .fest; get … as \<type> in .festl |
+| Byte order | Little-endian; files start with the magic number FNB and a zero byte |
+| FNB verification | One pass over every .fnb file before any code generation |
+| Text literals | Single quotes; block quote … end quote for several lines, with $name interpolation |
+| Null | None; slots start at 0, empty text, false, no path, or an empty thing or group |
+| Slot states | Definite assignment, checked while transpiling and again by the FNB verifier; no run-time checks |
+| IDs for names | Numbers written as memory N are reserved first; names take the lowest unused IDs |
+| Escapes | None; a backslash is always literal. '' is an apostrophe inside single quotes, and $$ is a $ inside a block quote |
+| Case and indentation | Keywords and names ignore case; indentation only matters inside block quotes |
+| Files | A file slot is a handle, opened on first use in a compile-time mode and closed by free, clear or program end |
+| Write and append | write replaces a file, or writes at a handle's position; append adds to the end |
+| Paths | Working directory; \~/ and ../; / and \\ as separators on every platform |
+| Run-time failures | Stop with a message on standard error and exit code 1, after closing open files, unless an attempt catches the failure or on error handles it |
+| Comparing types | Integer with decimal as decimals; text in Unicode order; booleans by equality only; other mixes are compile errors |
+| Print format | A line break after each print; shortest round-trip decimals; things and groups as one-line JSON; no file printing |
+| Secure clear | Volatile memset; cleared slots stay in memory and zero old text when it grows |
+| Runtime library | libfestrt, linked into every compiled program and built into festina for JIT |
+| Error messages | file, line N: message; did-you-mean hints; up to 20 per run |
+| Loops | while … do, one statement or a start … end block |
+| Block labels | Optional; start \<label> … end \<label>, checked in phase 1 and dropped |
+| Arithmetic | add, subtract, multiply, divide; checked overflow and division by zero |
+| Input | set … from input or print from input, one line at a time; input remains tests for more |
+| Non-blocking blocks | without blocking, one statement or a block; in order inside, with non-blocking I/O |
+| Requests | open port, on request, and the \<property> for the current request |
+| Environment | get \<name> from env, as text, anywhere a value can be read |
+| Sharing between contexts | wait for \<label>; shared slots used only between lock and unlock, checked while transpiling; no nested locks |
+| Program end | Waits for unfinished non-blocking blocks; a failure in one stops the program unless on error handles it |
+| Non-blocking execution | LLVM coroutines; one event loop (epoll, kqueue, IOCP) and a file thread pool in libfestrt |
+| Responses | respond with a value, a file or a status, exactly once per request; set the http code and headers first |
+| Request properties | method, path, query, \<name> parameter, \<name> header, protocol, body, address, port; all text, empty when missing |
+| Ports | One on request block for every open port; requests run at the same time; serves until stopped |
+| HTTPS | Built in with Mbed TLS: open port N with certificate \<path> and key \<path>, PEM files reloaded when they change; a reverse proxy still works |
+| Environment names | Ignore case; missing reads as empty text; env has \<name> tests for one |
+| Databases | One at a time: connect to sqlite \<path> or postgres \<connection string>; query runs SQL |
+| Database libraries | SQLite's library and a built-in PostgreSQL client, both in libfestrt; PostgreSQL encrypted with Mbed TLS; an unencrypted remote connection needs --allow-unencrypted-postgres |
+| Values in SQL | Bound parameters, never pasted text |
+| Things and groups | a thing has named properties like a JavaScript object; a group holds values in order; a group owns its things |
+| Unsafe queries | unsafe query pastes values into SQL unchanged |
+| Properties | \<name> of \<thing>; each carries its own type, checked while running; missing reads as empty |
+| Extract | extract index \<number> of \<group> to \<slot> |
+| Looping over groups | for each \<type> in \<group>; this for the current item; stop loop \<label> |
+| Extract behavior | Removes the thing; later items move up |
+| Building groups | add, remove index, count of, position of … in; an added thing moves in and its slot keeps referring to it |
+| Connections | A second connect switches; disconnect closes early; queries need a connection on every path |
+| Query concurrency | PostgreSQL pool of 10 connections by default; SQLite one connection, in turn |
+| Query results | Failures stop the program; changed rows per context; new IDs through returning |
+| Random values | get random text, uuid, uuid7, number and decimal anywhere a value can be read; from the system's secure source, with no weaker fallback and no seed |
+| Random text characters | The 62 letters and digits; 22 or more characters for anything that guards an account |
+| Random number range | Whole bounds include both ends; decimal bounds, or get random decimal, give a decimal from A up to but not including B |
+| UUID versions | get random uuid is version 4; get random uuid7 is version 7, in order within a program |
+| TLS | Mbed TLS, statically linked into libfestrt (approved dependency); TLS 1.2 and 1.3; certificates checked against the system's trusted roots; one release line, upgraded on purpose |
+| Making requests | request \<method> \<address>, alone or after set … from; with $body and headers $headers; $name in a written address is percent-encoded, a whole-slot address is used as it is |
+| Request replies | A thing with status, body, error and \<name> header of; error statuses are replies; no reply gives status 0, or stops the program if the reply isn't stored; 30 seconds by default; up to 10 redirects, never https to http, headers dropped across hosts |
+| JSON | No keyword: from converts text to and from things and groups; objects are things, arrays are groups; null is left out; mixed arrays and bad JSON fail; sent as application/json; keys read without case, a clash fails |
+| PostgreSQL encryption | Remote: required and checked as sslmode=verify-full; local: encrypted when offered; sslmode and sslrootcert honoured; --allow-unencrypted-postgres for an unencrypted remote connection |
+| Compiling attempts | A check after each instruction that can fail, inside attempts only; no unwinding or setjmp; zero cost outside attempts |
+| Attempts | attempt start … end, with an optional label, or attempt \<statement> on one line |
+| Uncaught failures | on error, at most one per program, runs once per uncaught failure in its own context, with the for details; with it, the failed work ends and the program carries on |
+| Error details | if attempt \[label\] failed; message of attempt and line of attempt for an attempt; the message and the line inside on error |
+| Attempt scope | Every run-time failure in its own context, innermost first; not non-blocking blocks; no rollback; locks released; maybe-set slots; respond only after an attempt |
+| Responding | respond never fails: a gone client is ignored, a missing file is 404, an unreadable one 500 |
+| After an uncaught failure | With on error: request gets 500; wait for a failed block fails (catchable); main program's rest skipped, exit code 1 once nothing is left; Festina prints nothing itself |
+| Queries and requests in lines | query, unsafe query and request are dual, and inner after from or of; attempt and without blocking take start or a dual opcode other than if |

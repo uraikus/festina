@@ -1,101 +1,80 @@
 # Roadmap
 
-Open work only, shortest useful form. The reasoning behind every closed
-item lives in [decisions.md](decisions.md) (the numbered decision log,
-cited as `claude.md #N` throughout the repository) and
-[tests/CONTRACT.md](tests/CONTRACT.md) (what is verified, and how).
+Open work only. The reasoning behind every closed item is in [decisions.md](decisions.md).
 
-## Platforms
+## Build order
 
-Linux is the primary, fully verified target. macOS and Windows builds
-exist, compile, and type-check against real platform headers in CI —
-see [macos.md](macos.md) and [windows.md](windows.md) for exactly
-what's supported on each. What remains open:
+Each step is written specification first, tests second and implementation last.
 
-- **Audio playback on a real Mac and a real Windows machine, and
-  windowed mouse/keyboard/window behavior on a real Mac.** Each stays
-  behind an explicit opt-in env var (`FESTINA_ENABLE_MACOS_AUDIO`/
-  `_GRAPHICS`, `FESTINA_ENABLE_WINDOWS_AUDIO`) until confirmed on real
-  hardware. Windows windowing needs no hardware: the CI job opens a
-  real Win32 window and drives its mouse, keyboard, resize and close
-  handlers itself (see [windows.md](windows.md)).
+1. AOT native compilation.
+2. Benchmarks against equivalent C programs.
+3. Environment variables with `get … from env`.
+4. Non-blocking blocks, wait for, lock and unlock.
+5. Ports and `on request`.
+6. Databases: `connect` and `query` for SQLite and PostgreSQL, with things, groups and for each loops.
+7. Random values with `get random`, from the system's secure source.
+8. TLS with Mbed TLS: HTTP and HTTPS requests, HTTPS serving and encrypted PostgreSQL.
+9. Error handling with `attempt` and `on error`.
+10. Tasks with `define task` and `run`.
+11. Patterns with `define pattern` and `search for`.
+12. Splitting and joining text with `split … by` and `join … by`.
 
-Compiling to `wasm32-wasi` is supported and CI-verified — see
-[wasm.md](wasm.md) — and a compiled `.wasm` runs in a browser tab on
-this project's own WASI host (`runtime/wasm/browser.html`, verified in
-headless Chromium on every push). Graphics/audio are out of scope there
-permanently (WASI has no backend for either), and so, it turns out, is
-sanitizer coverage: `clang --target=wasm32-wasi -fsanitize=address` is
-rejected by the compiler outright, and the wasm32 compiler-rt package
-ships only `builtins` — no sanitizer runtime exists for the target.
-Nothing this project can work around, and nothing it needs to: every
-allocation the native sanitizer runs exercise is the same C source a
-wasm build compiles, whose entire `__wasi__` delta is non-allocating
-stubs. Nothing open here.
+Milestone 1 covers text, numbers, assign, set and print. Milestone 2 adds comparisons, conditionals, loops, arithmetic and input. Milestone 3 runs both JIT and AOT, ahead of the benchmarks. Milestone 4 adds environment variables, non-blocking blocks and request handling. Milestone 5 adds SQLite and PostgreSQL databases, and random values. Milestone 6 adds Mbed TLS, for HTTP requests, HTTPS serving and encrypted PostgreSQL. Milestone 7 adds error handling with attempt and on error.
 
-## Language & standard library
+## Backend
 
-- **Media formats** stay PNG/JPEG + WAV/MP3, deliberately: each new
-  format is a new system dependency for every machine that compiles a
-  media-using program. Revisit only with a concrete need.
-- **A raw byte-buffer type** — the *read* half of this shipped as
-  `blob.byteAt(i)`/`blob.slice(a, b)` (claude.md #272), on the type that
-  already is a file's bytes, rather than as a new primitive. What is
-  still open is the **write** half: `[i] =` assignment into a mutable,
-  indexable buffer, for binary protocol and data construction. Still
-  unmotivated — nothing in the repository needs it, and the case that
-  motivated the read half (a lexer carrying non-ASCII bytes through) is
-  answered. `blob.slice` answering `text` rather than a blob is the
-  deliberate part: a blob is a *file*, carrying its own path, so a slice
-  of one has no path to carry.
+Open work in `src/compiler/` and `src/runtime/`:
 
-## Memory model
+- **Out of memory.** The `out of memory.` failure has no test; it needs an allocator that can be made to fail.
+- **Input line length.** `set … from input` reads a whole line into memory, with no limit, and a file is read whole the same way.
+- **Text that isn't UTF-8.** Input and files are taken as they come. Decide one rule for both: refuse, or pass through.
+- **File failures without tests.** Permission denied, a path that is a folder, and `~/` through a running program.
+- **Windows.** The runtime's file calls are POSIX; Windows needs its own.
 
-Automatic reclamation is escape analysis plus reference counting.
-Most managed types (`struct`/`arr[T]`/`map[T]`/`ascii`/`img`/`aud`/
-`regex`/`blob`/`http`/`url`/`socket`/table rows) carry a refcount
-header;
-`text` is the exception — it has no header at all and is instead
-copied on alias and freed outright — a live `text` pointer can be a
-heap buffer, a bare `.rodata` literal, a borrowed environ pointer or an
-X11 stack buffer, and a header would have to be valid for all four. Reference cycles are collected by trial
-deletion, with `free`/`delete` as the manual override. What remains
-open:
+## Reverse transpilation
 
-- **Cycle trials are synchronous and per-release** — every
-  still-referenced release of a cycle-capable type walks the value's
-  reachable subgraph. Fine for ordinary object graphs (20k dropped
-  21-node *disjoint* cycles in ~34 ms) — but the case that number
-  never tested, *shared* structure under repeated release-while-live
-  churn, measures a real, cleanly linear cost specifically tied to
-  sharing rather than to total node count:
-  a shared ring costs ~9-10x a disjoint one at the same total node/
-  iteration count, scaling linearly in both ring size and iteration
-  count. The classic deferred-root buffer is the known optimization,
-  now motivated by measurement rather than assumption. Still
-  deliberately not started: the real algorithm needs the *free* path of
-  every cyclic release wrapper to become buffering-aware too (a
-  still-buffered node hitting refcount zero can't be freed immediately
-  without leaving a dangling pointer in the pending-roots buffer) — new
-  correctness-critical surface in code every struct/arr/map-using
-  Festina program runs through, and batching still trades lower
-  amortized CPU for higher peak memory (collection is delayed). Earns
-  its own dedicated round: a fresh plan, and ASan/LeakSanitizer-under-
-  stress verification of the deferred-free "zombie" path specifically.
-- **Text globals are not freed at process exit** — deliberate: they are
-  reachable until exit, LeakSanitizer agrees, and freeing them would be
-  exit-time busywork.
+`src/transpiler/reverse.c` writes .festl for every opcode built so far. Open:
 
-## Deliberate behavior (documented, not planned work)
+- **Debug metadata.** FNB carries no names or comments yet, so none come back (specification.md 8).
+- Each later opcode needs its line in `reverse.c`, and a line in `tests/cases/reverse.fest`.
 
-- **Array indexing is not bounds-checked** — a performance choice, see
-  [api.md](api.md#indexing-is-not-bounds-checked).
-- **`keyDown` auto-repeats while held** (that is how text entry works);
-  a held key still fires exactly one `keyUp`. Track held keys yourself
-  for edge-triggered input.
-- **`regex(pattern, flags)` is memoized per call site** — the runtime
-  compares the actual pattern+flags against the site's last
-  compilation, so a repeated pattern costs what a literal does (~24x
-  cheaper than recompiling) and a changed one recompiles. One site
-  *alternating* patterns still recompiles per change — see
-  [api.md](api.md#literals-are-compiled-once-regex-is-memoized-per-call-site).
+## Type inference
+
+Open work in `src/transpiler/types.c`:
+
+- **Values from later features.** `get … from env`, `get random …`, `query`, `request`, `index … of`, `<name> of …`, `the …`, `this …`, `count of` and `from file` are left untyped. Each needs its type rule when its feature is built.
+- **Group item types.** `a group of <type>` is accepted without checking or recording the item type.
+- **Lookups.** Names and live slots are found by linear search. Measure on a real program before replacing them with a hash table.
+
+## Phase 1
+
+`src/transpiler/phase1.c` writes `assign`, `set … to`, `set … from`, `print`, arithmetic, `write`, `append`, `free`, `clear`, `if`, `else`, `while` and their blocks. Everything else fails with "can't be transpiled yet" until its step:
+
+- `for each` and `stop loop`.
+- The conditions `input remains`, `env has`, `has`, `is empty` and `attempt … failed`.
+- `print from input`, and values from later features (see Type inference).
+- `set <name> of <thing>` and `set the …`.
+- `a group of <type>`.
+
+## Phase 2 and FNB
+
+`src/transpiler/phase2.c` compiles `assign`, `set`, `print`, arithmetic, `write`, `append`, `free`, `clear`, `set … from input`, `if`, `else` and `while` for text, integers, decimals, booleans and files. Open:
+
+- Things and groups, and every other statement, fail with "can't be compiled yet" until their steps.
+- Debug metadata (names, comments and source locations) is not written; the header marks it absent.
+- Identical text constants are stored once per use. Share them if file size ever matters.
+- Lock checks and the one-response check (5.5) arrive with the opcodes they concern.
+- A condition with more than 21,845 comparisons has its message but no test.
+- Phase 2 copies text from the source as it stands, so a source file that isn't UTF-8 makes a .fnb file the loader rejects. Phase 1 should report the line instead.
+
+## Beta on the Archtelos server
+
+A beta is deployed to the Archtelos server as soon as one runs. Which milestones it needs is still open; request handling, in milestone 4, is the least a server needs.
+
+## Documentation site
+
+festina.archtelos.com is served from `docs/`, which holds only the domain setting. It needs pages for this language before the branch is merged into main.
+
+## Open questions
+
+- **Version number.** The restarted language has no version yet. The previous language reached 0.44; the first release of this one needs a number that can't be mistaken for it.

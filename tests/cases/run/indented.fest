@@ -1,0 +1,10 @@
+assign $n as a number
+while $n less than 2 do start
+if $n equals 0 then start
+		print block quote
+		  n is
+		    $n
+		  end quote
+end
+      add 1 to $n
+end

@@ -1,0 +1,9 @@
+blocks.fest, line 1: "else" has no "if" before it.
+blocks.fest, line 2: "end" has no "start" to close.
+blocks.fest, line 4: "end two" doesn't match "start one" on line 3.
+blocks.fest, line 5: "then" can't be a block label.
+blocks.fest, line 7: "start" takes one label at most.
+blocks.fest, line 10: the label "outer" is already used by the block on line 9.
+blocks.fest, line 14: "end" doesn't match "start named" on line 13.
+blocks.fest, line 16: "end named" doesn't match "start" on line 15.
+blocks.fest, line 17: "start" has no "end".
