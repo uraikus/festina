@@ -809,6 +809,24 @@ Asked for: go ahead with `--compile`, with the runtime as a static library besid
 
 **Not covered.** A link that fails has its message but no test. The valgrind report inside LLVM is not chased further. Windows and macOS need their own ways to find the executable's folder and start the linker. The executable links the C library dynamically. There is no way yet to choose the optimization level or to build for another platform.
 
+414. BUILD STEP 16: BENCHMARKS AGAINST C
+
+Asked for: go ahead with the benchmarks.
+
+**What was built.** `benchmarks/` holds six programs, each written in Festina and in C as a C programmer would write it. `scripts/bench.sh` builds `festina` and its runtime optimized and without sanitizers, compiles each pair, stops unless they print the same output, and prints the best of three runs for the C program, the compiled Festina program, and the Festina program run from source. `benchmarks/README.md` holds the method and the results.
+
+**Results on this machine** (2-core Xeon at 2.3 GHz, gcc 13.3, LLVM 18.1), compiled Festina over C: `collatz` 1.5x, `pi` 1.0x, `text` 1.1x, `lines` 1.0x, `files` 7.1x. Running from source adds 15 to 70 ms.
+
+**Found: growing text was quadratic, and is fixed.** `set $text to` a block quote that starts with `$text` built the whole text again each time, so 20,000 appends already took 12 times as long as C, and two million would not have finished. The compiler now sees that the text starts with the slot's own text and never reads it again, and appends the rest in place. The same benchmark is now at 1.1x. A text that reads itself twice, or doesn't start with itself, takes the old path. A case with each form was written first and passes before and after the change, so what the program prints didn't move.
+
+**Found: the integer gap is the overflow checks.** To test that explanation and not assume it, the C program was given the same checks with the compiler's overflow builtins: it took 821 ms with gcc and about 695 ms with clang, either side of Festina's 769 ms, against 518 ms unchecked. The checks stay: a wrong sum is worse than a slower one.
+
+**Found: small file writes are seven times slower than C's.** This is decision 411's choice to write files straight through, measured. It is left as it is here and put to the user, because a buffer changes what is on disk if the machine loses power mid-program.
+
+**Not a test.** Timings aren't checked in CI, where they would vary too much to mean anything. `scripts/test.sh` checks only that each benchmark still compiles and has its C twin.
+
+**Limits.** Six small programs on one two-core machine show where time goes; they aren't a claim about programs in general. Nothing measures memory use, a long-running server, or text comparison.
+
 ## Questions settled while the specification was drafted
 
 Every question raised during drafting, by topic, with where its answer lives in specification.md.

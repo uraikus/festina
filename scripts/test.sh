@@ -231,5 +231,20 @@ if [ "$status" != 1 ] || [ -e build/cases/alone/hello ] ||
     cat build/cases/alone/out
     failed=$((failed + 1))
 fi
+
+# The benchmark programs are timed by scripts/bench.sh, not here, but they
+# must still be programs this build accepts.
+mkdir -p build/cases/benchmarks
+for source in benchmarks/*.fest; do
+    name="$(basename "$source" .fest)"
+    count=$((count + 1))
+    cp "$source" "build/cases/benchmarks/$name.fest"
+    if ! (cd build/cases/benchmarks && ../../festina "$name.fest" --save-fnb --no-run) \
+        >"build/cases/benchmarks/$name.out" 2>&1 || [ ! -f "benchmarks/$name.c" ]; then
+        echo "benchmark $name: doesn't compile, or has no C twin"
+        cat "build/cases/benchmarks/$name.out"
+        failed=$((failed + 1))
+    fi
+done
 echo "$count cases, $failed failed"
 [ "$failed" = 0 ]

@@ -1443,7 +1443,7 @@ Each handler receives a context holding the LLVM context, module and IR builder;
 
 Slots are logical allocations. The implementation tracks each slot's size, current length, type, assignment state, alignment and ownership. LLVM may keep a slot's value in registers, except for slots that are ever cleared (6.4).
 
-Each `assign` gets a stack allocation in the program's function: 8 bytes for an integer or a decimal, 1 for a boolean, and for text a record of its buffer, its length in bytes and its capacity, which `libfestrt` grows as needed. A slot starts at its default value (3.3). Text still assigned when the program ends is released.
+Each `assign` gets a stack allocation in the program's function: 8 bytes for an integer or a decimal, 1 for a boolean, and for text a record of its buffer, its length in bytes and its capacity, which `libfestrt` grows as needed. A slot starts at its default value (3.3). Text that is set to its own value followed by more, as in a block quote that starts with `$text`, grows in place, so building text a piece at a time in a loop takes time in proportion to the text, not to its square. Text still assigned when the program ends is released.
 
 ### 6.4 Secure clear
 

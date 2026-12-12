@@ -225,11 +225,10 @@ static void append(CompilerContext *ctx, LLVMValueRef text, unsigned type, LLVMV
     }
 }
 
-/* Builds the text of the parts in operands[first..] into a temporary. */
-static LLVMValueRef build_parts(CompilerContext *ctx, const FnbInstruction *instruction,
-                                size_t first)
+/* Appends the parts in operands[first..] to `text`. */
+static void append_parts(CompilerContext *ctx, const FnbInstruction *instruction, size_t first,
+                         LLVMValueRef text)
 {
-    LLVMValueRef text = temporary_text(ctx);
     for (size_t i = first; i + 1 < instruction->operand_count; i += 2) {
         uint64_t kind = fnb_operand(instruction, i);
         uint64_t value = fnb_operand(instruction, i + 1);
@@ -244,6 +243,14 @@ static LLVMValueRef build_parts(CompilerContext *ctx, const FnbInstruction *inst
             append(ctx, text, (unsigned)kind, load(ctx, slot_of(ctx, value), (unsigned)kind), NULL);
         }
     }
+}
+
+/* Builds the text of the parts in operands[first..] into a temporary. */
+static LLVMValueRef build_parts(CompilerContext *ctx, const FnbInstruction *instruction,
+                                size_t first)
+{
+    LLVMValueRef text = temporary_text(ctx);
+    append_parts(ctx, instruction, first, text);
     return text;
 }
 
@@ -385,8 +392,22 @@ static void compile_read_file(CompilerContext *ctx, const FnbInstruction *instru
 
 static void compile_set_text_parts(CompilerContext *ctx, const FnbInstruction *instruction)
 {
-    /* The text is built apart from the slot, which may be one of its parts. */
-    Slot *slot = slot_of(ctx, fnb_operand(instruction, 0));
+    uint64_t target = fnb_operand(instruction, 0);
+    Slot *slot = slot_of(ctx, target);
+    /* Text that starts with the slot's own text and never reads it again
+     * is an append: the rest is added in place, so a loop that grows text
+     * a piece at a time doesn't copy the whole of it each time round. */
+    bool grows = fnb_operand(instruction, 1) == FNB_TEXT && fnb_operand(instruction, 2) == target;
+    for (size_t i = 3; grows && i + 1 < instruction->operand_count; i += 2) {
+        grows = !(fnb_operand(instruction, i) == FNB_TEXT &&
+                  fnb_operand(instruction, i + 1) == target);
+    }
+    if (grows) {
+        append_parts(ctx, instruction, 3, storage_of(ctx, slot, FNB_TEXT));
+        return;
+    }
+    /* Otherwise the text is built apart from the slot, which may be one of
+     * its parts. */
     LLVMValueRef text = build_parts(ctx, instruction, 1);
     CALL(ctx, "festrt_text_move", nothing(ctx), storage_of(ctx, slot, FNB_TEXT), text);
 }

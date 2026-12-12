@@ -162,6 +162,8 @@ the section that answers it.
 | `src/compiler/` | The backend on LLVM's C API: `codegen.c` (the opcode-indexed handler table and LLVM IR, 6.1 to 6.4), `run.c` (ORC LLJIT, O2, native executables with `--compile`, and the checks of `festina doctor`, 6.5 and 7) |
 | `src/main.c` | The `festina` command (7) |
 | `tests/` | The test suite: `check.h` (the harness), `test_lexer.c`, `test_registry.c`, `test_first_word.c`, `test_variables.c`, `test_types.c`, `test_phase1.c`, `test_phase2.c`, `test_fnb_load.c`, `test_runtime.c`, `test_blocks.c`, `test_flow.c`, `test_reverse.c`; `cases/` holds end-to-end programs, each `name.fest` with the `name.festl` (and, as `name.fnbhex`, the .fnb bytes) or the `name.errors` it must give; `cases/run/` holds programs that are run, each `name.fest` with the `name.out` it must print, its input in `name.in`, and the failure it must end with in `name.err` (`name.fnberr` when run from .fnb) |
+| `benchmarks/` | Programs written in Festina and in C, with the method and results in `README.md` |
+| `scripts/bench.sh` | Builds and times the benchmarks; not part of the tests |
 | `scripts/test.sh` | Finds LLVM, builds `build/festina`, `build/libfestrt.a` and the tests, and runs the unit tests, `festina doctor` and the cases |
 | `.github/workflows/ci.yml` | Runs the tests with gcc and sanitizers, and with clang |
 | `docs/` | The documentation site's domain setting (festina.archtelos.com) |

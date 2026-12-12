@@ -14,6 +14,10 @@ All notable changes to Festina are tracked here. Dates are in
   decisions behind it are entries 289 onward of
   [decisions.md](decisions.md). Source files are `.fest`, literal
   source `.festl`, and compiled FNB files `.fnb`.
+- **Growing text is fast** (decisions.md #414): setting text to its
+  own value followed by more now adds to it in place. Building a long
+  text a piece at a time took time in proportion to the square of its
+  length, and now takes time in proportion to its length.
 - **Assigning a slot that is already assigned is an error**
   (decisions.md #410): free or clear it first.
 
@@ -69,6 +73,9 @@ All notable changes to Festina are tracked here. Dates are in
   write-only, read-write or append-only to match how the program uses
   it. Failures name the file and the reason, such as
   `can't read notes.txt: it doesn't exist.`
+- **Benchmarks** (decisions.md #414): `scripts/bench.sh` times six
+  programs against the same programs in C; `benchmarks/README.md` has
+  the results.
 - **Native executables** (decisions.md #413):
   `festina program.fest --compile` builds a standalone executable
   beside the program, from .fest, .festl or .fnb. It needs no Festina

@@ -1,0 +1,13 @@
+comment Writing a file through a handle, a small piece at a time, and
+comment reading it back whole.
+assign $out as a file
+set $out to bench_files.txt
+assign $i as an integer
+while $i less than 1000000 do start
+    write $i to $out
+    add 1 to $i
+end
+free $out
+assign $back as text
+set $back from file bench_files.txt
+if $back greater than '0' then print written and read

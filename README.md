@@ -76,6 +76,7 @@ build/festina hello.fest --to-festl    # writes hello.festl
 build/festina hello.fnb --to-festl     # writes hello.festl back from a compiled program
 build/festina hello.fest --compile     # builds the executable ./hello, which needs no Festina to run
 build/festina hello.fest --save-fnb --no-run    # writes hello.fnb
+scripts/bench.sh                       # times the benchmarks against C
 ```
 
 ```
@@ -97,6 +98,7 @@ hello.fest, line 3: $counter is a number but received text.
 | **Design decision log** | [decisions.md](decisions.md) |
 | **Roadmap** | [todo.md](todo.md) |
 | **Changelog** | [CHANGELOG.md](CHANGELOG.md) |
+| **Benchmarks against C** | [benchmarks/README.md](benchmarks/README.md) |
 | **Working instructions for agents** | [claude.md](claude.md) |
 
 ## Design philosophy
