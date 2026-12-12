@@ -183,6 +183,121 @@ int32_t festrt_text_compare(const char *a, uint64_t a_length, const char *b, uin
     return a_length < b_length ? -1 : a_length > b_length ? 1 : 0;
 }
 
+/* ---- Groups ---- */
+
+static size_t item_size(const FestGroup *group)
+{
+    return group->item == 1 ? sizeof(FestText) : group->item == 4 ? 1 : 8;
+}
+
+void festrt_group_assign(FestGroup *group, uint32_t item)
+{
+    festrt_group_free(group);
+    group->item = item;
+}
+
+/* Room for one more item; returns where it goes. */
+static void *group_grow(FestGroup *group)
+{
+    size_t size = item_size(group);
+    if (group->count == group->capacity) {
+        uint64_t capacity = group->capacity ? group->capacity * 2 : 8;
+        void *items = capacity > SIZE_MAX / size ? NULL : realloc(group->items, capacity * size);
+        if (items == NULL) {
+            fail(0, "the program ran out of memory.");
+        }
+        group->items = items;
+        group->capacity = capacity;
+    }
+    return (char *)group->items + group->count++ * size;
+}
+
+void festrt_group_add_text(FestGroup *group, const char *data, uint64_t length)
+{
+    if (group->item != 1) {
+        return;
+    }
+    /* The text may be one of the group's own items, which growing moves. */
+    FestText copy = {NULL, 0, 0};
+    festrt_text_set(&copy, data, length);
+    memcpy(group_grow(group), &copy, sizeof copy);
+}
+
+void festrt_group_add_bits(FestGroup *group, uint64_t bits)
+{
+    if (group->item == 4) {
+        *(unsigned char *)group_grow(group) = bits != 0;
+    } else if (group->item != 1) {
+        memcpy(group_grow(group), &bits, sizeof bits);
+    }
+}
+
+int64_t festrt_group_count(const FestGroup *group)
+{
+    return (int64_t)group->count;
+}
+
+void festrt_group_remove(FestGroup *group, int64_t place, uint32_t location)
+{
+    if (place < 1 || (uint64_t)place > group->count) {
+        char message[128];
+        snprintf(message, sizeof message, "the group has no item %lld: it holds %llu.",
+                 (long long)place, (unsigned long long)group->count);
+        fail(location, message);
+    }
+    size_t size = item_size(group);
+    char *at = (char *)group->items + ((uint64_t)place - 1) * size;
+    if (group->item == 1) {
+        festrt_text_free((FestText *)(void *)at);
+    }
+    memmove(at, at + size, (size_t)(group->count - (uint64_t)place) * size);
+    group->count--;
+}
+
+bool festrt_group_next(const FestGroup *group, int64_t *index, void *item, uint32_t held)
+{
+    if (group->item != held || *index < 0 || (uint64_t)*index >= group->count) {
+        return false;
+    }
+    const char *at = (const char *)group->items + (uint64_t)*index * item_size(group);
+    if (group->item == 1) {
+        festrt_text_copy(item, (const FestText *)(const void *)at);
+    } else {
+        memcpy(item, at, item_size(group));
+    }
+    (*index)++;
+    return true;
+}
+
+void festrt_group_free(FestGroup *group)
+{
+    if (group->item == 1) {
+        FestText *texts = group->items;
+        for (uint64_t i = 0; i < group->count; i++) {
+            festrt_text_free(&texts[i]);
+        }
+    }
+    free(group->items);
+    group->items = NULL;
+    group->count = 0;
+    group->capacity = 0;
+}
+
+void festrt_group_clear(FestGroup *group)
+{
+    if (group->item == 1) {
+        FestText *texts = group->items;
+        for (uint64_t i = 0; i < group->count; i++) {
+            festrt_text_clear(&texts[i]);
+        }
+    }
+    volatile char *bytes = group->items;
+    for (uint64_t i = 0; i < group->capacity * item_size(group); i++) {
+        bytes[i] = 0;
+    }
+    festrt_group_free(group);
+}
+
 void festrt_print_text(const char *data, uint64_t length)
 {
     if (length > 0) {

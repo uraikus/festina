@@ -214,7 +214,7 @@ A slot is printed only when the slot reference is the whole value, and single qu
 | a decimal | The shortest form that reads back as the same number: `0.1`, `3.5`, and `32` for a whole value; values of 1e21 and above, and values below 0.000001, use scientific notation, such as `1.5e+25` and `2.5e-7` |
 | a boolean | `true` or `false` |
 | a thing | Compact JSON on one line, properties in the order they were first set: `{"id":1,"name":"Ann"}` |
-| a group | A compact JSON array on one line: `[{"id":1},{"id":2}]` |
+| a group | A compact JSON array on one line: `[{"id":1},{"id":2}]`, or `["Ann","Bob"]`, `[1,2.5]` and `[true,false]` for a group of plain values. Text is written as a JSON string, with `"`, `\` and control characters escaped; a decimal that is not a finite number is written as `null` |
 | a file | A compile error, since it could mean the path or the contents |
 
 ### 3.8 Files
@@ -359,6 +359,17 @@ while $count less than 5 do start counting
     add 1 to $count
 end counting
 ```
+
+**Leaving a loop early.** `stop loop` leaves the innermost loop at once, and the program carries on after the loop's end. `stop loop <label>` leaves the loop that carries the label, which is how a loop inside another ends the outer one. Both work in `while` loops and in `for each` loops (3.19).
+
+```
+while $count less than 100 do start counting
+    add 1 to $count
+    if $count equals 5 then stop loop counting
+end counting
+```
+
+A `stop loop` must sit inside the loop it leaves, in the same context: a non-blocking block, an `on request` block or an `on route` block runs on its own, so it can't end a loop around it. Where a loop stops, every slot must be as it was when the loop began: a slot assigned inside the loop is freed before the `stop loop`, and one the loop freed is assigned again. A lock taken inside the loop is given back before the `stop loop` too. A non-blocking block started inside the loop may still be running after a stop, so the lines after the loop treat it as possibly running.
 
 Definite assignment covers loops: a slot's state at the end of the loop body must match its state at the start, so the transpiler never has to guess how many times the body ran. A slot assigned inside the body must be freed or cleared before the body ends, and a slot assigned before the loop can't be left freed by it. A slot the body frees and assigns again keeps its type.
 
@@ -650,7 +661,16 @@ Each property carries its own type, like a JavaScript object, which makes proper
 
 From a database, integer columns become integers, real and numeric columns become decimals, booleans stay booleans, and every other type, dates included, becomes text. A NULL leaves the property missing.
 
-**Looping over a group.** `for each <type> in <group> do <statement>`, or `do start` … `end`, runs once per item, in order. Inside, `this <property>` reads the current thing's property and `this index` its position, counting from 1, the way `the` reads the current request inside `on request`.
+**Looping over a group.** `for each <type> in <group> do <statement>`, or `do start` … `end`, runs once per item, in order. The type is the one the group holds. Over a group of plain values, `this` reads the current item and `this index` its position, counting from 1. `this` and `this index` can be read anywhere a slot can, and they exist only inside the loop. `this` is the loop's own copy of the item, so setting it changes the copy and not the group.
+
+```
+for each text in $names do start
+    print this index
+    print this
+end
+```
+
+Over a group of things, `this <property>` reads the current thing's property, the way `the` reads the current request inside `on request`.
 
 ```
 assign $user_index as an integer
@@ -664,9 +684,9 @@ extract index $user_index of $group to $user
 free $group
 ```
 
-`stop loop <label>` leaves the labeled loop at once, and a bare `stop loop` leaves the innermost one; both work in `while` loops too. In nested loops, `this` means the innermost loop's item, and `this index` always means the position. Changing a group while looping over it, such as extracting from it, is a compile error, so find the position inside the loop and extract afterwards. A slot set only inside a loop might never be set, so definite assignment needs it assigned before the loop, as `$user_index` is here.
+`stop loop <label>` leaves the labeled loop at once, and a bare `stop loop` leaves the innermost one (3.12). In nested loops, `this` means the innermost loop's item, and `this index` always means the position. Changing a group while looping over it, such as adding to it, removing from it, extracting from it, freeing it or clearing it, is a compile error, so find the position inside the loop and change the group afterwards. That holds for a non-blocking block inside the loop too. The loop reads the group afresh each time round, so an item that another context adds while the loop waits is reached as well. Each time round, the loop gives `this` and `this index` their values, so a non-blocking block that reads them shares them with the loop, under the rules for sharing (3.15). A slot set only inside a loop might never be set, so definite assignment needs it assigned before the loop, as `$user_index` is here.
 
-**Building groups.** `assign $names as a group` starts an empty group, and `assign $user as a thing` a thing with no properties; these are their default values. `add <value> to <group>` puts an item at the end. `add` also does arithmetic, but the transpiler knows each slot's type, so `add 1 to $count` adds and `add Bob to $names` appends. `remove index <number> of <group>` deletes and frees an item, and the items after it move up. `count of <group>` gives the number of items anywhere a number can go.
+**Building groups.** `assign $names as a group` starts an empty group, and `assign $user as a thing` a thing with no properties; these are their default values. `add <value> to <group>` puts an item at the end. `add` also does arithmetic, but the transpiler knows each slot's type, so `add 1 to $count` adds and `add Bob to $names` appends. `remove index <number> of <group>` deletes and frees an item, and the items after it move up; the number counts from 1 and is a whole number or an integer slot, and a place the group doesn't have fails while running. `count of <group>` gives the number of items anywhere a number can go. A group takes its items one at a time, so `set` can't give a group a value.
 
 ```
 assign $names as a group
@@ -686,7 +706,7 @@ print position of $user in $users
 
 As with `index … of`, reading `$user` after `$users` is freed is a compile error, and `extract` takes the thing back out.
 
-**Item types.** A group holds one type, set by its first item or declared with `assign $names as a group of text`; adding another type is a compile error, and a query always gives a group of things. The word after `each` names the item type and must match the group's, so `this` always has a known type: for things, `this <property>` reads a property, and for other types `this` alone is the value.
+**Item types.** A group holds one type, set by its first item or declared with `assign $names as a group of text`; adding another type is a compile error, and a query always gives a group of things. The type after `of` is `text`, `integers`, `decimals`, `booleans`, `things` or `groups`, and the singular works too. What `add` takes is a slot of the group's type or a literal: a whole number can go into a group of decimals, and any literal is text to a group of text, so `add 42 to $names` adds the text `42`. A group of plain values prints as a JSON array of them, such as `["Ann","Bob"]` (3.7). The word after `each` names the item type and must match the group's, so `this` always has a known type: for things, `this <property>` reads a property, and for other types `this` alone is the value.
 
 ```
 for each text in $names do print this
@@ -1158,9 +1178,9 @@ Every opcode belongs to one of three categories, set by where it may appear in a
 | \<thing> has \<name> | A condition; HAS\_PROPERTY inside an IF or WHILE |
 | extract index \<number> of \<group> to \<slot> | One opcode, GROUP\_EXTRACT |
 | for each \<type> in \<group> do \<statement> | One opcode, FOR\_EACH, closed by END; the statement may be start |
-| this \<property>, this index | GET\_PROPERTY on the current item; LOOP\_INDEX |
+| this, this \<property>, this index | Reads of the two slots the loop gives its item and its index (5.6); GET\_PROPERTY on the item for a property |
 | stop loop, stop loop \<label> | One opcode, STOP\_LOOP, naming the loop |
-| add \<value> to \<group> | One opcode, GROUP\_ADD |
+| add \<value> to \<group> | One opcode, GROUP\_ADD, typed by the value |
 | remove index \<number> of \<group> | One opcode, GROUP\_REMOVE |
 | count of \<group> | An integer; GROUP\_COUNT |
 | position of \<thing> in \<group> | An integer; GROUP\_POSITION |
@@ -1333,7 +1353,7 @@ This is the master list of FNB opcodes; the dispatch table and every example fol
 | Output | PRINT\_TEXT, PRINT\_TEXT\_CONSTANT, PRINT\_TEXT\_PARTS, PRINT\_INTEGER, PRINT\_DECIMAL, PRINT\_BOOLEAN, PRINT\_THING, PRINT\_GROUP |
 | Files | WRITE\_TEXT and APPEND\_TEXT, each with one per other writable type and taking a literal path or a file slot; READ\_FILE\_TEXT |
 | Memory | MEMORY\_FREE, MEMORY\_CLEAR |
-| Control | IF, WHILE, FOR\_EACH, ELSE, END, STOP\_LOOP, LOOP\_INDEX |
+| Control | IF, WHILE, FOR\_EACH, ELSE, END, STOP\_LOOP |
 | Comparison | EQUALS, DOES\_NOT\_EQUAL, GREATER\_THAN, LESS\_THAN, GREATER\_EQUAL and LESS\_EQUAL, each typed (GREATER\_THAN\_INTEGER, EQUALS\_TEXT, …); used only inside an IF or WHILE |
 | Arithmetic | ADD, SUBTRACT, MULTIPLY and DIVIDE, each typed (ADD\_INTEGER, DIVIDE\_DECIMAL, …) |
 | Input | READ\_INPUT\_TEXT, READ\_INPUT\_INTEGER, READ\_INPUT\_DECIMAL, READ\_INPUT\_BOOLEAN, PRINT\_INPUT\_LINE; INPUT\_REMAINS inside an IF or WHILE |
@@ -1358,15 +1378,16 @@ This is the master list of FNB opcodes; the dispatch table and every example fol
 | Output | 0x04 | PRINT\_TEXT 1, PRINT\_TEXT\_CONSTANT 2, PRINT\_TEXT\_PARTS 3, PRINT\_INTEGER 4, PRINT\_DECIMAL 5, PRINT\_BOOLEAN 6, PRINT\_THING 7, PRINT\_GROUP 8 |
 | Files | 0x05 | The operation in the high four bits (WRITE 1, APPEND 2, READ\_FILE 3) and the value's type code in the low four: WRITE\_TEXT is 0x0511, APPEND\_BOOLEAN 0x0524 and READ\_FILE\_TEXT 0x0531 |
 | Memory | 0x06 | MEMORY\_FREE 1, MEMORY\_CLEAR 2 |
-| Control | 0x07 | IF 1, WHILE 2, FOR\_EACH 3, ELSE 4, END 5, STOP\_LOOP 6, LOOP\_INDEX 7 |
+| Control | 0x07 | IF 1, WHILE 2, FOR\_EACH 3, ELSE 4, END 5, STOP\_LOOP 6 |
 | Comparison | 0x08 | The comparison in the high four bits (EQUALS 1, DOES\_NOT\_EQUAL 2, GREATER\_THAN 3, LESS\_THAN 4, GREATER\_EQUAL 5, LESS\_EQUAL 6) and the type code in the low four: GREATER\_THAN\_INTEGER is 0x0832. Booleans have only EQUALS and DOES\_NOT\_EQUAL |
 | Arithmetic | 0x09 | ADD\_INTEGER 1, ADD\_DECIMAL 2, SUBTRACT\_INTEGER 3, SUBTRACT\_DECIMAL 4, MULTIPLY\_INTEGER 5, MULTIPLY\_DECIMAL 6, DIVIDE\_INTEGER 7, DIVIDE\_DECIMAL 8 |
 | Input | 0x0A | READ\_INPUT\_TEXT 1, READ\_INPUT\_INTEGER 2, READ\_INPUT\_DECIMAL 3, READ\_INPUT\_BOOLEAN 4, PRINT\_INPUT\_LINE 5, INPUT\_REMAINS 6 |
 | Environment | 0x0B | ENV\_HAS 1 |
 | Concurrency | 0x0C | NONBLOCKING 1, WAIT 2, LOCK 3, UNLOCK 4 |
 | Network | 0x0D | OPEN\_PORT 0x01, ON\_REQUEST 0x02, SET\_STATUS 0x05, SET\_HEADER 0x06; RESPOND\_TEXT 0x11, RESPOND\_TEXT\_CONSTANT 0x12, RESPOND\_TEXT\_PARTS 0x13, RESPOND\_INTEGER 0x14, RESPOND\_DECIMAL 0x15 and RESPOND\_BOOLEAN 0x16, each 0x0910 above the PRINT opcode for the same value; RESPOND\_FILE 0x19, RESPOND\_STATUS 0x1A; ON\_ROUTE 0x03, USE\_ROUTE 0x04 |
+| Things and groups | 0x0E | GROUP\_ADD\_ plus the type of the value, numbered by type code: GROUP\_ADD\_TEXT is 0x0E01 and GROUP\_ADD\_BOOLEAN 0x0E04; GROUP\_REMOVE 0x11, GROUP\_COUNT 0x12 |
 
-The other families get their numbers when they are built.
+The other families, and the rest of this one, get their numbers when they are built.
 
 **Operands.** Each of these instructions takes the operands listed, in order:
 
@@ -1392,12 +1413,21 @@ The other families get their numbers when they are built.
 | The RESPOND opcodes for a value | As the PRINT opcode for the same value |
 | RESPOND\_FILE | The path, as a text constant |
 | ELSE, END | None |
+| MEMORY\_ASSIGN\_GROUP | The slot; flag bits 8 to 11 hold the type code of what the group holds |
+| PRINT\_GROUP | The group's slot |
+| GROUP\_ADD\_… | The group's slot, then the value: a slot of the opcode's type; a constant, with the constant flag; or, for text, text from the environment or the request |
+| GROUP\_REMOVE | The group's slot, then the place: an integer slot, or a constant with the constant flag |
+| GROUP\_COUNT | The integer slot that takes the count, then the group's slot |
+| FOR\_EACH | The group's slot, the slot the loop gives each item, and the slot it gives the item's index; flag bits 8 to 11 hold the type code of the items; closed by END |
+| STOP\_LOOP | The index of the WHILE or FOR\_EACH instruction of the loop it leaves |
 
 A part's first operand is its kind: 0 for a text constant, or the type code of a slot whose value is converted to text. Its second is the constant or the slot. A `set … to` that puts an integer slot into a decimal slot is CONVERT\_INTEGER\_TO\_DECIMAL, and a `set … from` between slots of one type is a MEMORY\_SET. A decimal arithmetic opcode whose value is an integer slot sets flag bit 1.
 
 **Literals.** Phase 2 reads each literal as its target's type (3.5). Quotes are removed, and `''` becomes one apostrophe, only when the whole value is one quoted text; any other value is kept as written. A whole number must fit 64 bits, and a decimal must be finite. `print` with a literal always prints it as text.
 
 **Blocks.** `start` and block labels exist only in source. In FNB, IF holds its condition, an optional ELSE separates the two branches, and END closes every IF; WHILE holds its condition the same way, and its END jumps back to test it again. One-line and block forms encode the same way, and the compiler opens and closes LLVM basic blocks with a simple stack as it meets these opcodes. `else if` is an ELSE that holds an IF, so a chain ends with one END for each IF.
+
+**Loops over groups.** FNB has no `this`: FOR\_EACH names two slots, which it assigns for as long as its body runs, one of the group's item type for the item and an integer for its index. Both must be unassigned where the loop starts, and are unassigned again after its END. Phase 1 numbers them after every other slot of the file: the first `for each` in the source gets the next two IDs for its item and its index, the second the two after, and so on. In .festl the loop is written with them, as `for each text in memory 1 as memory 4 at memory 5 do`, and reads of `this` and `this index` are reads of those slots. STOP\_LOOP names its loop by the index of the instruction that opened it, so labels never reach FNB; .festl writes `stop loop` for the innermost loop and `stop loop 2`, `stop loop 3` and so on for the loop that many loops out. The loader checks that the loop is open around the STOP\_LOOP in the same context, that every slot but the items of the loops being left is as the loop found it, and that no instruction inside a FOR\_EACH adds to, removes from, frees or clears its group.
 
 **Interpolated text.** MEMORY\_SET\_TEXT\_PARTS takes the target slot, then a list of parts. Each part is two operands: its kind, then a packed text constant or a slot ID whose value is converted to text. The compiler adds up the lengths, allocates once and copies the parts in order.
 
@@ -1534,6 +1564,19 @@ report.fest, line 12: can't convert 'abc' to an integer.
 | A value that starts with a word of the language that begins a kind of value not built yet | `"get" starts a kind of value that can't be transpiled yet. If it is meant as text, put the text in single quotes.` |
 | `input remains` with more beside it | `"input remains" takes nothing else.` |
 | A boolean compared by size | `booleans can only be compared with "equals" or "does not equal".` |
+| A group assigned without what it holds | `say what the group holds, as in "a group of text": a group that takes its type from its first item can't be transpiled yet.` |
+| `add` with a value the group doesn't hold | `$names is a group of text, so it can't take an integer.` |
+| `set` with a group as its target | `a group takes its items one at a time, with "add".` |
+| `remove` that doesn't fit its pattern, names no group, or has no whole number | `"remove" needs a place and a group, as in "remove index 1 of $names".`, `"remove" needs a group, but $n is an integer.` or `"remove index" needs a whole number, such as 1 or an integer slot.` |
+| `count of` without one group, of a slot that is no group, or into a slot that is no integer | `"count of" needs one group, such as $names.`, `"count of" needs a group, but $t is text.` or `"count of" gives an integer, but $t is text.` |
+| `for each` that doesn't fit its pattern, or goes over no group | `"for each" needs a type, "in" and a group, as in "for each text in $names do".` or `"for each" needs a group, but $n is an integer.` |
+| `for each` with a type the group doesn't hold, or one that is no plain type | `$names is a group of text, not of integers.` or `"for each" goes over text, integers, decimals or booleans.` |
+| `this` outside a `for each` loop | `"this" is read inside a "for each" loop. If it is meant as text, put the text in single quotes.` |
+| A group changed inside a loop over it | `$names is being looped over, so it can't change here.` |
+| `stop loop` with no loop around it in its context, with more than one label, or with a label no loop around it carries | `"stop loop" has no loop around it.`, `"stop loop" takes one label at most.` or `no loop labeled "rows" is around this line.` |
+| `stop loop` where a slot isn't as the loop found it | `$line isn't as it was when the loop began. Free it or assign it before "stop loop".` |
+
+In these messages a loop's own item and index are named `"this"` and `"this index"`.
 
 **.festl errors.** Phase 2 reports type errors in the words of the table above, naming slots as `memory N`, and these of its own:
 
@@ -1548,6 +1591,10 @@ report.fest, line 12: can't convert 'abc' to an integer.
 | A whole number past 64 bits, or a decimal past what a decimal holds | `"99999999999999999999" is too large for an integer.` or `… for a decimal.` |
 | A `{` or `}` in a block quote that is neither doubled nor part of `{get memory N as <type>}` | `a brace in a block quote must be doubled, or hold "get memory N as <type>".` |
 | A file too large for the format's 32-bit offsets, or text with more than 32767 parts | `this program is too large for one .fnb file.` |
+| A group assigned without what it holds | `.festl says what a group holds, as in "a group of text".` |
+| A `for each` that doesn't name its group and its two slots | `.festl writes "for each <type> in memory 1 as memory 2 at memory 3 do", with text, integer, decimal or boolean as the type.` |
+| A `for each` whose item or index slot is assigned already, or is the group, or whose two slots are one | `"for each" needs two slots of its own, not assigned, for the item and its index.` |
+| A `stop loop` followed by anything but a count | `.festl writes "stop loop", or "stop loop" and how many loops out.` |
 
 **.fnb errors.** A header problem reads `program.fnb: <reason>`, and a problem in an instruction reads `program.fnb, instruction 3: <reason>`:
 
@@ -1578,7 +1625,12 @@ report.fest, line 12: can't convert 'abc' to an integer.
 | A route opcode out of place | `ON_ROUTE belongs outside every block.`, `USE_ROUTE belongs inside ON_REQUEST, and not in a block inside it.`, `USE_ROUTE in a program with no ON_ROUTE.` or `ON_ROUTE in a program with no USE_ROUTE.` |
 | A request opcode that breaks a rule of 3.16 | `RESPOND_TEXT belongs inside ON_REQUEST, and not in a block inside it.`, `a request must get one response on every path.`, `SET_STATUS comes after the response.`, `a program has one ON_REQUEST, outside every block.` or `OPEN_PORT in a program with no ON_REQUEST.` |
 | A use of a shared slot outside a lock, or a slot freed under a block that uses it | `memory 2 can be used by another context at the same time, and isn't locked.` or `a block that uses memory 2 may still be running.` |
-| A slot that branches leave with different types, or whose state changes across a loop body or a non-blocking block | `memory 2 has a different state on each path.` |
+| A slot that branches leave with different types, or whose state changes across a loop body or a non-blocking block, or between a loop's start and a STOP\_LOOP | `memory 2 has a different state on each path.` |
+| A MEMORY\_ASSIGN\_GROUP that holds no plain type | `the instruction is damaged.` |
+| A FOR\_EACH whose item or index slot is assigned already, or whose two slots are one | `FOR_EACH needs two slots of its own for the item and the index.` |
+| A FOR\_EACH or GROUP\_ADD of a type the group doesn't hold | `memory 1 is a group of an integer, but FOR_EACH goes over another type.` or `memory 1 is a group of an integer, but GROUP_ADD_DECIMAL adds a decimal.` |
+| A group added to, removed from, freed or cleared inside a FOR\_EACH over it | `memory 1 is being looped over, and can't change here.` |
+| A STOP\_LOOP that names no WHILE or FOR\_EACH open around it in its context | `STOP_LOOP names no loop around it.` |
 
 **Run-time failures.** These stop the program (7), each after `program.fest, line N: `, or after `program.fnb, instruction N: ` when the file carries no source lines:
 
@@ -1588,6 +1640,7 @@ report.fest, line 12: can't convert 'abc' to an integer.
 | A decimal too large for an integer | `1.5e+25 is too large for an integer.` |
 | An integer result past 64 bits | `the result is too large for an integer.` |
 | Dividing by zero | `can't divide by zero.` |
+| `remove index` of a place the group doesn't have | `the group has no item 3: it holds 2.` |
 | Reading input when none remains | `there is no more input to read.` |
 | Every context waiting, with nothing left that could end a wait | `the program is waiting for something that can never happen.` |
 | A port that can't be opened | `can't open port 8080: it is already in use.`, `can't open port 80: permission was denied.` or `a port is a number from 1 to 65535, not 70000.` |
@@ -1654,6 +1707,8 @@ InstructionHandler instruction_table[] = {
 Each handler receives a context holding the LLVM context, module and IR builder; memory metadata; type information; constant-data references; the current function and basic block; a stack of open blocks (IF, ELSE, WHILE, FOR\_EACH, NONBLOCKING, ON\_REQUEST, ON\_ROUTE, ATTEMPT and ON\_ERROR), so each ELSE and END finds its match; and the error state.
 
 ### 6.3 Memory slots
+
+**Groups.** A group's slot holds a record of its items, how many there are, how many it has room for and the type code of what it holds. The items sit side by side in one allocation that `libfestrt` doubles as it fills: 8 bytes for each integer or decimal, 1 for each boolean, and a text record for each text, which owns its own bytes. A FOR\_EACH asks `libfestrt` for the next item each time round, giving it the type the loop was compiled for; a group that holds another type by then gives it nothing, so a loop never reads an item as the wrong shape. The loop's text item is released where the loop ends, including where a STOP\_LOOP leaves it. A group still assigned where its function ends is released there.
 
 Slots are logical allocations. The implementation tracks each slot's size, current length, type, assignment state, alignment and ownership. LLVM may keep a slot's value in registers, except for slots that are ever cleared (6.4).
 
@@ -1745,6 +1800,8 @@ The output keeps instruction order, memory IDs, types, literal values, compariso
 **Values.** Text comes out unquoted when that reads back the same, as in `set memory 2 to Hello World`. It is put in single quotes when it is empty, starts or ends with a space, holds a tab, a `$`, or an apostrophe at the start of a word, or starts with a word that would be read as something else (`get`, `memory`, `block`, `input` or `file`). Text in a condition is always quoted. Text with a line break comes out as a block quote, and so does every text built from parts, with literal braces doubled. A decimal always shows a decimal point, as in `2.0`, and is written in full, never in scientific form, with the fewest digits that read back as the same number.
 
 **Text that reads as something else.** Text that starts with `the` or `status` comes out in single quotes, as text that starts with `get` or `file` does, so it reads back as text and not as a request's property or a status.
+
+**Loops.** A FOR\_EACH comes back in its .festl form, `for each text in memory 1 as memory 4 at memory 5 do`, and a read of the loop's item or index as a read of that slot. A STOP\_LOOP comes back as `stop loop`, or `stop loop 2` and so on when its loop is not the innermost.
 
 **Labels.** FNB keeps no labels, so a non-blocking block that some `wait for` names gets one made from its place among the program's non-blocking blocks: `block_1` for the first, `block_2` for the second, and so on, written after `start`, after `end` and after `wait for`. A block nothing waits for gets no label.
 
@@ -1890,6 +1947,8 @@ Run it from source with `festina example.fest` or from FNB with `festina example
 | Properties | \<name> of \<thing>; each carries its own type, checked while running; missing reads as empty |
 | Extract | extract index \<number> of \<group> to \<slot> |
 | Looping over groups | for each \<type> in \<group>; this for the current item; stop loop \<label> |
+| Groups of plain values | a group of text, integers, decimals or booleans; add … to, remove index … of, count of; printed as a JSON array |
+| A loop's item in FNB | Two slots of the loop's own, numbered after every other slot; no opcode for `this` |
 | Extract behavior | Removes the thing; later items move up |
 | Building groups | add, remove index, count of, position of … in; an added thing moves in and its slot keeps referring to it |
 | Connections | A second connect switches; disconnect closes early; queries need a connection on every path |

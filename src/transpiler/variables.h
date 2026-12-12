@@ -25,6 +25,13 @@ typedef struct {
     size_t reserved_count;
     size_t reserved_capacity;
     uint32_t highest_id; /* the highest ID in use, 0 when there are no slots */
+    /* Inside a `for each` loop: the slots the loop gives the item and its
+     * index, which `this` and `this index` read (3.19); 0 outside one. The
+     * pass reading the file keeps these up to date. Loop slots are numbered
+     * after every other slot: the first loop in the file has highest_id + 1
+     * for its item and highest_id + 2 for its index, the second the next
+     * two, and so on. */
+    uint32_t this_slot, this_index;
 } VariableRegistry;
 
 void variables_init(VariableRegistry *registry);

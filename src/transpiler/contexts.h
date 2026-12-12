@@ -81,6 +81,10 @@ typedef struct {
     uint32_t *pending; /* blocks whose state a closing loop changed */
     size_t pending_count, pending_capacity;
     bool used; /* a concurrency instruction has been read */
+    /* Blocks that may be running where a STOP_LOOP leaves a loop, as pairs:
+     * the loop's opening instruction, then the block's key. */
+    size_t *carried;
+    size_t carried_count, carried_capacity;
     size_t request_frame; /* how many contexts are open inside `on request`, itself
                              included, plus where it sits; 0 outside it */
     size_t request_at;    /* the ON_REQUEST instruction, once one has been read */

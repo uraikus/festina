@@ -19,6 +19,7 @@ int main(void)
     test_reverse();
     test_contexts();
     test_http();
+    test_groups();
     printf("%d checks, %d failed\n", check_count, check_failures);
     return check_failures == 0 ? 0 : 1;
 }

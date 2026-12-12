@@ -357,6 +357,28 @@ void flow_end(Flow *flow, const FlowHandler *handler)
     }
 }
 
+bool flow_unchanged_since(Flow *flow, size_t depth, bool (*skip)(void *context, uint32_t slot),
+                          void *context, uint32_t *slot)
+{
+    if (depth >= flow->frame_count) {
+        return true;
+    }
+    flow->stamp++;
+    /* The first change logged for a slot holds the state it had then. */
+    for (size_t i = flow->frames[depth].log_mark; i < flow->log_count; i++) {
+        FlowEntry *entry = find(flow, flow->log[i].slot);
+        if (entry == NULL || entry->stamp == flow->stamp) {
+            continue;
+        }
+        entry->stamp = flow->stamp;
+        if (!same(entry->state, flow->log[i].state) && !skip(context, entry->slot)) {
+            *slot = entry->slot;
+            return false;
+        }
+    }
+    return true;
+}
+
 void flow_each(const Flow *flow, void (*visit)(void *context, uint32_t slot, FlowState state),
                void *context)
 {

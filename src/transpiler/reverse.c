@@ -19,6 +19,9 @@ typedef struct {
 typedef struct {
     size_t end;   /* the index of its END */
     bool block;   /* its current part was opened with `start` */
+    bool loop;    /* a WHILE or FOR_EACH */
+    bool context; /* a block that runs on its own, which no `stop loop` leaves */
+    size_t opened; /* the instruction that opened it */
     size_t label; /* NONBLOCKING: the number in its label; 0 for no label */
 } Frame;
 
@@ -112,6 +115,23 @@ static const char *type_words(unsigned type)
         return "a boolean";
     case FNB_FILE:
         return "a file";
+    case FNB_GROUP:
+        return "a group";
+    default:
+        return "text";
+    }
+}
+
+/* What a group holds, as `a group of` names it. */
+static const char *item_words(unsigned type, bool many)
+{
+    switch (type) {
+    case FNB_INTEGER:
+        return many ? "integers" : "integer";
+    case FNB_DECIMAL:
+        return many ? "decimals" : "decimal";
+    case FNB_BOOLEAN:
+        return many ? "booleans" : "boolean";
     default:
         return "text";
     }
@@ -500,8 +520,65 @@ static void put_statement(Reverser *r, const FnbInstruction *instruction)
     unsigned opcode = instruction->opcode;
     unsigned family = opcode >> 8, low = opcode & 0xFF;
     uint64_t first = instruction->operand_count > 0 ? fnb_operand(instruction, 0) : 0;
+    if (opcode == OP_STOP_LOOP) {
+        /* .festl says how many loops out the loop is, when it isn't the
+         * innermost. */
+        size_t out = 0;
+        for (size_t i = r->frame_count; i > 0 && !r->frames[i - 1].context; i--) {
+            if (r->frames[i - 1].loop) {
+                out++;
+                if (r->frames[i - 1].opened == first) {
+                    break;
+                }
+            }
+        }
+        put_text(&r->output, "stop loop");
+        if (out > 1) {
+            char number[32];
+            snprintf(number, sizeof number, " %lu", (unsigned long)out);
+            put_text(&r->output, number);
+        }
+        return;
+    }
+    if (opcode == OP_PRINT_GROUP) {
+        put_text(&r->output, "print ");
+        put_read(r, first, FNB_GROUP);
+        return;
+    }
+    if (opcode == OP_GROUP_COUNT) {
+        put_set(r, instruction, " to count of ");
+        put_slot(r, fnb_operand(instruction, 1));
+        return;
+    }
+    if (opcode == OP_GROUP_REMOVE) {
+        put_text(&r->output, "remove index ");
+        put_value(r, instruction, FNB_INTEGER, false);
+        put_text(&r->output, " of ");
+        put_slot(r, first);
+        return;
+    }
+    if (family == OP_GROUP_ADD >> 8) {
+        put_text(&r->output, "add ");
+        if (low == FNB_TEXT && (instruction->flags & FNB_VALUE_CONSTANT)) {
+            put_text_value(r, instruction, fnb_operand(instruction, 1));
+        } else {
+            put_value(r, instruction, low, false);
+        }
+        put_text(&r->output, " to ");
+        put_slot(r, first);
+        return;
+    }
     switch (family) {
     case OP_MEMORY_ASSIGN >> 8:
+        if (low == FNB_GROUP) {
+            put_text(&r->output, "assign ");
+            put_slot(r, first);
+            put_text(&r->output, " as a group of ");
+            put_text(&r->output,
+                     item_words((instruction->flags & FNB_GROUP_ITEM_MASK) >> FNB_GROUP_ITEM_SHIFT,
+                                true));
+            return;
+        }
         put_text(&r->output, "assign ");
         put_slot(r, first);
         put_text(&r->output, " as ");
@@ -658,8 +735,8 @@ static void put_number(Reverser *r, const FnbInstruction *instruction)
 static bool opens_block(const Reverser *r, size_t index)
 {
     uint16_t opcode = fnb_instruction(r->program, index).opcode;
-    return opcode == OP_IF || opcode == OP_WHILE || opcode == OP_NONBLOCKING ||
-           opcode == OP_ON_REQUEST || opcode == OP_ON_ROUTE;
+    return opcode == OP_IF || opcode == OP_WHILE || opcode == OP_FOR_EACH ||
+           opcode == OP_NONBLOCKING || opcode == OP_ON_REQUEST || opcode == OP_ON_ROUTE;
 }
 
 /* Writes what follows `then`, `do` or `else` for a body that runs from
@@ -742,8 +819,8 @@ static bool pair_blocks(Reverser *r)
         uint16_t opcode = fnb_instruction(r->program, i).opcode;
         r->else_at[i] = SIZE_MAX;
         r->end_at[i] = SIZE_MAX;
-        if (opcode == OP_IF || opcode == OP_WHILE || opcode == OP_NONBLOCKING ||
-            opcode == OP_ON_REQUEST || opcode == OP_ON_ROUTE) {
+        if (opcode == OP_IF || opcode == OP_WHILE || opcode == OP_FOR_EACH ||
+            opcode == OP_NONBLOCKING || opcode == OP_ON_REQUEST || opcode == OP_ON_ROUTE) {
             open[depth++] = i;
         } else if (opcode == OP_ELSE && depth > 0) {
             r->else_at[open[depth - 1]] = i;
@@ -778,7 +855,35 @@ static void write_program(Reverser *r)
             Frame *frame = &r->frames[r->frame_count++];
             frame->end = r->end_at[i];
             frame->label = 0;
+            frame->loop = !is_if;
+            frame->context = false;
+            frame->opened = i;
             open_body(r, frame, i + 1, r->else_at[i] != SIZE_MAX ? r->else_at[i] : r->end_at[i]);
+            break;
+        }
+        case OP_FOR_EACH: {
+            if (r->end_at[i] == SIZE_MAX || instruction.operand_count != 3) {
+                break; /* the loader rules this out */
+            }
+            begin(r);
+            put_text(&r->output, "for each ");
+            put_text(&r->output,
+                     item_words((instruction.flags & FNB_GROUP_ITEM_MASK) >> FNB_GROUP_ITEM_SHIFT,
+                                false));
+            put_text(&r->output, " in ");
+            put_slot(r, fnb_operand(&instruction, 0));
+            put_text(&r->output, " as ");
+            put_slot(r, fnb_operand(&instruction, 1));
+            put_text(&r->output, " at ");
+            put_slot(r, fnb_operand(&instruction, 2));
+            put_text(&r->output, " do ");
+            Frame *frame = &r->frames[r->frame_count++];
+            frame->end = r->end_at[i];
+            frame->label = 0;
+            frame->loop = true;
+            frame->context = false;
+            frame->opened = i;
+            open_body(r, frame, i + 1, r->end_at[i]);
             break;
         }
         case OP_ON_REQUEST:
@@ -798,6 +903,9 @@ static void write_program(Reverser *r)
             frame->end = r->end_at[i];
             frame->label = 0;
             frame->block = true;
+            frame->loop = false;
+            frame->context = true;
+            frame->opened = i;
             r->depth++;
             break;
         }
@@ -810,6 +918,9 @@ static void write_program(Reverser *r)
             Frame *frame = &r->frames[r->frame_count++];
             frame->end = r->end_at[i];
             frame->label = r->label_at[i];
+            frame->loop = false;
+            frame->context = true;
+            frame->opened = i;
             open_body(r, frame, i + 1, r->end_at[i]);
             break;
         }

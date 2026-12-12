@@ -24,7 +24,9 @@ typedef enum {
     FORM_SLOTS,         /* one or more slots of any type: LOCK and UNLOCK */
     FORM_NUMBER,        /* a whole number: an integer slot, a constant, or text read
                            from the environment or the request */
-    FORM_NAME_VALUE     /* a name as a text constant, then a text value */
+    FORM_NAME_VALUE,    /* a name as a text constant, then a text value */
+    FORM_FOR_EACH,      /* a group, then the slots the loop gives the item and its index */
+    FORM_LOOP           /* the index of a WHILE or FOR_EACH instruction */
 } OperandForm;
 
 typedef struct {
@@ -133,6 +135,22 @@ static const OpcodeInfo opcodes[] = {
     {OP_READ_INPUT + FNB_DECIMAL, "READ_INPUT_DECIMAL", FORM_SLOT, FNB_DECIMAL, 0, 0, 0},
     {OP_READ_INPUT + FNB_BOOLEAN, "READ_INPUT_BOOLEAN", FORM_SLOT, FNB_BOOLEAN, 0, 0, 0},
 
+    {OP_FOR_EACH, "FOR_EACH", FORM_FOR_EACH, 0, 0, FNB_GROUP_ITEM_MASK, 0},
+    {OP_STOP_LOOP, "STOP_LOOP", FORM_LOOP, 0, 0, 0, 0},
+    {OP_MEMORY_ASSIGN + FNB_GROUP, "MEMORY_ASSIGN_GROUP", FORM_ASSIGN, FNB_GROUP, 0,
+     FNB_GROUP_ITEM_MASK, 0},
+    {OP_PRINT_GROUP, "PRINT_GROUP", FORM_SLOT, FNB_GROUP, 0, 0, 0},
+    {OP_GROUP_ADD + FNB_TEXT, "GROUP_ADD_TEXT", FORM_SLOT_VALUE, FNB_GROUP, FNB_TEXT,
+     CONSTANT | ENV, 0},
+    {OP_GROUP_ADD + FNB_INTEGER, "GROUP_ADD_INTEGER", FORM_SLOT_VALUE, FNB_GROUP, FNB_INTEGER,
+     CONSTANT, 0},
+    {OP_GROUP_ADD + FNB_DECIMAL, "GROUP_ADD_DECIMAL", FORM_SLOT_VALUE, FNB_GROUP, FNB_DECIMAL,
+     CONSTANT, 0},
+    {OP_GROUP_ADD + FNB_BOOLEAN, "GROUP_ADD_BOOLEAN", FORM_SLOT_VALUE, FNB_GROUP, FNB_BOOLEAN,
+     CONSTANT, 0},
+    {OP_GROUP_REMOVE, "GROUP_REMOVE", FORM_SLOT_VALUE, FNB_GROUP, FNB_INTEGER, CONSTANT, 0},
+    {OP_GROUP_COUNT, "GROUP_COUNT", FORM_SLOT_VALUE, FNB_INTEGER, FNB_GROUP, 0, 0},
+
     {OP_NONBLOCKING, "NONBLOCKING", FORM_NONE, 0, 0, 0, 0},
     {OP_WAIT, "WAIT", FORM_WAIT, 0, 0, 0, 0},
     {OP_LOCK, "LOCK", FORM_SLOTS, 0, 0, 0, 0},
@@ -219,6 +237,13 @@ void fnb_slot_uses(uint16_t opcode, uint16_t flags, const uint64_t *operands, si
     case FORM_NUMBER:
         if (!named && !(flags & CONSTANT)) {
             visit(context, (uint32_t)operands[0], FNB_USE_READ);
+        }
+        break;
+    case FORM_FOR_EACH:
+        if (count == 3) {
+            visit(context, (uint32_t)operands[0], FNB_USE_READ);
+            visit(context, (uint32_t)operands[1], FNB_USE_ASSIGN);
+            visit(context, (uint32_t)operands[2], FNB_USE_ASSIGN);
         }
         break;
     case FORM_NAME_VALUE:
@@ -332,6 +357,8 @@ static const char *type_text(unsigned type)
         return "a boolean";
     case FNB_FILE:
         return "a file";
+    case FNB_GROUP:
+        return "a group";
     default:
         return "no type";
     }
@@ -393,6 +420,10 @@ typedef struct {
      * so no slot number in a hostile file can make it large. */
     Flow flow;
     uint32_t conflict; /* a slot whose paths disagree; 0 for none */
+    /* The blocks that are open, innermost last: what END closes, which
+     * loop a STOP_LOOP may name, and which groups are being looped over. */
+    struct OpenBlock *open;
+    size_t open_count, open_capacity;
     /* The contexts the program runs in (3.15), and whether one of their
      * rules was broken: the first is reported, as everything here is. */
     Contexts contexts;
@@ -402,10 +433,64 @@ typedef struct {
     size_t operand_capacity;
 } Loader;
 
+struct OpenBlock {
+    enum { OPEN_IF, OPEN_WHILE, OPEN_FOR_EACH, OPEN_CONTEXT } kind;
+    size_t opened;     /* its instruction */
+    size_t flow_depth; /* how many blocks the flow had open before it */
+    uint32_t group, item, index; /* OPEN_FOR_EACH */
+};
+
 #define FAIL(l, ...)                                                                     \
     (diagnostics_add_plain((l)->out, __VA_ARGS__), false)
 
 #define HERE "%s, instruction %lu: "
+
+static bool open_block(Loader *l, int kind, uint32_t group, uint32_t item, uint32_t index)
+{
+    if (l->open_count == l->open_capacity) {
+        size_t capacity = l->open_capacity ? l->open_capacity * 2 : 16;
+        struct OpenBlock *open = realloc(l->open, capacity * sizeof *open);
+        if (open == NULL) {
+            l->out->out_of_memory = true;
+            return false;
+        }
+        l->open = open;
+        l->open_capacity = capacity;
+    }
+    struct OpenBlock *block = &l->open[l->open_count++];
+    block->kind = kind;
+    block->opened = l->index;
+    block->flow_depth = flow_depth(&l->flow);
+    block->group = group;
+    block->item = item;
+    block->index = index;
+    return true;
+}
+
+/* A group may not change while a loop goes over it (3.19). */
+static bool not_looped_over(Loader *l, uint32_t slot)
+{
+    for (size_t i = 0; i < l->open_count; i++) {
+        if (l->open[i].kind == OPEN_FOR_EACH && l->open[i].group == slot) {
+            return FAIL(l, HERE "memory %lu is being looped over, and can't change here.", l->file,
+                        (unsigned long)l->index, (unsigned long)slot);
+        }
+    }
+    return true;
+}
+
+/* Whether the slot is one an open FOR_EACH gave its item or its index. */
+static bool loop_slot(void *context, uint32_t slot)
+{
+    const Loader *l = context;
+    for (size_t i = 0; i < l->open_count; i++) {
+        if (l->open[i].kind == OPEN_FOR_EACH &&
+            (l->open[i].item == slot || l->open[i].index == slot)) {
+            return true;
+        }
+    }
+    return false;
+}
 
 /* A slot operand that names a slot of this file. */
 static bool slot_operand(Loader *l, uint64_t operand, uint32_t *slot)
@@ -795,6 +880,9 @@ static bool check_operands(Loader *l)
     case FORM_SLOTS:
         counted = count >= 1;
         break;
+    case FORM_FOR_EACH:
+        counted = count == 3;
+        break;
     default:
         counted = count == 1;
         break;
@@ -810,6 +898,9 @@ static bool check_operands(Loader *l)
         if (!check_conditions(l, &instruction)) {
             return false;
         }
+        if (!open_block(l, opcode == OP_IF ? OPEN_IF : OPEN_WHILE, 0, 0, 0)) {
+            return false;
+        }
         if (opcode == OP_IF) {
             flow_if(&l->flow);
         } else {
@@ -818,7 +909,63 @@ static bool check_operands(Loader *l)
         return true;
     }
     if (opcode == OP_NONBLOCKING || opcode == OP_ON_REQUEST) {
+        if (!open_block(l, OPEN_CONTEXT, 0, 0, 0)) {
+            return false;
+        }
         flow_block(&l->flow);
+        return true;
+    }
+    if (opcode == OP_FOR_EACH) {
+        /* The loop gives two slots their values: the item, of the type the
+         * group holds, and its index. They are assigned for the loop's
+         * body and for nothing else. */
+        uint32_t group, item, index;
+        if (!typed_slot(l, fnb_operand(&instruction, 0), FNB_GROUP, &group) ||
+            !slot_operand(l, fnb_operand(&instruction, 1), &item) ||
+            !slot_operand(l, fnb_operand(&instruction, 2), &index)) {
+            return false;
+        }
+        if (item == index || flow_get(&l->flow, item).status != FLOW_NONE ||
+            flow_get(&l->flow, index).status != FLOW_NONE) {
+            return FAIL(l, HERE "FOR_EACH needs two slots of its own for the item and the index.",
+                        l->file, (unsigned long)l->index);
+        }
+        unsigned held = (flow_get(&l->flow, group).tag >> FNB_GROUP_ITEM_SHIFT) & 0xF;
+        if (held != (unsigned)(flags & FNB_GROUP_ITEM_MASK) >> FNB_GROUP_ITEM_SHIFT) {
+            return FAIL(l, HERE "memory %lu is a group of %s, but FOR_EACH goes over another type.",
+                        l->file, (unsigned long)l->index, (unsigned long)group, type_text(held));
+        }
+        flow_set(&l->flow, item, FLOW_LIVE, held);
+        flow_set(&l->flow, index, FLOW_LIVE, FNB_INTEGER);
+        if (!open_block(l, OPEN_FOR_EACH, group, item, index)) {
+            return false;
+        }
+        flow_while(&l->flow);
+        return true;
+    }
+    if (opcode == OP_STOP_LOOP) {
+        /* It names a loop around it, in the same context, and leaves every
+         * slot as that loop found it. */
+        uint64_t target = fnb_operand(&instruction, 0);
+        const struct OpenBlock *loop = NULL;
+        for (size_t i = l->open_count; i > 0 && loop == NULL; i--) {
+            const struct OpenBlock *block = &l->open[i - 1];
+            if (block->kind == OPEN_CONTEXT) {
+                break;
+            }
+            if (block->kind != OPEN_IF && block->opened == target) {
+                loop = block;
+            }
+        }
+        if (loop == NULL) {
+            return FAIL(l, HERE "STOP_LOOP names no loop around it.", l->file,
+                        (unsigned long)l->index);
+        }
+        uint32_t changed = 0;
+        if (!flow_unchanged_since(&l->flow, loop->flow_depth, loop_slot, l, &changed)) {
+            return FAIL(l, HERE "memory %lu has a different state on each path.", l->file,
+                        (unsigned long)l->index, (unsigned long)changed);
+        }
         return true;
     }
     if (opcode == OP_ON_ROUTE) {
@@ -838,6 +985,9 @@ static bool check_operands(Loader *l)
         }
         if (problem != ROUTE_OK) {
             return FAIL(l, HERE "its path is no route's path.", l->file, (unsigned long)l->index);
+        }
+        if (!open_block(l, OPEN_CONTEXT, 0, 0, 0)) {
+            return false;
         }
         flow_block(&l->flow);
         return true;
@@ -874,10 +1024,15 @@ static bool check_operands(Loader *l)
             flow_else(&l->flow, &handler);
             return true;
         }
-        if (flow_depth(&l->flow) == 0) {
+        if (flow_depth(&l->flow) == 0 || l->open_count == 0) {
             return FAIL(l, HERE "END has nothing to close.", l->file, (unsigned long)l->index);
         }
+        struct OpenBlock closed = l->open[--l->open_count];
         flow_end(&l->flow, &handler);
+        if (closed.kind == OPEN_FOR_EACH) {
+            flow_set(&l->flow, closed.item, FLOW_NONE, 0);
+            flow_set(&l->flow, closed.index, FLOW_NONE, 0);
+        }
         if (l->conflict != 0) {
             return FAIL(l, HERE "memory %lu has a different state on each path.", l->file,
                         (unsigned long)l->index, (unsigned long)l->conflict);
@@ -917,7 +1072,15 @@ static bool check_operands(Loader *l)
                             : HERE "memory %lu might already be assigned here.",
                         l->file, (unsigned long)l->index, (unsigned long)slot);
         }
-        flow_set(&l->flow, slot, FLOW_LIVE, l->info->target | (flags & FNB_FILE_USES));
+        if (l->info->target == FNB_GROUP) {
+            /* A group says what it holds: text, integers, decimals or booleans. */
+            unsigned held = (flags & FNB_GROUP_ITEM_MASK) >> FNB_GROUP_ITEM_SHIFT;
+            if (held < FNB_TEXT || held > FNB_BOOLEAN) {
+                return FAIL(l, HERE "the instruction is damaged.", l->file,
+                            (unsigned long)l->index);
+            }
+        }
+        flow_set(&l->flow, slot, FLOW_LIVE, l->info->target | (flags & l->info->flags));
         return true;
     case FORM_SLOT:
         return typed_slot(l, operand, l->info->target, &slot);
@@ -928,6 +1091,9 @@ static bool check_operands(Loader *l)
         if (!flow_owned(&l->flow, slot)) {
             return FAIL(l, HERE "memory %lu was assigned outside this block.", l->file,
                         (unsigned long)l->index, (unsigned long)slot);
+        }
+        if (!not_looped_over(l, slot)) {
+            return false;
         }
         flow_set(&l->flow, slot, FLOW_NONE, 0);
         return true;
@@ -941,6 +1107,19 @@ static bool check_operands(Loader *l)
     case FORM_SLOT_VALUE:
         if (!typed_slot(l, operand, l->info->target, &slot)) {
             return false;
+        }
+        if ((opcode & 0xFF00) == OP_GROUP_ADD && opcode != OP_GROUP_COUNT) {
+            /* What is added is what the group holds, and no loop is going
+             * over the group. */
+            unsigned held = (flow_get(&l->flow, slot).tag >> FNB_GROUP_ITEM_SHIFT) & 0xF;
+            if (opcode != OP_GROUP_REMOVE && held != l->info->value) {
+                return FAIL(l, HERE "memory %lu is a group of %s, but %s adds %s.", l->file,
+                            (unsigned long)l->index, (unsigned long)slot, type_text(held),
+                            l->info->name, type_text(l->info->value));
+            }
+            if (!not_looped_over(l, slot)) {
+                return false;
+            }
         }
         if (flags & CONSTANT) {
             return constant(l, fnb_operand(&instruction, 1), l->info->value);
@@ -1065,5 +1244,6 @@ bool fnb_load(const char *file, const uint8_t *bytes, size_t length, FnbProgram 
     contexts_free(&loader.contexts);
     routes_free(&loader.routes);
     free(loader.operands);
+    free(loader.open);
     return ok;
 }

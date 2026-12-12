@@ -1,0 +1,18 @@
+assign $names as a group of text
+assign $n as an integer
+assign $t as text
+assign $any as a group
+assign $things as a group of things
+assign $whole as a group of integers
+add 1.5 to $whole
+add Bob to $whole
+add $t to $whole
+add $n to $names
+for each integer in $names do print this
+for each thing in $names do print this
+for each text $names do print this
+for each text in $n do print this
+stop loop
+stop loop a b
+print this
+for each text in $names do print this name

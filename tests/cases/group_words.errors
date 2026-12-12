@@ -1,0 +1,11 @@
+group_words.fest, line 6: no loop labeled "a" is around this line.
+group_words.fest, line 8: no loop labeled "c" is around this line.
+group_words.fest, line 10: "remove index" needs a whole number, such as 1 or an integer slot.
+group_words.fest, line 11: "remove index" needs a whole number, such as 1 or an integer slot.
+group_words.fest, line 12: "remove" needs a place and a group, as in "remove index 1 of $names".
+group_words.fest, line 13: "remove" needs a group, but $n is an integer.
+group_words.fest, line 14: "count of" gives an integer, but $t is text.
+group_words.fest, line 15: "count of" needs a group, but $t is text.
+group_words.fest, line 16: "count of" needs one group, such as $names.
+group_words.fest, line 17: "count of" needs one group, such as $names.
+group_words.fest, line 18: "stop loop" has no loop around it.

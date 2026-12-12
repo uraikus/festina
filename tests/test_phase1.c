@@ -227,15 +227,14 @@ static void errors(void)
 
 static void not_built_yet(void)
 {
-    fails("for each text in $names do print this\n", 1,
-          "\"for each\" can't be transpiled yet.");
     fails("on error start\nend\n", 1, "\"on\" can't be transpiled yet.");
     fails("connect to sqlite app.db\n", 1, "\"connect\" can't be transpiled yet.");
     fails("assign $a as text\nset $a to get random uuid\n", 2,
           "\"get\" starts a kind of value that can't be transpiled yet. If it is meant as text, "
           "put the text in single quotes.");
     fails("print from input\n", 1, "this value can't be transpiled yet.");
-    fails("assign $g as a group of text\n", 1, "\"a group of\" can't be transpiled yet.");
+    fails("assign $u as a thing\nextract index 1 of $u to $u\n", 2,
+          "\"extract\" can't be transpiled yet.");
 }
 
 static void conditions_and_blocks(void)

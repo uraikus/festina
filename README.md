@@ -65,10 +65,11 @@ first three, and compiles any of them into a native executable.
 Programs run. `festina` checks a program, works out every type,
 compiles it through LLVM and runs it, for `assign`, `set`, `print`,
 arithmetic, input, files, environment variables, `free`, `clear`, `if`,
-`else`, `while`, non-blocking blocks with `wait for`, `lock` and
-`unlock`, and HTTP serving with `open port`, `on request`, `respond`
-and routes, on text, numbers and booleans. HTTPS and databases are not
-built yet, and serving runs on Linux only so far. The language is defined in
+`else`, `while`, `for each` and `stop loop`, non-blocking blocks with
+`wait for`, `lock` and `unlock`, and HTTP serving with `open port`,
+`on request`, `respond` and routes, on text, numbers, booleans and
+groups of them. Things, JSON, HTTPS and databases are not built yet,
+and serving runs on Linux only so far. The language is defined in
 [specification.md](specification.md), and the build order is in
 [todo.md](todo.md).
 

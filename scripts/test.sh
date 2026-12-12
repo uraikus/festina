@@ -64,12 +64,15 @@ $CC $flags $llvm_flags src/transpiler/*.c src/runtime/*.c src/compiler/*.c src/m
 # The runtime as a static library, which --compile links into executables.
 # It ships as users get it: optimized, and without the sanitizers.
 $CC -std=c11 -Wall -Wextra -Wpedantic -Werror -O2 -c src/runtime/festrt.c -o build/festrt.o
-rm -f build/libfestrt.a build/libfestkit_http.a
+rm -f build/libfestrt.a build/libfestkit_http.a build/libfestkit_json.a
 ar rcs build/libfestrt.a build/festrt.o
 # Each kit is a static library of its own (specification.md 3.27).
 $CC -std=c11 -Wall -Wextra -Wpedantic -Werror -O2 -Isrc/runtime -c src/runtime/festkit_http.c \
     -o build/festkit_http.o
 ar rcs build/libfestkit_http.a build/festkit_http.o
+$CC -std=c11 -Wall -Wextra -Wpedantic -Werror -O2 -Isrc/runtime -c src/runtime/festkit_json.c \
+    -o build/festkit_json.o
+ar rcs build/libfestkit_json.a build/festkit_json.o
 ./build/festina-tests
 if ! ./build/festina doctor >build/doctor.txt; then
     cat build/doctor.txt

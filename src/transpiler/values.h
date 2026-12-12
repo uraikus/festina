@@ -30,6 +30,13 @@ typedef enum {
 bool read_slot(const VariableRegistry *registry, const char *line, const Token *tokens,
                size_t count, size_t at, uint32_t *slot, size_t *used);
 
+/* The type one word names as what a group holds, or what `for each` goes
+ * over: text, integer(s), decimal(s) or boolean(s); TYPE_NONE for any other. */
+SlotType item_type_from_word(const char *line, const Token *token);
+/* That type as .festl writes it after `a group of`, and after `for each`. */
+const char *item_type_plural(SlotType type);
+const char *item_type_word(SlotType type);
+
 /* The shape of the value in tokens[from..to), which holds at least one
  * token. Sets `slot` for SHAPE_SLOT. */
 ValueShape value_shape(const VariableRegistry *registry, const char *line, const Token *tokens,

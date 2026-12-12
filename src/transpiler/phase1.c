@@ -31,10 +31,15 @@ typedef struct {
 
 typedef struct {
     const char *file;
-    const VariableRegistry *registry;
+    VariableRegistry *registry;
     const TypeTable *types;
     Diagnostics *out;
     Buffer buffer;
+    /* The blocks that are open, innermost last, so `stop loop` can find
+     * its loop and `this` its item (3.19). */
+    struct Open *open;
+    size_t open_count, open_capacity;
+    uint32_t loops_seen; /* how many `for each` loops the file has had */
     /* The line being read. */
     const char *line;
     const Token *tokens;
@@ -44,6 +49,12 @@ typedef struct {
      * about contexts apply to it (3.15). */
     bool concurrent;
 } Phase1;
+
+struct Open {
+    enum { OPEN_IF, OPEN_LOOP, OPEN_CONTEXT } kind;
+    char label[64];       /* a loop's, in lowercase; empty for none */
+    uint32_t item, index; /* a `for each` loop's own slots; 0 for others */
+};
 
 static void put(Buffer *buffer, const char *text, size_t length)
 {
@@ -135,6 +146,10 @@ static const char *slot_text(const Phase1 *p, uint32_t slot, char *buffer, size_
     const Variable *variable = variables_find_id(p->registry, slot);
     if (variable != NULL) {
         snprintf(buffer, size, "$%s", variable->name);
+    } else if (slot > p->registry->highest_id) {
+        /* The slots a `for each` loop has for its item and its index. */
+        snprintf(buffer, size, "%s",
+                 (slot - p->registry->highest_id) % 2 == 1 ? "\"this\"" : "\"this index\"");
     } else {
         snprintf(buffer, size, "memory %lu", (unsigned long)slot);
     }
@@ -295,7 +310,13 @@ static void put_block_quote(Phase1 *p, LineReader *reader, TokenList *scratch, s
 static void value_not_yet(Phase1 *p, size_t from)
 {
     KeywordMatch match;
-    if (from < p->count && p->tokens[from].kind == TOKEN_WORD &&
+    if (word_at(p, from, "this") && p->registry->this_slot == 0) {
+        error(p, "\"this\" is read inside a \"for each\" loop. If it is meant as text, put "
+                 "the text in single quotes.");
+    } else if (word_at(p, from, "this")) {
+        error(p, "a loop's item is read with \"this\", and its place with \"this index\"; "
+                 "\"this\" with a property can't be transpiled yet.");
+    } else if (from < p->count && p->tokens[from].kind == TOKEN_WORD &&
         registry_match(p->line, p->tokens, p->count, from, &match)) {
         error(p,
               "\"%s\" starts a kind of value that can't be transpiled yet. If it is meant "
@@ -334,14 +355,23 @@ static void statement_assign(Phase1 *p)
         error(p, "this value can't be transpiled yet.");
         return;
     }
-    if (definition->declared == TYPE_GROUP && p->count > 1 + used + 3) {
-        not_yet(p, "a group of");
+    if (definition->type == TYPE_GROUP && definition->item == TYPE_NONE) {
+        if (p->count > 1 + used + 3) {
+            not_yet(p, "a group of things or groups");
+        } else {
+            error(p, "say what the group holds, as in \"a group of text\": a group that takes "
+                     "its type from its first item can't be transpiled yet.");
+        }
         return;
     }
     put_text(&p->buffer, "assign ");
     put_slot(&p->buffer, slot);
     put_text(&p->buffer, " as ");
     put_text(&p->buffer, type_name(definition->type));
+    if (definition->type == TYPE_GROUP) {
+        put_text(&p->buffer, " of ");
+        put_text(&p->buffer, item_type_plural(definition->item));
+    }
     put_text(&p->buffer, "\n");
 }
 
@@ -366,10 +396,40 @@ static bool statement_set(Phase1 *p)
     if (!live_type(p, slot, &type)) {
         return false;
     }
+    if (!from && word_at(p, connector + 1, "count") && word_at(p, connector + 2, "of")) {
+        /* set <integer slot> to count of <group> (3.19) */
+        uint32_t group;
+        size_t group_used;
+        SlotType group_type;
+        if (!slot_at(p, connector + 3, &group, &group_used) ||
+            connector + 3 + group_used != p->count) {
+            error(p, "\"count of\" needs one group, such as $names.");
+        } else if (live_type(p, group, &group_type)) {
+            char name[128];
+            if (group_type != TYPE_GROUP) {
+                error(p, "\"count of\" needs a group, but %s is %s.",
+                      slot_text(p, group, name, sizeof name), type_name(group_type));
+            } else if (type != TYPE_INTEGER) {
+                error(p, "\"count of\" gives an integer, but %s is %s.",
+                      slot_text(p, slot, name, sizeof name), type_name(type));
+            } else {
+                put_text(&p->buffer, "set ");
+                put_slot(&p->buffer, slot);
+                put_text(&p->buffer, " to count of ");
+                put_slot(&p->buffer, group);
+                put_text(&p->buffer, "\n");
+            }
+        }
+        return false;
+    }
     ValueShape shape = value_shape(p->registry, p->line, p->tokens, connector + 1, p->count,
                                    from, &source);
     if (shape == SHAPE_LATER) {
         value_not_yet(p, connector + 1);
+        return false;
+    }
+    if (type == TYPE_GROUP) {
+        error(p, "a group takes its items one at a time, with \"add\".");
         return false;
     }
     if (shape == SHAPE_INPUT && type == TYPE_FILE) {
@@ -593,6 +653,269 @@ static void statement_set_the(Phase1 *p)
     }
 }
 
+/* add <value> to <group>: the value is of the type the group holds; a
+ * whole number may go into a group of decimals, and any literal is text
+ * to a group of text (3.19). */
+static void statement_group_add(Phase1 *p, uint32_t group, ValueShape shape, uint32_t source,
+                                size_t from, size_t to)
+{
+    const SlotDefinition *definition = types_live(p->types, group, p->line_number);
+    SlotType item = definition != NULL ? definition->item : TYPE_NONE;
+    SlotType given = TYPE_NONE;
+    const char *given_name = "text";
+    char name[128];
+    switch (shape) {
+    case SHAPE_SLOT:
+        if (!live_type(p, source, &given)) {
+            return;
+        }
+        given_name = type_name(given);
+        break;
+    case SHAPE_INTEGER:
+        given = item == TYPE_DECIMAL ? TYPE_DECIMAL : TYPE_INTEGER;
+        given_name = "an integer";
+        break;
+    case SHAPE_DECIMAL:
+        given = TYPE_DECIMAL;
+        given_name = "a decimal";
+        break;
+    case SHAPE_BOOLEAN:
+        given = TYPE_BOOLEAN;
+        given_name = "a boolean";
+        break;
+    case SHAPE_TEXT:
+        given = TYPE_TEXT;
+        break;
+    default:
+        error(p, "this value can't be transpiled yet.");
+        return;
+    }
+    if (item == TYPE_TEXT && shape != SHAPE_SLOT) {
+        given = TYPE_TEXT;
+    }
+    if (given != item) {
+        error(p, "%s is a group of %s, so it can't take %s.",
+              slot_text(p, group, name, sizeof name), item_type_plural(item), given_name);
+        return;
+    }
+    size_t mark = p->buffer.length;
+    put_text(&p->buffer, "add ");
+    if (put_value(p, shape, source, from, to)) {
+        put_text(&p->buffer, " to ");
+        put_slot(&p->buffer, group);
+        put_text(&p->buffer, "\n");
+    } else {
+        p->buffer.length = mark;
+    }
+}
+
+/* remove index <number> of <group> (3.19). */
+static void statement_remove(Phase1 *p)
+{
+    size_t of = 2;
+    while (of < p->count && !word_at(p, of, "of")) {
+        of++;
+    }
+    uint32_t group = 0, source = 0;
+    size_t used = 0;
+    if (!word_at(p, 1, "index") || of == 2 || of >= p->count ||
+        !slot_at(p, of + 1, &group, &used) || of + 1 + used != p->count) {
+        error(p, "\"remove\" needs a place and a group, as in \"remove index 1 of $names\".");
+        return;
+    }
+    SlotType type, place = TYPE_INTEGER;
+    char name[128];
+    if (!live_type(p, group, &type)) {
+        return;
+    }
+    if (type != TYPE_GROUP) {
+        error(p, "\"remove\" needs a group, but %s is %s.",
+              slot_text(p, group, name, sizeof name), type_name(type));
+        return;
+    }
+    ValueShape shape = value_shape(p->registry, p->line, p->tokens, 2, of, false, &source);
+    if (shape == SHAPE_SLOT && !live_type(p, source, &place)) {
+        return;
+    }
+    if ((shape != SHAPE_SLOT && shape != SHAPE_INTEGER) || place != TYPE_INTEGER) {
+        error(p, "\"remove index\" needs a whole number, such as 1 or an integer slot.");
+        return;
+    }
+    size_t mark = p->buffer.length;
+    put_text(&p->buffer, "remove index ");
+    if (put_value(p, shape, source, 2, of)) {
+        put_text(&p->buffer, " of ");
+        put_slot(&p->buffer, group);
+        put_text(&p->buffer, "\n");
+    } else {
+        p->buffer.length = mark;
+    }
+}
+
+/* stop loop, stop loop <label> (3.19). .festl has no labels, so it says
+ * how many loops out the loop is when that isn't the innermost. */
+static void statement_stop(Phase1 *p)
+{
+    char label[64] = "";
+    if (p->count > 3 || (p->count == 3 && p->tokens[2].kind != TOKEN_WORD)) {
+        error(p, "\"stop loop\" takes one label at most.");
+        return;
+    }
+    if (p->count == 3) {
+        size_t length = p->tokens[2].length < 63 ? p->tokens[2].length : 63;
+        for (size_t i = 0; i < length; i++) {
+            char c = p->line[p->tokens[2].start + i];
+            label[i] = (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
+        }
+        label[length] = '\0';
+    }
+    size_t out = 0;
+    bool found = false;
+    for (size_t i = p->open_count; i > 0 && !found; i--) {
+        const struct Open *open = &p->open[i - 1];
+        if (open->kind == OPEN_CONTEXT) {
+            break; /* a block that runs on its own can't end a loop outside it */
+        }
+        if (open->kind == OPEN_LOOP) {
+            out++;
+            found = label[0] == '\0' || strcmp(open->label, label) == 0;
+        }
+    }
+    if (!found) {
+        if (label[0] == '\0') {
+            error(p, "\"stop loop\" has no loop around it.");
+        } else {
+            error(p, "no loop labeled \"%s\" is around this line.", label);
+        }
+        return;
+    }
+    /* What a stop leaves behind is checked with the rules about contexts. */
+    p->concurrent = true;
+    put_text(&p->buffer, "stop loop");
+    if (out > 1) {
+        char number[32];
+        snprintf(number, sizeof number, " %lu", (unsigned long)out);
+        put_text(&p->buffer, number);
+    }
+    put_text(&p->buffer, "\n");
+}
+
+static struct Open *open_push(Phase1 *p, int kind)
+{
+    if (p->open_count == p->open_capacity) {
+        size_t capacity = p->open_capacity ? p->open_capacity * 2 : 16;
+        struct Open *open = realloc(p->open, capacity * sizeof *open);
+        if (open == NULL) {
+            p->buffer.failed = true;
+            return NULL;
+        }
+        p->open = open;
+        p->open_capacity = capacity;
+    }
+    struct Open *open = &p->open[p->open_count++];
+    memset(open, 0, sizeof *open);
+    open->kind = kind;
+    return open;
+}
+
+/* Sets what `this` reads to the innermost `for each` loop's slots. */
+static void open_this(Phase1 *p)
+{
+    p->registry->this_slot = p->registry->this_index = 0;
+    for (size_t i = p->open_count; i > 0; i--) {
+        if (p->open[i - 1].item != 0) {
+            p->registry->this_slot = p->open[i - 1].item;
+            p->registry->this_index = p->open[i - 1].index;
+            return;
+        }
+    }
+}
+
+static void open_pop(Phase1 *p)
+{
+    if (p->open_count > 0) {
+        p->open_count--;
+        open_this(p);
+    }
+}
+
+/* A loop's label: the word after `do start`, where tokens[at] is `do`. */
+static void loop_label(Phase1 *p, struct Open *open, size_t at)
+{
+    if (open == NULL || at + 2 >= p->count || !word_at(p, at + 1, "start")) {
+        return;
+    }
+    const Token *label = &p->tokens[at + 2];
+    size_t length = label->length < 63 ? label->length : 63;
+    for (size_t i = 0; i < length; i++) {
+        char c = p->line[label->start + i];
+        open->label[i] = (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
+    }
+}
+
+/* for each <type> in <group> do: tokens[from..to) are what stands between
+ * `for each` and `do`. .festl names the two slots the loop gives the item
+ * and its index: for each <type> in memory G as memory I at memory X do. */
+static void open_for_each(Phase1 *p, size_t from, size_t to, bool starts)
+{
+    uint32_t base = p->registry->highest_id + 2 * p->loops_seen++;
+    struct Open *open = open_push(p, OPEN_LOOP);
+    /* What a loop may not do to its group is checked with the rules about
+     * contexts, so the messages can use names. */
+    p->concurrent = true;
+    loop_label(p, open, to);
+    uint32_t group = 0;
+    size_t used = 0;
+    SlotType type, item = from < to ? item_type_from_word(p->line, &p->tokens[from]) : TYPE_NONE;
+    char name[128];
+    /* The group is read before the loop's own `this` exists. */
+    bool parsed = to >= from + 3 && word_at(p, from + 1, "in") &&
+                  slot_at(p, from + 2, &group, &used) && from + 2 + used == to;
+    if (open != NULL) {
+        open->item = base + 1;
+        open->index = base + 2;
+        open_this(p);
+    }
+    if (!parsed) {
+        error(p, "\"for each\" needs a type, \"in\" and a group, as in \"for each text in "
+                 "$names do\".");
+        return;
+    }
+    if (item == TYPE_NONE) {
+        if (word_at(p, from, "thing") || word_at(p, from, "things") ||
+            word_at(p, from, "group") || word_at(p, from, "groups")) {
+            not_yet(p, "for each thing");
+        } else {
+            error(p, "\"for each\" goes over text, integers, decimals or booleans.");
+        }
+        return;
+    }
+    if (!live_type(p, group, &type)) {
+        return;
+    }
+    const SlotDefinition *definition = types_live(p->types, group, p->line_number);
+    if (type != TYPE_GROUP) {
+        error(p, "\"for each\" needs a group, but %s is %s.",
+              slot_text(p, group, name, sizeof name), type_name(type));
+        return;
+    }
+    if (definition == NULL || definition->item != item) {
+        error(p, "%s is a group of %s, not of %s.", slot_text(p, group, name, sizeof name),
+              item_type_plural(definition != NULL ? definition->item : TYPE_TEXT),
+              item_type_plural(item));
+        return;
+    }
+    put_text(&p->buffer, "for each ");
+    put_text(&p->buffer, item_type_word(item));
+    put_text(&p->buffer, " in ");
+    put_slot(&p->buffer, group);
+    put_text(&p->buffer, " as ");
+    put_slot(&p->buffer, base + 1);
+    put_text(&p->buffer, " at ");
+    put_slot(&p->buffer, base + 2);
+    put_text(&p->buffer, starts ? " do start\n" : " do ");
+}
+
 static void statement_arithmetic(Phase1 *p, Keyword verb)
 {
     /* add <value> to <slot>, subtract <value> from <slot>,
@@ -630,6 +953,10 @@ static void statement_arithmetic(Phase1 *p, Keyword verb)
     }
     ValueShape shape =
         value_shape(p->registry, p->line, p->tokens, value_from, value_to, false, &source);
+    if (type == TYPE_GROUP && verb == KW_ADD) {
+        statement_group_add(p, slot, shape, source, value_from, value_to);
+        return;
+    }
     if (type == TYPE_GROUP || (shape != SHAPE_SLOT && shape != SHAPE_INTEGER &&
                                shape != SHAPE_DECIMAL)) {
         error(p, "this value can't be transpiled yet.");
@@ -934,6 +1261,12 @@ static bool write_line(Phase1 *p)
     case KW_CLEAR:
         statement_release(p, match.keyword);
         return false;
+    case KW_REMOVE:
+        statement_remove(p);
+        return false;
+    case KW_STOP_LOOP:
+        statement_stop(p);
+        return false;
     case KW_WAIT_FOR:
         statement_wait(p);
         return false;
@@ -1046,8 +1379,22 @@ bool transpile_phase1_mapped(const char *file, const char *source, size_t length
                     depth++;
                 }
                 switch (event->kind) {
+                case BLOCK_CLOSE_IF:
+                case BLOCK_CLOSE_WHILE:
+                case BLOCK_CLOSE_FOR:
+                case BLOCK_CLOSE_NONBLOCKING:
+                case BLOCK_CLOSE_REQUEST:
+                case BLOCK_CLOSE_ROUTE:
+                case BLOCK_CLOSE_OTHER:
+                    open_pop(&p);
+                    break;
+                case BLOCK_FOR:
+                    open_for_each(&p, event->from, event->to, event->starts);
+                    break;
                 case BLOCK_IF:
                 case BLOCK_WHILE:
+                    loop_label(&p, open_push(&p, event->kind == BLOCK_IF ? OPEN_IF : OPEN_LOOP),
+                               event->kind == BLOCK_IF ? p.count : event->to);
                     put_text(&p.buffer, event->kind == BLOCK_IF ? "if " : "while ");
                     put_condition(&p, event->from, event->to);
                     put_text(&p.buffer, event->kind == BLOCK_IF ? " then " : " do ");
@@ -1068,10 +1415,12 @@ bool transpile_phase1_mapped(const char *file, const char *source, size_t length
                     break;
                 case BLOCK_REQUEST:
                     p.concurrent = true;
+                    open_push(&p, OPEN_CONTEXT);
                     put_text(&p.buffer, "on request start\n");
                     break;
                 case BLOCK_NONBLOCKING:
                     p.concurrent = true;
+                    open_push(&p, OPEN_CONTEXT);
                     put_text(&p.buffer, "without blocking ");
                     if (!event->starts) {
                         break;
@@ -1092,6 +1441,7 @@ bool transpile_phase1_mapped(const char *file, const char *source, size_t length
                     break;
                 case BLOCK_ROUTE:
                     p.concurrent = true;
+                    open_push(&p, OPEN_CONTEXT);
                     if (tokens.items[event->from].kind != TOKEN_QUOTED) {
                         error(&p, "\"on route\" needs a path in single quotes, then \"start\".");
                         break;
@@ -1102,6 +1452,7 @@ bool transpile_phase1_mapped(const char *file, const char *source, size_t length
                     put_text(&p.buffer, " start\n");
                     break;
                 case BLOCK_OTHER:
+                    open_push(&p, OPEN_CONTEXT);
                     if (tokens.count > 1 && token_is(text, &tokens.items[1], "route")) {
                         error(&p, "\"on route\" needs a path in single quotes, then \"start\".");
                     } else {
@@ -1125,6 +1476,8 @@ bool transpile_phase1_mapped(const char *file, const char *source, size_t length
             out->out_of_memory = true;
         }
         free(labels);
+        free(p.open);
+        registry.this_slot = registry.this_index = 0;
         blocks_free(&blocks);
         token_list_free(&tokens);
         token_list_free(&scratch);

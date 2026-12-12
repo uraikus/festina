@@ -15,6 +15,7 @@ typedef enum {
     BLOCK_IF,        /* an `if`; from..to are its condition's tokens */
     BLOCK_ELSE,      /* the `else` of the innermost open `if` */
     BLOCK_WHILE,     /* a `while`; from..to are its condition's tokens */
+    BLOCK_FOR,       /* a `for each`; from..to are the tokens between it and `do` */
     BLOCK_NONBLOCKING, /* `without blocking`; from..to is its label's token, if any */
     BLOCK_REQUEST,   /* `on request start` */
     BLOCK_ROUTE,     /* `on route <path> start`; from..to is the path's token */
@@ -23,6 +24,7 @@ typedef enum {
     BLOCK_END_LINE,  /* an `end` line, as written; closes nothing by itself */
     BLOCK_CLOSE_IF,  /* an `if`, with any `else`, is complete */
     BLOCK_CLOSE_WHILE,
+    BLOCK_CLOSE_FOR,
     BLOCK_CLOSE_NONBLOCKING,
     BLOCK_CLOSE_REQUEST,
     BLOCK_CLOSE_ROUTE,

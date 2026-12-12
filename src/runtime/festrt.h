@@ -14,6 +14,16 @@ typedef struct {
     uint64_t capacity; /* in bytes */
 } FestText;
 
+/* A group: values of one type, in order (specification.md 3.19). Compiled
+ * code keeps this layout in its slots. */
+typedef struct {
+    void *items;       /* FestText for text; 8 bytes each for integers and decimals; 1 for booleans */
+    uint64_t count;
+    uint64_t capacity; /* in items */
+    uint32_t item;     /* the type code of what it holds: 1 text, 2 integer, 3 decimal, 4 boolean */
+    uint32_t reserved;
+} FestGroup;
+
 /* ---- Setup ---- */
 
 /* Names the program for failure messages. With `lines` true a location is
@@ -110,6 +120,27 @@ char *festrt_resolve_path(const char *path, uint64_t length, const char *home,
  * (specification.md 3.10): negative, zero or positive as the first comes
  * before, equals or comes after the second. */
 int32_t festrt_text_compare(const char *a, uint64_t a_length, const char *b, uint64_t b_length);
+
+/* ---- Groups ---- */
+
+/* Makes `group` an empty group of items with type code `item`. */
+void festrt_group_assign(FestGroup *group, uint32_t item);
+/* Adds one item at the end: a copy of the text, or the 8 bytes of an
+ * integer or a decimal, or 0 or 1 for a boolean. */
+void festrt_group_add_text(FestGroup *group, const char *data, uint64_t length);
+void festrt_group_add_bits(FestGroup *group, uint64_t bits);
+int64_t festrt_group_count(const FestGroup *group);
+/* Takes out the item at `place`, counting from 1; the items after it move
+ * up. Fails when the group has no such place. */
+void festrt_group_remove(FestGroup *group, int64_t place, uint32_t location);
+/* A loop's next step: `*index` is how many items the loop has had, and
+ * `item` is storage for one value with type code `held`. When the group
+ * holds that type and has another item, copies it into `item`, counts it
+ * and returns true. */
+bool festrt_group_next(const FestGroup *group, int64_t *index, void *item, uint32_t held);
+void festrt_group_free(FestGroup *group);
+/* Zeroes what the group held, then frees it. */
+void festrt_group_clear(FestGroup *group);
 
 void festrt_print_text(const char *data, uint64_t length);
 void festrt_print_integer(int64_t value);

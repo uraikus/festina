@@ -11,6 +11,7 @@ typedef enum {
     FRAME_IF,
     FRAME_ELSE,
     FRAME_WHILE,
+    FRAME_FOR,
     FRAME_NONBLOCKING,
     FRAME_REQUEST,
     FRAME_ROUTE,
@@ -97,6 +98,7 @@ static void close_top(BlockTracker *t, size_t line)
         }
         event(t,
               frame->kind == FRAME_WHILE         ? BLOCK_CLOSE_WHILE
+              : frame->kind == FRAME_FOR         ? BLOCK_CLOSE_FOR
               : frame->kind == FRAME_NONBLOCKING ? BLOCK_CLOSE_NONBLOCKING
               : frame->kind == FRAME_REQUEST     ? BLOCK_CLOSE_REQUEST
               : frame->kind == FRAME_ROUTE       ? BLOCK_CLOSE_ROUTE
@@ -264,8 +266,11 @@ static void open_condition(BlockTracker *t, size_t line_number, const char *line
         return; /* reported by the first-word rule */
     }
     size_t index = t->event_count;
-    event(t, is_if ? BLOCK_IF : BLOCK_WHILE, line_number, at + 1, connector, false);
-    if (push(t, is_if ? FRAME_IF : FRAME_WHILE, line_number) != NULL) {
+    /* `for each` is two words; `if` and `while` are one. */
+    bool each = !is_if && token_is(line, &tokens[at], "for");
+    event(t, is_if ? BLOCK_IF : each ? BLOCK_FOR : BLOCK_WHILE, line_number, at + (each ? 2 : 1),
+          connector, false);
+    if (push(t, is_if ? FRAME_IF : each ? FRAME_FOR : FRAME_WHILE, line_number) != NULL) {
         read_body(t, line_number, line, tokens, count, connector + 1, index);
     }
 }
@@ -333,6 +338,7 @@ void blocks_line(BlockTracker *t, size_t line_number, const char *line, const To
         open_condition(t, line_number, line, tokens, count, 0, true);
         break;
     case KW_WHILE:
+    case KW_FOR_EACH:
         open_condition(t, line_number, line, tokens, count, 0, false);
         break;
     case KW_WITHOUT_BLOCKING: {
@@ -345,7 +351,6 @@ void blocks_line(BlockTracker *t, size_t line_number, const char *line, const To
         }
         break;
     }
-    case KW_FOR_EACH:
     case KW_ATTEMPT:
     case KW_ON: {
         /* Not compiled yet, but a block one of these opens still needs its

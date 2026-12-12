@@ -12,7 +12,7 @@ typedef struct {
     /* Its storage for each type it is ever assigned, by type code. Which
      * one is in use at an instruction is the instruction's own type: every
      * opcode is typed, and the loader has checked each against the slot. */
-    LLVMValueRef storage[FNB_FILE + 1];
+    LLVMValueRef storage[FNB_GROUP + 1];
     size_t owner;  /* the function that assigned it, by its serial number */
     unsigned type; /* the type its latest assign gave it */
 } Slot;
@@ -28,6 +28,7 @@ typedef struct {
     LLVMBasicBlockRef head;  /* WHILE: where its condition is tested */
     LLVMBasicBlockRef other; /* where a false condition goes */
     LLVMBasicBlockRef end;   /* IF with an ELSE: where both parts meet */
+    LLVMValueRef item_text;  /* FOR_EACH over text: the item's storage, freed where it ends */
 } Frame;
 
 /* Storage a block reaches in a context around it. */
@@ -102,7 +103,7 @@ typedef struct {
     const size_t *lines;
     size_t index; /* the instruction being compiled */
 
-    LLVMTypeRef i1, i8, i32, i64, f64, ptr, text, file;
+    LLVMTypeRef i1, i8, i32, i64, f64, ptr, text, file, group;
 
     Slot *slots;
     size_t slot_capacity; /* a power of two */
@@ -154,6 +155,8 @@ static LLVMTypeRef type_of(const CompilerContext *ctx, unsigned type)
         return ctx->i1;
     case FNB_FILE:
         return ctx->file;
+    case FNB_GROUP:
+        return ctx->group;
     default:
         return ctx->text;
     }
@@ -173,7 +176,7 @@ static LLVMValueRef new_storage(CompilerContext *ctx, unsigned type)
     Function *f = current(ctx);
     LLVMTypeRef held = type_of(ctx, type);
     LLVMValueRef storage = LLVMBuildAlloca(ctx->allocas, held, "slot");
-    if (type == FNB_TEXT || type == FNB_FILE) {
+    if (type == FNB_TEXT || type == FNB_FILE || type == FNB_GROUP) {
         LLVMBuildStore(ctx->allocas, LLVMConstNull(held), storage);
         if (f->owned_count == f->owned_capacity) {
             size_t capacity = f->owned_capacity ? f->owned_capacity * 2 : 16;
@@ -230,7 +233,7 @@ static LLVMValueRef storage_of(CompilerContext *ctx, Slot *slot, unsigned type)
         /* The loader has seen an assign before every use, and the assign
          * makes the storage; this keeps a program that slipped past it
          * from reaching for storage that isn't there. */
-        for (unsigned other = 0; other <= FNB_FILE; other++) {
+        for (unsigned other = 0; other <= FNB_GROUP; other++) {
             if (slot->storage[other] != NULL && slot->owner != current(ctx)->serial) {
                 return new_storage(ctx, type);
             }
@@ -621,7 +624,10 @@ static void end_function(CompilerContext *ctx)
      * still open are closed (3.8, 6.3). A block has freed its own already,
      * and releasing what is empty does nothing. */
     for (size_t i = 0; i < f->owned_count; i++) {
-        CALL(ctx, f->owned[i].type == FNB_TEXT ? "festrt_text_free" : "festrt_file_free",
+        CALL(ctx,
+             f->owned[i].type == FNB_TEXT    ? "festrt_text_free"
+             : f->owned[i].type == FNB_GROUP ? "festrt_group_free"
+                                             : "festrt_file_free",
              nothing(ctx), f->owned[i].storage);
     }
     if (f->coroutine) {
@@ -671,6 +677,11 @@ static void compile_assign(CompilerContext *ctx, const FnbInstruction *instructi
     slot->type = type;
     if (type == FNB_TEXT) {
         storage_of(ctx, slot, type); /* empty already: a slot not assigned holds no text */
+    } else if (type == FNB_GROUP) {
+        /* A group says what it holds (3.19). */
+        CALL(ctx, "festrt_group_assign", nothing(ctx), storage_of(ctx, slot, type),
+             LLVMConstInt(ctx->i32,
+                          (instruction->flags & FNB_GROUP_ITEM_MASK) >> FNB_GROUP_ITEM_SHIFT, 0));
     } else if (type == FNB_FILE) {
         /* What the handle is used for decides how its file opens (5.6). */
         CALL(ctx, "festrt_file_assign", nothing(ctx), storage_of(ctx, slot, type),
@@ -906,6 +917,9 @@ static void compile_free(CompilerContext *ctx, const FnbInstruction *instruction
     if (slot->storage[FNB_FILE] != NULL) {
         CALL(ctx, "festrt_file_free", nothing(ctx), slot->storage[FNB_FILE]);
     }
+    if (slot->storage[FNB_GROUP] != NULL) {
+        CALL(ctx, "festrt_group_free", nothing(ctx), slot->storage[FNB_GROUP]);
+    }
 }
 
 static void compile_clear(CompilerContext *ctx, const FnbInstruction *instruction)
@@ -919,12 +933,14 @@ static void compile_clear(CompilerContext *ctx, const FnbInstruction *instructio
     LLVMValueRef memset_function = LLVMGetIntrinsicDeclaration(ctx->module, id, overloads, 2);
     /* Every storage the slot has is zeroed: the one in use, and any that
      * held an earlier type. */
-    for (unsigned type = FNB_TEXT; type <= FNB_FILE; type++) {
+    for (unsigned type = FNB_TEXT; type <= FNB_GROUP; type++) {
         if (slot->storage[type] == NULL) {
             continue;
         }
         if (type == FNB_TEXT) {
             CALL(ctx, "festrt_text_clear", nothing(ctx), slot->storage[type]);
+        } else if (type == FNB_GROUP) {
+            CALL(ctx, "festrt_group_clear", nothing(ctx), slot->storage[type]);
         } else if (type == FNB_FILE) {
             CALL(ctx, "festrt_file_clear", nothing(ctx), slot->storage[type]);
         }
@@ -1145,6 +1161,117 @@ static void compile_while(CompilerContext *ctx, const FnbInstruction *instructio
         LLVMPositionBuilderAtEnd(ctx->builder, frame->head);
         compile_conditions(ctx, instruction, frame->other);
     }
+}
+
+/* ---- Groups and the loops over them (specification.md 3.19) ---- */
+
+/* A slot the instruction itself assigns, as MEMORY_ASSIGN would. */
+static LLVMValueRef own_storage(CompilerContext *ctx, uint64_t id, unsigned type)
+{
+    Slot *slot = slot_of(ctx, id);
+    if (slot->owner != current(ctx)->serial) {
+        memset(slot->storage, 0, sizeof slot->storage);
+        slot->owner = current(ctx)->serial;
+    }
+    slot->type = type;
+    return storage_of(ctx, slot, type);
+}
+
+static void compile_for_each(CompilerContext *ctx, const FnbInstruction *instruction)
+{
+    Slot *group = slot_of(ctx, fnb_operand(instruction, 0));
+    /* The type the loop goes over, which the loader has checked is what
+     * the group holds. */
+    unsigned held = (unsigned)(instruction->flags & FNB_GROUP_ITEM_MASK) >> FNB_GROUP_ITEM_SHIFT;
+    if (held < FNB_TEXT || held > FNB_BOOLEAN) {
+        held = FNB_TEXT;
+    }
+    LLVMValueRef item = own_storage(ctx, fnb_operand(instruction, 1), held);
+    LLVMValueRef index = own_storage(ctx, fnb_operand(instruction, 2), FNB_INTEGER);
+    LLVMBuildStore(ctx->builder, integer(ctx, 0), index);
+    Frame *frame = open_frame(ctx);
+    if (frame == NULL) {
+        return;
+    }
+    frame->loop = true;
+    frame->item_text = held == FNB_TEXT ? item : NULL;
+    frame->head = LLVMAppendBasicBlockInContext(ctx->context, ctx->function, "each");
+    frame->other = LLVMAppendBasicBlockInContext(ctx->context, ctx->function, "done");
+    LLVMBasicBlockRef body = LLVMAppendBasicBlockInContext(ctx->context, ctx->function, "item");
+    LLVMBuildBr(ctx->builder, frame->head);
+    LLVMPositionBuilderAtEnd(ctx->builder, frame->head);
+    /* The group is read afresh each time round: a block the loop paused
+     * for may have added to it. */
+    LLVMValueRef more = CALL(ctx, "festrt_group_next", ctx->i1,
+                             storage_of(ctx, group, FNB_GROUP), index, item,
+                             LLVMConstInt(ctx->i32, held, 0));
+    LLVMBuildCondBr(ctx->builder, more, body, frame->other);
+    LLVMPositionBuilderAtEnd(ctx->builder, body);
+}
+
+static void compile_stop_loop(CompilerContext *ctx, const FnbInstruction *instruction)
+{
+    /* The loader has checked that the loop is open around this line, in
+     * this same function. */
+    uint64_t opened = fnb_operand(instruction, 0);
+    for (size_t i = ctx->frame_count; i > 0 && !ctx->frames[i - 1].block; i--) {
+        const Frame *frame = &ctx->frames[i - 1];
+        if (frame->loop && frame->opened == opened) {
+            /* The loops inside it end here too, and their items with them. */
+            for (size_t inner = ctx->frame_count; inner > i; inner--) {
+                if (ctx->frames[inner - 1].item_text != NULL) {
+                    CALL(ctx, "festrt_text_free", nothing(ctx), ctx->frames[inner - 1].item_text);
+                }
+            }
+            LLVMBuildBr(ctx->builder, frame->other);
+            /* What follows on this path is never reached. */
+            LLVMPositionBuilderAtEnd(
+                ctx->builder,
+                LLVMAppendBasicBlockInContext(ctx->context, ctx->function, "stopped"));
+            return;
+        }
+    }
+}
+
+static void compile_group_add(CompilerContext *ctx, const FnbInstruction *instruction)
+{
+    Slot *group = slot_of(ctx, fnb_operand(instruction, 0));
+    unsigned type = (unsigned)(instruction->opcode - OP_GROUP_ADD);
+    LLVMValueRef storage = storage_of(ctx, group, FNB_GROUP);
+    LLVMValueRef length = NULL;
+    LLVMValueRef value = value_operand(ctx, instruction, type, &length);
+    if (type == FNB_TEXT) {
+        CALL(ctx, "festrt_group_add_text", nothing(ctx), storage, value, length);
+        release_temporaries(ctx);
+        return;
+    }
+    if (type == FNB_DECIMAL) {
+        value = LLVMBuildBitCast(ctx->builder, value, ctx->i64, "");
+    } else if (type == FNB_BOOLEAN) {
+        value = LLVMBuildZExt(ctx->builder, value, ctx->i64, "");
+    }
+    CALL(ctx, "festrt_group_add_bits", nothing(ctx), storage, value);
+}
+
+static void compile_group_remove(CompilerContext *ctx, const FnbInstruction *instruction)
+{
+    Slot *group = slot_of(ctx, fnb_operand(instruction, 0));
+    LLVMValueRef length = NULL;
+    CALL(ctx, "festrt_group_remove", nothing(ctx), storage_of(ctx, group, FNB_GROUP),
+         value_operand(ctx, instruction, FNB_INTEGER, &length), location(ctx));
+}
+
+static void compile_group_count(CompilerContext *ctx, const FnbInstruction *instruction)
+{
+    Slot *group = slot_of(ctx, fnb_operand(instruction, 1));
+    store(ctx, slot_of(ctx, fnb_operand(instruction, 0)), FNB_INTEGER,
+          CALL(ctx, "festrt_group_count", ctx->i64, storage_of(ctx, group, FNB_GROUP)));
+}
+
+static void compile_print_group(CompilerContext *ctx, const FnbInstruction *instruction)
+{
+    Slot *group = slot_of(ctx, fnb_operand(instruction, 0));
+    CALL(ctx, "festkit_json_print_group", nothing(ctx), storage_of(ctx, group, FNB_GROUP));
 }
 
 static void compile_else(CompilerContext *ctx, const FnbInstruction *instruction)
@@ -1583,10 +1710,14 @@ static void compile_end(CompilerContext *ctx, const FnbInstruction *instruction)
     LLVMBasicBlockRef next = frame.loop ? frame.other : frame.has_else ? frame.end : frame.other;
     LLVMBuildBr(ctx->builder, frame.loop ? frame.head : next);
     LLVMPositionBuilderAtEnd(ctx->builder, next);
+    if (frame.item_text != NULL) {
+        /* The loop's item is gone with the loop. */
+        CALL(ctx, "festrt_text_free", nothing(ctx), frame.item_text);
+    }
 }
 
 /* The dispatch table: indexed by opcode, as specification.md 6.1 asks. */
-#define TABLE_SIZE 0x0D1B
+#define TABLE_SIZE 0x0E13
 
 static const InstructionHandler instruction_table[TABLE_SIZE] = {
     [OP_MEMORY_ASSIGN + FNB_TEXT] = compile_assign,
@@ -1594,6 +1725,16 @@ static const InstructionHandler instruction_table[TABLE_SIZE] = {
     [OP_MEMORY_ASSIGN + FNB_DECIMAL] = compile_assign,
     [OP_MEMORY_ASSIGN + FNB_BOOLEAN] = compile_assign,
     [OP_MEMORY_ASSIGN + FNB_FILE] = compile_assign,
+    [OP_MEMORY_ASSIGN + FNB_GROUP] = compile_assign,
+    [OP_FOR_EACH] = compile_for_each,
+    [OP_STOP_LOOP] = compile_stop_loop,
+    [OP_GROUP_ADD + FNB_TEXT] = compile_group_add,
+    [OP_GROUP_ADD + FNB_INTEGER] = compile_group_add,
+    [OP_GROUP_ADD + FNB_DECIMAL] = compile_group_add,
+    [OP_GROUP_ADD + FNB_BOOLEAN] = compile_group_add,
+    [OP_GROUP_REMOVE] = compile_group_remove,
+    [OP_GROUP_COUNT] = compile_group_count,
+    [OP_PRINT_GROUP] = compile_print_group,
     [OP_MEMORY_SET_FILE] = compile_set_file,
     [OP_CONVERT_PAIR(FNB_TEXT, FNB_FILE)] = compile_convert,
     [OP_CONVERT_PAIR(FNB_FILE, FNB_TEXT)] = compile_convert,
@@ -1695,6 +1836,10 @@ LLVMModuleRef compile_program(LLVMContextRef context, const FnbProgram *program,
     LLVMTypeRef file_fields[8] = {ctx.ptr, ctx.i64, ctx.i32, ctx.i32,
                                   ctx.ptr, ctx.i64, ctx.ptr, ctx.ptr};
     ctx.file = LLVMStructTypeInContext(context, file_fields, 8, 0);
+    /* libfestrt's FestGroup: its items, how many, room for how many, and
+     * the type code of what it holds. */
+    LLVMTypeRef group_fields[5] = {ctx.ptr, ctx.i64, ctx.i64, ctx.i32, ctx.i32};
+    ctx.group = LLVMStructTypeInContext(context, group_fields, 5, 0);
 
     /* The loader has checked every slot, so the table only needs room for
      * as many slots as there are operands. */

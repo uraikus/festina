@@ -1,0 +1,19 @@
+assign memory 1 as a group of text
+add Bob Smith to memory 1
+add '$5' to memory 1
+assign memory 2 as an integer
+set memory 2 to count of memory 1
+remove index get memory 2 as an integer of memory 1
+for each text in memory 1 as memory 4 at memory 5 do start
+    if get memory 4 as text equals 'x' then stop loop
+    while get memory 2 as an integer less than 3 do start
+        add 1 to memory 2
+        if get memory 5 as an integer equals 2 then stop loop 2
+        stop loop
+    end
+end
+assign memory 3 as a group of decimals
+add 2 to memory 3
+for each decimal in memory 3 as memory 6 at memory 7 do print get memory 6 as a decimal
+print get memory 3 as a group
+clear memory 3

@@ -70,6 +70,10 @@ typedef struct {
      * the text was written as .festl. */
     const VariableRegistry *names;
     RouteSet routes; /* the paths of the `on route` blocks so far, by line */
+    /* The blocks that are open, innermost last: which loop a `stop loop`
+     * means, and which groups are being looped over (3.19). */
+    struct Open *open;
+    size_t open_count, open_capacity;
     /* What turns the PRINT opcode of the block quote being read into the
      * one its statement wants: 0, or OP_RESPOND_FROM_PRINT. */
     unsigned quote_base;
@@ -80,6 +84,13 @@ typedef struct {
     size_t count;
     size_t line_number;
 } Phase2;
+
+struct Open {
+    enum { OPEN_IF, OPEN_LOOP, OPEN_CONTEXT } kind;
+    size_t instruction; /* the one that opened it */
+    size_t flow_depth;  /* how many blocks the flow had open before it */
+    uint32_t group, item, index; /* a `for each` loop's; 0 for others */
+};
 
 struct BlockLabel {
     char label[64];     /* lowercase */
@@ -128,6 +139,10 @@ static const char *slot_text(const Phase2 *p, uint32_t slot, char *buffer, size_
     const Variable *variable = p->names != NULL ? variables_find_id(p->names, slot) : NULL;
     if (variable != NULL) {
         snprintf(buffer, size, "$%s", variable->name);
+    } else if (p->names != NULL && slot > p->names->highest_id) {
+        /* The slots phase 1 gave a `for each` loop: its item, then its index. */
+        snprintf(buffer, size, "%s",
+                 (slot - p->names->highest_id) % 2 == 1 ? "\"this\"" : "\"this index\"");
     } else {
         snprintf(buffer, size, "memory %lu", (unsigned long)slot);
     }
@@ -207,9 +222,27 @@ static unsigned code_of(SlotType type)
         return FNB_BOOLEAN;
     case TYPE_FILE:
         return FNB_FILE;
+    case TYPE_GROUP:
+        return FNB_GROUP;
     default:
         return 0;
     }
+}
+
+static void open_push(Phase2 *p, int kind, uint32_t group, uint32_t item, uint32_t index)
+{
+    if (p->open_count == p->open_capacity) {
+        size_t capacity = p->open_capacity ? p->open_capacity * 2 : 16;
+        struct Open *open = realloc(p->open, capacity * sizeof *open);
+        if (open == NULL) {
+            p->out_of_memory = true;
+            return;
+        }
+        p->open = open;
+        p->open_capacity = capacity;
+    }
+    p->open[p->open_count++] = (struct Open){
+        kind, fnb_instruction_count(&p->writer), flow_depth(&p->flow), group, item, index};
 }
 
 static void emit1(Phase2 *p, unsigned opcode, unsigned flags, uint64_t a)
@@ -647,6 +680,20 @@ static void statement_assign(Phase2 *p)
         not_yet(p, type_name(type));
         return;
     }
+    /* A group says what it holds: a group of text, integers, decimals or
+     * booleans. */
+    SlotType item = TYPE_NONE;
+    if (type == TYPE_GROUP) {
+        if (p->count != 8 || !word_at(p, 6, "of")) {
+            error(p, ".festl says what a group holds, as in \"a group of text\".");
+            return;
+        }
+        item = item_type_from_word(p->line, &p->tokens[7]);
+        if (item == TYPE_NONE) {
+            not_yet(p, "a group of things or groups");
+            return;
+        }
+    }
     FlowState state = flow_get(&p->flow, slot);
     if (state.status != FLOW_NONE) {
         error(p, state.status == FLOW_LIVE ? "memory %lu is already assigned."
@@ -675,8 +722,32 @@ static void statement_assign(Phase2 *p)
             p->handle_count, fnb_instruction_count(&p->writer), 0};
         tag |= (uint32_t)p->handle_count++ << 8;
     }
+    if (type == TYPE_GROUP) {
+        tag |= (uint32_t)item << 8;
+    }
     flow_set(&p->flow, slot, FLOW_LIVE, tag);
-    emit1(p, OP_MEMORY_ASSIGN + code_of(type), 0, slot);
+    emit1(p, OP_MEMORY_ASSIGN + code_of(type),
+          type == TYPE_GROUP ? code_of(item) << FNB_GROUP_ITEM_SHIFT : 0, slot);
+}
+
+/* What the group in `slot` holds. */
+static SlotType item_of(Phase2 *p, uint32_t slot)
+{
+    return (SlotType)((flow_get(&p->flow, slot).tag >> 8) & 0xFF);
+}
+
+/* A group may not change while a loop goes over it (3.19). */
+static bool not_looped_over(Phase2 *p, uint32_t slot)
+{
+    for (size_t i = 0; i < p->open_count; i++) {
+        if (p->open[i].item != 0 && p->open[i].group == slot) {
+            char name[128];
+            error(p, "%s is being looped over, so it can't change here.",
+                  slot_text(p, slot, name, sizeof name));
+            return false;
+        }
+    }
+    return true;
 }
 
 /* Returns true when the statement opened a block quote for `*target`. */
@@ -823,6 +894,29 @@ static bool statement_set(Phase2 *p, uint32_t *target)
     if (!live_type(p, slot, &type)) {
         return false;
     }
+    if (!from && word_at(p, 4, "count") && word_at(p, 5, "of")) {
+        /* set memory N to count of memory G */
+        uint32_t group;
+        SlotType group_type;
+        if (p->count != 8 || !slot_at(p, 6, &group)) {
+            error(p, "\"count of\" needs one group, such as memory 1.");
+        } else if (live_type(p, group, &group_type)) {
+            if (group_type != TYPE_GROUP) {
+                error(p, "\"count of\" needs a group, but memory %lu is %s.",
+                      (unsigned long)group, type_name(group_type));
+            } else if (type != TYPE_INTEGER) {
+                error(p, "\"count of\" gives an integer, but memory %lu is %s.",
+                      (unsigned long)slot, type_name(type));
+            } else {
+                emit2(p, OP_GROUP_COUNT, 0, slot, group);
+            }
+        }
+        return false;
+    }
+    if (type == TYPE_GROUP) {
+        error(p, "a group takes its items one at a time, with \"add\".");
+        return false;
+    }
     Value value = read_value(p, 4, p->count, from);
     uint64_t constant;
     switch (value.kind) {
@@ -917,6 +1011,14 @@ static bool statement_show(Phase2 *p, size_t at, unsigned base)
                   (unsigned long)value.slot);
             break;
         }
+        if (value.type == TYPE_GROUP) {
+            if (base != 0) {
+                not_yet(p, "respond with a group");
+            } else {
+                emit1(p, OP_PRINT_GROUP, 0, value.slot);
+            }
+            break;
+        }
         emit1(p,
               base + (value.type == TYPE_INTEGER   ? OP_PRINT_INTEGER
                       : value.type == TYPE_DECIMAL ? OP_PRINT_DECIMAL
@@ -938,6 +1040,189 @@ static bool statement_show(Phase2 *p, size_t at, unsigned base)
         break;
     }
     return false;
+}
+
+/* add <value> to memory G: the value is of the type the group holds. */
+static void group_add(Phase2 *p, uint32_t group, size_t from, size_t to)
+{
+    SlotType item = item_of(p, group);
+    unsigned opcode = OP_GROUP_ADD + code_of(item);
+    char name[128];
+    if (!not_looped_over(p, group)) {
+        return;
+    }
+    Value value = read_value(p, from, to, false);
+    uint64_t constant;
+    const char *given = NULL;
+    switch (value.kind) {
+    case VALUE_READ:
+        if (value.type != item) {
+            given = type_name(value.type);
+        } else {
+            emit2(p, opcode, 0, group, value.slot);
+        }
+        break;
+    case VALUE_ENV:
+        if (item != TYPE_TEXT) {
+            given = "text";
+        } else {
+            emit2(p, opcode, source_flags(&value), group, env_name(p, &value));
+        }
+        break;
+    case VALUE_LITERAL:
+        if (item == TYPE_TEXT) {
+            emit2(p, opcode, FNB_VALUE_CONSTANT, group, literal_text(p, &value));
+        } else if (shape_type(value.shape) != item &&
+                   !(item == TYPE_DECIMAL && value.shape == LITERAL_INTEGER)) {
+            given = value.shape == LITERAL_INTEGER   ? "an integer"
+                    : value.shape == LITERAL_DECIMAL ? "a decimal"
+                                                     : shape_name(value.shape);
+        } else if (literal_constant(p, &value, group, item, &constant)) {
+            emit2(p, opcode, FNB_VALUE_CONSTANT, group, constant);
+        }
+        break;
+    case VALUE_BLOCK_QUOTE:
+    case VALUE_INPUT:
+    case VALUE_FILE_PATH:
+        error(p, "\"add\" needs a value of the type the group holds.");
+        break;
+    default:
+        break;
+    }
+    if (given != NULL) {
+        error(p, "%s is a group of %s, so it can't take %s.",
+              slot_text(p, group, name, sizeof name), item_type_plural(item), given);
+    }
+}
+
+/* remove index <number> of memory G */
+static void statement_remove(Phase2 *p)
+{
+    uint32_t group;
+    SlotType type;
+    char name[128];
+    if (p->count < 6 || !word_at(p, 1, "index") || !word_at(p, p->count - 3, "of") ||
+        !slot_at(p, p->count - 2, &group)) {
+        error(p, "\"remove\" needs a place and a group, as in \"remove index 1 of memory 2\".");
+        return;
+    }
+    if (!live_type(p, group, &type)) {
+        return;
+    }
+    if (type != TYPE_GROUP) {
+        error(p, "\"remove\" needs a group, but %s is %s.",
+              slot_text(p, group, name, sizeof name), type_name(type));
+        return;
+    }
+    if (!not_looped_over(p, group)) {
+        return;
+    }
+    Value value = read_value(p, 2, p->count - 3, false);
+    uint64_t constant;
+    if (value.kind == VALUE_READ && value.type == TYPE_INTEGER) {
+        emit2(p, OP_GROUP_REMOVE, 0, group, value.slot);
+    } else if (value.kind == VALUE_LITERAL && value.shape == LITERAL_INTEGER) {
+        if (literal_number(p, &value, false, &constant)) {
+            emit2(p, OP_GROUP_REMOVE, FNB_VALUE_CONSTANT, group, constant);
+        }
+    } else if (value.kind != VALUE_BAD) {
+        error(p, "\"remove index\" needs a whole number, such as 1 or an integer slot.");
+    }
+}
+
+/* Whether the slot is one a `for each` loop gave its item or its index. */
+static bool loop_slot(void *context, uint32_t slot)
+{
+    const Phase2 *p = context;
+    for (size_t i = 0; i < p->open_count; i++) {
+        if (p->open[i].item != 0 && (p->open[i].item == slot || p->open[i].index == slot)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* stop loop, or stop loop N for the loop N loops out. */
+static void statement_stop(Phase2 *p)
+{
+    uint64_t out = 1;
+    if (p->count > 3 || (p->count == 3 && p->tokens[2].kind != TOKEN_NUMBER)) {
+        error(p, ".festl writes \"stop loop\", or \"stop loop\" and how many loops out.");
+        return;
+    }
+    if (p->count == 3) {
+        out = 0;
+        for (size_t i = 0; i < p->tokens[2].length && out < 1000000; i++) {
+            char c = p->line[p->tokens[2].start + i];
+            out = (c >= '0' && c <= '9') ? out * 10 + (uint64_t)(c - '0') : 1000000;
+        }
+    }
+    const struct Open *loop = NULL;
+    for (size_t i = p->open_count; i > 0 && loop == NULL && out > 0; i--) {
+        if (p->open[i - 1].kind == OPEN_CONTEXT) {
+            break;
+        }
+        if (p->open[i - 1].kind == OPEN_LOOP && --out == 0) {
+            loop = &p->open[i - 1];
+        }
+    }
+    if (loop == NULL) {
+        error(p, "\"stop loop\" has no loop around it.");
+        return;
+    }
+    uint32_t changed = 0;
+    if (!flow_unchanged_since(&p->flow, loop->flow_depth, loop_slot, p, &changed)) {
+        char name[128];
+        error(p, "%s isn't as it was when the loop began. Free it or assign it before "
+                 "\"stop loop\".",
+              slot_text(p, changed, name, sizeof name));
+        return;
+    }
+    emit1(p, OP_STOP_LOOP, 0, loop->instruction);
+}
+
+/* for each <type> in memory G as memory I at memory X do: tokens[from..to)
+ * stand between `for each` and `do`. */
+static void open_for_each(Phase2 *p, size_t from, size_t to)
+{
+    uint32_t group = 0, item = 0, index = 0;
+    SlotType type = TYPE_NONE, held = from < to ? item_type_from_word(p->line, &p->tokens[from])
+                                                : TYPE_NONE;
+    char name[128];
+    bool ok = false;
+    if (to - from != 10 || !word_at(p, from + 1, "in") || !slot_at(p, from + 2, &group) ||
+        !word_at(p, from + 4, "as") || !slot_at(p, from + 5, &item) ||
+        !word_at(p, from + 7, "at") || !slot_at(p, from + 8, &index) || held == TYPE_NONE) {
+        error(p, ".festl writes \"for each <type> in memory 1 as memory 2 at memory 3 do\", "
+                 "with text, integer, decimal or boolean as the type.");
+    } else if (!live_type(p, group, &type)) {
+    } else if (type != TYPE_GROUP) {
+        error(p, "\"for each\" needs a group, but %s is %s.",
+              slot_text(p, group, name, sizeof name), type_name(type));
+    } else if (item_of(p, group) != held) {
+        error(p, "%s is a group of %s, not of %s.", slot_text(p, group, name, sizeof name),
+              item_type_plural(item_of(p, group)), item_type_plural(held));
+    } else if (item == index || item == group || index == group ||
+               flow_get(&p->flow, item).status != FLOW_NONE ||
+               flow_get(&p->flow, index).status != FLOW_NONE) {
+        error(p, "\"for each\" needs two slots of its own, not assigned, for the item and its "
+                 "index.");
+    } else {
+        ok = true;
+    }
+    if (ok) {
+        fnb_use_slot(&p->writer, item);
+        fnb_use_slot(&p->writer, index);
+        flow_set(&p->flow, item, FLOW_LIVE, (uint32_t)held);
+        flow_set(&p->flow, index, FLOW_LIVE, (uint32_t)TYPE_INTEGER);
+        open_push(p, OPEN_LOOP, group, item, index);
+        uint64_t operands[3] = {group, item, index};
+        emit(p, OP_FOR_EACH, (uint16_t)(code_of(held) << FNB_GROUP_ITEM_SHIFT), operands, 3);
+    } else {
+        /* Keep the blocks in step so the lines after still read well. */
+        open_push(p, OPEN_LOOP, 0, 0, 0);
+    }
+    flow_while(&p->flow);
 }
 
 static void statement_arithmetic(Phase2 *p, Keyword verb)
@@ -964,6 +1249,10 @@ static void statement_arithmetic(Phase2 *p, Keyword verb)
     }
     SlotType type;
     if (!live_type(p, slot, &type)) {
+        return;
+    }
+    if (type == TYPE_GROUP && verb == KW_ADD) {
+        group_add(p, slot, value_from, value_to);
         return;
     }
     if (!is_numeric(type)) {
@@ -1087,6 +1376,9 @@ static void statement_release(Phase2 *p, Keyword verb)
               slot_text(p, slot, name, sizeof name));
         return;
     }
+    if (type == TYPE_GROUP && !not_looped_over(p, slot)) {
+        return;
+    }
     flow_set(&p->flow, slot, FLOW_NONE, 0);
     emit1(p, verb == KW_FREE ? OP_MEMORY_FREE : OP_MEMORY_CLEAR, 0, slot);
 }
@@ -1147,6 +1439,7 @@ static void open_nonblocking(Phase2 *p, const Token *tokens, size_t from, size_t
             made->line = source_line(p, p->line_number);
         }
     }
+    open_push(p, OPEN_CONTEXT, 0, 0, 0);
     emit(p, OP_NONBLOCKING, 0, NULL, 0);
     flow_block(&p->flow);
 }
@@ -1198,11 +1491,13 @@ static void open_route(Phase2 *p, const Token *tokens, size_t at)
             p->out_of_memory = true;
         }
         emit1(p, OP_ON_ROUTE, 0, packed);
+        open_push(p, OPEN_CONTEXT, 0, 0, 0);
         flow_block(&p->flow);
         return;
     }
     /* The block is still opened, so that its `end` is matched. */
     emit1(p, OP_ON_ROUTE, 0, fnb_text(&p->writer, "/", 1));
+    open_push(p, OPEN_CONTEXT, 0, 0, 0);
     flow_block(&p->flow);
 }
 
@@ -1659,6 +1954,12 @@ static void compile_statement(Phase2 *p, LineReader *reader, TokenList *scratch)
     case KW_CLEAR:
         statement_release(p, match.keyword);
         break;
+    case KW_REMOVE:
+        statement_remove(p);
+        break;
+    case KW_STOP_LOOP:
+        statement_stop(p);
+        break;
     case KW_WAIT_FOR:
         statement_wait(p);
         break;
@@ -1696,12 +1997,17 @@ static void compile_events(Phase2 *p, const BlockTracker *blocks, const Token *t
         p->count = count;
         switch (event->kind) {
         case BLOCK_IF:
+            open_push(p, OPEN_IF, 0, 0, 0);
             emit_condition(p, OP_IF, event->from, event->to);
             flow_if(&p->flow);
             break;
         case BLOCK_WHILE:
+            open_push(p, OPEN_LOOP, 0, 0, 0);
             emit_condition(p, OP_WHILE, event->from, event->to);
             flow_while(&p->flow);
+            break;
+        case BLOCK_FOR:
+            open_for_each(p, event->from, event->to);
             break;
         case BLOCK_ELSE:
             emit(p, OP_ELSE, 0, NULL, 0);
@@ -1711,6 +2017,7 @@ static void compile_events(Phase2 *p, const BlockTracker *blocks, const Token *t
             open_nonblocking(p, tokens, event->from, event->to);
             break;
         case BLOCK_REQUEST:
+            open_push(p, OPEN_CONTEXT, 0, 0, 0);
             emit(p, OP_ON_REQUEST, 0, NULL, 0);
             flow_block(&p->flow);
             break;
@@ -1719,6 +2026,7 @@ static void compile_events(Phase2 *p, const BlockTracker *blocks, const Token *t
             break;
         case BLOCK_CLOSE_IF:
         case BLOCK_CLOSE_WHILE:
+        case BLOCK_CLOSE_FOR:
         case BLOCK_CLOSE_NONBLOCKING:
         case BLOCK_CLOSE_REQUEST:
         case BLOCK_CLOSE_ROUTE: {
@@ -1727,6 +2035,13 @@ static void compile_events(Phase2 *p, const BlockTracker *blocks, const Token *t
             p->writer.current_line = source_line(p, event->line);
             emit(p, OP_END, 0, NULL, 0);
             flow_end(&p->flow, &handler);
+            if (p->open_count > 0) {
+                struct Open closed = p->open[--p->open_count];
+                if (closed.item != 0) {
+                    flow_set(&p->flow, closed.item, FLOW_NONE, 0);
+                    flow_set(&p->flow, closed.index, FLOW_NONE, 0);
+                }
+            }
             p->line_number = line_number;
             p->writer.current_line = written;
             break;
@@ -1854,6 +2169,7 @@ static bool run(const char *file, const char *festl, size_t length, const size_t
     }
     free(p.handles);
     free(p.labels);
+    free(p.open);
     routes_free(&p.routes);
     contexts_free(&p.contexts);
     bool ok = out->count == before && !p.out_of_memory && !out->out_of_memory;

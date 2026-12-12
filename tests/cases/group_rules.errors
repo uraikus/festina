@@ -1,0 +1,5 @@
+group_rules.fest, line 3: $names is being looped over, so it can't change here.
+group_rules.fest, line 5: $names is being looped over, so it can't change here.
+group_rules.fest, line 6: $names is being looped over, so it can't change here.
+group_rules.fest, line 10: $t isn't as it was when the loop began. Free it or assign it before "stop loop".
+group_rules.fest, line 15: $u isn't as it was when the loop began. Free it or assign it before "stop loop".

@@ -90,6 +90,15 @@ bool flow_owned(const Flow *flow, uint32_t slot);
 /* Closes the innermost block: an `if`, a loop or a non-blocking block. */
 void flow_end(Flow *flow, const FlowHandler *handler);
 
+/* Whether every slot is as it was when the block at depth `depth` opened:
+ * what a `stop loop` needs of the loop it leaves, since the code after the
+ * loop takes the slots as the loop found them. `depth` is what flow_depth
+ * gave just before that block was opened. Slots that `skip` answers true
+ * for aren't looked at: the ones the loops inside it gave their items,
+ * which end with those loops. When not, `*slot` is one that differs. */
+bool flow_unchanged_since(Flow *flow, size_t depth, bool (*skip)(void *context, uint32_t slot),
+                          void *context, uint32_t *slot);
+
 /* Calls `visit` for every slot that is or may be assigned. */
 void flow_each(const Flow *flow, void (*visit)(void *context, uint32_t slot, FlowState state),
                void *context);

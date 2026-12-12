@@ -105,6 +105,7 @@ void contexts_free(Contexts *c)
     free(c->loops);
     free(c->uses);
     free(c->pending);
+    free(c->carried);
     flow_free(&c->running);
     flow_free(&c->owners);
     memset(c, 0, sizeof *c);
@@ -242,6 +243,44 @@ static void close_control(Contexts *c)
         }
         /* The body may not have run at all. */
         set_running(c, key, FLOW_MAYBE);
+    }
+    /* What may have been running where a `stop loop` left this loop may
+     * be running after it. */
+    size_t kept = 0;
+    for (size_t i = 0; i + 1 < c->carried_count; i += 2) {
+        if (c->carried[i] == start) {
+            set_running(c, (uint32_t)c->carried[i + 1], FLOW_MAYBE);
+        } else {
+            c->carried[kept++] = c->carried[i];
+            c->carried[kept++] = c->carried[i + 1];
+        }
+    }
+    c->carried_count = kept;
+}
+
+/* `stop loop`: the loop whose opening instruction is `start` ends here. */
+static void stop_loop(Contexts *c, ContextFrame *frame, uint64_t start)
+{
+    size_t at = c->open_count;
+    while (at > frame->open_base && !(c->loops[at - 1] && c->opened[at - 1] == start)) {
+        at--;
+    }
+    if (at == frame->open_base) {
+        return; /* no such loop: the caller reports that */
+    }
+    /* A lock taken inside the loop would never be given back. */
+    if (c->held_count > frame->held_start && frame->held_depth > at - 1 - frame->open_base) {
+        report(c, CONTEXT_LOCK_LEFT, c->now, c->held[frame->held_start], 0, 0);
+        c->held_count = frame->held_start;
+    }
+    for (size_t i = 0; i < c->block_count; i++) {
+        if (c->blocks[i].parent == frame->context &&
+            flow_get(&c->running, (uint32_t)i + 1).status != FLOW_NONE &&
+            grow(c, &c->carried, c->carried_count + 1, &c->carried_capacity,
+                 sizeof *c->carried)) {
+            c->carried[c->carried_count++] = (size_t)start;
+            c->carried[c->carried_count++] = i + 1;
+        }
     }
 }
 
@@ -549,11 +588,17 @@ void contexts_instruction(Contexts *c, size_t index, uint16_t opcode, uint16_t f
         answer(c, true);
         fnb_slot_uses(opcode, flags, operands, count, note_use, c);
         break;
+    case OP_STOP_LOOP:
+        if (count > 0) {
+            stop_loop(c, frame, operands[0]);
+        }
+        break;
     case OP_IF:
     case OP_WHILE:
+    case OP_FOR_EACH:
         /* A loop's test is read again each time round, so it belongs to
          * the loop. */
-        open_control(c, opcode == OP_WHILE);
+        open_control(c, opcode != OP_IF);
         fnb_slot_uses(opcode, flags, operands, count, note_use, c);
         break;
     case OP_ELSE:

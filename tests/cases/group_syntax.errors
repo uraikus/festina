@@ -1,0 +1,14 @@
+group_syntax.fest, line 4: say what the group holds, as in "a group of text": a group that takes its type from its first item can't be transpiled yet.
+group_syntax.fest, line 5: "a group of things or groups" can't be transpiled yet.
+group_syntax.fest, line 7: $whole is a group of integers, so it can't take a decimal.
+group_syntax.fest, line 8: $whole is a group of integers, so it can't take text.
+group_syntax.fest, line 9: $whole is a group of integers, so it can't take text.
+group_syntax.fest, line 10: $names is a group of text, so it can't take an integer.
+group_syntax.fest, line 11: $names is a group of text, not of integers.
+group_syntax.fest, line 12: "for each thing" can't be transpiled yet.
+group_syntax.fest, line 13: "for each" needs a type, "in" and a group, as in "for each text in $names do".
+group_syntax.fest, line 14: "for each" needs a group, but $n is an integer.
+group_syntax.fest, line 15: "stop loop" has no loop around it.
+group_syntax.fest, line 16: "stop loop" takes one label at most.
+group_syntax.fest, line 17: "this" is read inside a "for each" loop. If it is meant as text, put the text in single quotes.
+group_syntax.fest, line 18: a loop's item is read with "this", and its place with "this index"; "this" with a property can't be transpiled yet.

@@ -24,6 +24,7 @@ typedef struct {
     SlotType kind;
     bool decimal; /* a TYPE_NUMBER slot that must be a decimal */
     bool unknown; /* its first value is a form this pass can't type yet */
+    SlotType item; /* a group: what it holds */
 } Definition;
 
 /* `destination` receives the value of `source`, a TYPE_NUMBER definition.
@@ -60,8 +61,13 @@ typedef struct {
 
 typedef struct {
     const char *file;
-    const VariableRegistry *registry;
+    VariableRegistry *registry;
     Diagnostics *out;
+    /* The `for each` loops that are open: the slots each gives its item
+     * and its index. */
+    uint32_t (*loops)[2];
+    size_t loop_count, loop_capacity;
+    uint32_t loops_seen; /* how many the file has had so far */
     Definition *definitions;
     size_t definition_count, definition_capacity;
     Edge *edges;
@@ -280,7 +286,7 @@ static void define(State *s, uint32_t slot, SlotType declared)
     flow_set(&s->flow, slot, FLOW_LIVE, (uint32_t)s->definition_count);
     note(s, s->line_number, slot, flow_get(&s->flow, slot));
     s->definitions[s->definition_count++] =
-        (Definition){slot, s->line_number, 0, declared, declared, false, false};
+        (Definition){slot, s->line_number, 0, declared, declared, false, false, TYPE_NONE};
 }
 
 static void release(State *s, uint32_t slot)
@@ -594,7 +600,54 @@ static void statement_assign(State *s, size_t at)
               "file, a thing or a group.");
         return;
     }
+    /* What a group holds, when it says so and this pass knows the type
+     * (3.19); phase 1 refuses the groups it can't write yet. */
+    SlotType item = TYPE_NONE;
+    if (type == TYPE_GROUP && n == 4) {
+        item = item_type_from_word(s->line, &s->tokens[first + 3]);
+    }
+    size_t made = s->definition_count;
     define(s, slot, type);
+    if (s->definition_count > made) {
+        s->definitions[made].item = item;
+    }
+}
+
+/* `for each <type> in <group> do`: the loop gives two slots of its own
+ * their values, the item and its index, for as long as its body runs. */
+static void open_for_each(State *s, const Token *tokens, size_t from, size_t to)
+{
+    uint32_t base = s->registry->highest_id + 2 * s->loops_seen++;
+    uint32_t item = base + 1, index = base + 2;
+    SlotType type = from < to ? item_type_from_word(s->line, &tokens[from]) : TYPE_NONE;
+    size_t noted = s->event_count;
+    define(s, item, type != TYPE_NONE ? type : TYPE_TEXT);
+    define(s, index, TYPE_INTEGER);
+    /* Unlike an assign's slot, these are read on the loop's own line, by a
+     * body of one statement. */
+    for (size_t i = noted; i < s->event_count; i++) {
+        s->events[i].after = s->line_number - 1;
+    }
+    if (grow(s, (void **)&s->loops, s->loop_count, &s->loop_capacity, sizeof *s->loops)) {
+        s->loops[s->loop_count][0] = item;
+        s->loops[s->loop_count++][1] = index;
+    }
+    s->registry->this_slot = item;
+    s->registry->this_index = index;
+    flow_while(&s->flow);
+}
+
+static void close_for_each(State *s, const FlowHandler *handler)
+{
+    flow_end(&s->flow, handler);
+    if (s->loop_count == 0) {
+        return;
+    }
+    s->loop_count--;
+    release(s, s->loops[s->loop_count][0]);
+    release(s, s->loops[s->loop_count][1]);
+    s->registry->this_slot = s->loop_count > 0 ? s->loops[s->loop_count - 1][0] : 0;
+    s->registry->this_index = s->loop_count > 0 ? s->loops[s->loop_count - 1][1] : 0;
 }
 
 static void statement_set(State *s, size_t at)
@@ -748,6 +801,14 @@ static void read_events(State *s, const BlockTracker *blocks, const Token *token
         case BLOCK_WHILE:
             flow_while(&s->flow);
             break;
+        case BLOCK_FOR:
+            open_for_each(s, tokens, event->from, event->to);
+            break;
+        case BLOCK_CLOSE_FOR:
+            s->after = event->line;
+            s->close_line = event->line;
+            close_for_each(s, &handler);
+            break;
         case BLOCK_NONBLOCKING:
         case BLOCK_REQUEST:
         case BLOCK_ROUTE:
@@ -841,7 +902,7 @@ static void resolve_numbers(State *s)
 }
 
 size_t infer_types(const char *file, const char *source, size_t length,
-                   const VariableRegistry *registry, TypeTable *table, Diagnostics *out)
+                   VariableRegistry *registry, TypeTable *table, Diagnostics *out)
 {
     size_t before = out->count;
     types_free(table);
@@ -909,7 +970,8 @@ size_t infer_types(const char *file, const char *source, size_t length,
                 error(&s, d->line, "%s has no type. Give it one with \"as\", or set a value.",
                       slot_text(&s, d->slot, name, sizeof name));
             }
-            table->items[table->count++] = (SlotDefinition){d->slot, d->line, d->end, d->declared, type};
+            table->items[table->count++] =
+                (SlotDefinition){d->slot, d->line, d->end, d->declared, type, d->item};
         }
     }
 
@@ -930,6 +992,8 @@ size_t infer_types(const char *file, const char *source, size_t length,
     table->events = s.events;
     table->event_count = s.event_count;
     table->event_capacity = s.event_capacity;
+    registry->this_slot = registry->this_index = 0;
+    free(s.loops);
     free(s.definitions);
     free(s.edges);
     free(s.pairs);

@@ -1,0 +1,8 @@
+assign $names as a group of text
+assign $n as an integer
+set $names to 5
+add Bob to $n
+for each text in $names do free $names
+for each text in $names do start
+    if this equals 'x' then clear $names
+end

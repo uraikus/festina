@@ -56,6 +56,10 @@ typedef enum {
 #define FNB_FILE_APPEND 0x0400
 #define FNB_FILE_USES 0x0700
 
+/* What a group holds, in MEMORY_ASSIGN_GROUP's flags: a type code (5.6). */
+#define FNB_GROUP_ITEM_SHIFT 8
+#define FNB_GROUP_ITEM_MASK 0x0F00
+
 /* File operation codes, the high four bits of a file opcode's low byte. */
 typedef enum { FNB_WRITE = 1, FNB_APPEND = 2, FNB_READ_FILE = 3 } FnbFileOperation;
 
@@ -103,6 +107,8 @@ typedef enum {
     OP_MEMORY_CLEAR = 0x0602,
     OP_IF = 0x0701,
     OP_WHILE = 0x0702,
+    OP_FOR_EACH = 0x0703,  /* operands: the group, the item's slot, the index's slot */
+    OP_STOP_LOOP = 0x0706, /* its operand is the index of the loop's WHILE or FOR_EACH */
     OP_ELSE = 0x0704,
     OP_END = 0x0705,
     OP_COMPARE = 0x0800, /* plus comparison code * 16 + type code */
@@ -122,6 +128,9 @@ typedef enum {
     OP_WAIT = 0x0C02,        /* its operand is the index of a NONBLOCKING instruction */
     OP_LOCK = 0x0C03,        /* its operands are slots */
     OP_UNLOCK = 0x0C04,
+    OP_GROUP_ADD = 0x0E00, /* plus the item's type code, text to boolean */
+    OP_GROUP_REMOVE = 0x0E11,
+    OP_GROUP_COUNT = 0x0E12,
     OP_OPEN_PORT = 0x0D01,
     OP_ON_REQUEST = 0x0D02, /* opens the request block, which END closes */
     OP_ON_ROUTE = 0x0D03,   /* opens a route's block; its operand is the route's path */

@@ -28,6 +28,13 @@ bool read_slot(const VariableRegistry *registry, const char *line, const Token *
         *used = 1;
         return true;
     }
+    /* Inside a loop, `this` is the item and `this index` its position. */
+    if (registry != NULL && registry->this_slot != 0 && word_at(line, tokens, count, at, "this")) {
+        bool index = word_at(line, tokens, count, at + 1, "index");
+        *slot = index ? registry->this_index : registry->this_slot;
+        *used = index ? 2 : 1;
+        return true;
+    }
     if (word_at(line, tokens, count, at, "memory") && at + 1 < count &&
         tokens[at + 1].kind == TOKEN_NUMBER) {
         const Token *number = &tokens[at + 1];
@@ -80,7 +87,7 @@ ValueShape value_shape(const VariableRegistry *registry, const char *line, const
         switch (match.keyword) {
         case KW_GET:
         case KW_INDEX:
-        case KW_THIS:
+        case KW_THIS: /* outside a loop, or with a property */
         case KW_QUERY:
         case KW_UNSAFE_QUERY:
         case KW_REQUEST:
@@ -98,6 +105,39 @@ ValueShape value_shape(const VariableRegistry *registry, const char *line, const
         return SHAPE_LATER;
     }
     return SHAPE_TEXT;
+}
+
+SlotType item_type_from_word(const char *line, const Token *token)
+{
+    static const struct {
+        const char *one, *many;
+        SlotType type;
+    } items[] = {{"text", "text", TYPE_TEXT},
+                 {"integer", "integers", TYPE_INTEGER},
+                 {"decimal", "decimals", TYPE_DECIMAL},
+                 {"boolean", "booleans", TYPE_BOOLEAN}};
+    for (size_t i = 0; i < sizeof items / sizeof items[0]; i++) {
+        if (token_is(line, token, items[i].one) || token_is(line, token, items[i].many)) {
+            return items[i].type;
+        }
+    }
+    return TYPE_NONE;
+}
+
+const char *item_type_plural(SlotType type)
+{
+    return type == TYPE_INTEGER   ? "integers"
+           : type == TYPE_DECIMAL ? "decimals"
+           : type == TYPE_BOOLEAN ? "booleans"
+                                  : "text";
+}
+
+const char *item_type_word(SlotType type)
+{
+    return type == TYPE_INTEGER   ? "integer"
+           : type == TYPE_DECIMAL ? "decimal"
+           : type == TYPE_BOOLEAN ? "boolean"
+                                  : "text";
 }
 
 bool is_env_read(const char *line, const Token *tokens, size_t from, size_t to)

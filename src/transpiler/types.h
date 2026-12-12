@@ -30,6 +30,7 @@ typedef struct {
     SlotType declared; /* as written; TYPE_NONE when the assign names no type */
     SlotType type;     /* the type to write into .festl; never TYPE_NUMBER.
                           TYPE_NONE when it can't be known yet. */
+    SlotType item;     /* a group: what it holds; TYPE_NONE otherwise */
 } SlotDefinition;
 
 /* A slot's state changes after line `after`. */
@@ -62,7 +63,7 @@ void types_free(TypeTable *table);
  * the type each assign gives its slot. Replaces what `table` held. Returns
  * how many errors were added. */
 size_t infer_types(const char *file, const char *source, size_t length,
-                   const VariableRegistry *registry, TypeTable *table, Diagnostics *out);
+                   VariableRegistry *registry, TypeTable *table, Diagnostics *out);
 
 /* The definition made by the assign of `slot` on `line`, or NULL. */
 const SlotDefinition *types_find(const TypeTable *table, uint32_t slot, size_t line);

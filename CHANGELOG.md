@@ -32,6 +32,15 @@ All notable changes to Festina are tracked here. Dates are in
 
 ### Added
 
+- **Groups of plain values, `for each` and `stop loop`** (decisions.md
+  #426). `assign $names as a group of text` (or integers, decimals or
+  booleans), `add … to`, `remove index … of`, `set … to count of`, and
+  `print`, which writes the group as a JSON array. `for each text in
+  $names do` runs once per item, with `this` for the item and
+  `this index` for its place. `stop loop` leaves a `while` or
+  `for each` loop early, and `stop loop <label>` an outer one. The
+  json kit is a second static library, linked only into programs that
+  print a group.
 - **The tokenizer, the keyword registry and the first-word rule**
   (decisions.md #394), in C11 under `src/transpiler/`. They check every
   line of a .fest or .festl file against the first-word and quote rules

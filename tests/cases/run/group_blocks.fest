@@ -1,0 +1,28 @@
+comment Loops over groups inside blocks that run on their own.
+assign $names as a group of text
+add Bob to $names
+add Ann to $names
+add Cy to $names
+without blocking start first
+    for each text in $names do start
+        if this equals 'Cy' then stop loop
+        print this
+    end
+end first
+for each text in $names do start outer
+    print this
+    for each text in $names do start
+        if this equals 'Ann' then stop loop outer
+    end
+end outer
+without blocking start second
+    assign $own as a group of integers
+    add 1 to $own
+    add 2 to $own
+    for each integer in $own do print this
+    print $own
+    free $own
+end second
+wait for first
+wait for second
+print done

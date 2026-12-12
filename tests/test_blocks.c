@@ -13,9 +13,9 @@ static char seen[1024];
  * a `/` where each line ends. */
 static const char *events_of(const char *source)
 {
-    static const char *const names[] = {"if",      "else",      "while", "background", "request",
-                                        "route",   "other",     "statement", "end",    "IF",
-                                        "WHILE",   "BACKGROUND", "REQUEST",   "ROUTE",  "OTHER"};
+    static const char *const names[] = {"if",    "else",  "while",     "for",   "background", "request",
+                                        "route", "other", "statement", "end",   "IF",         "WHILE",
+                                        "FOR",   "BACKGROUND", "REQUEST", "ROUTE", "OTHER"};
     BlockTracker tracker;
     TokenList tokens;
     blocks_init(&tracker, "app.fest", NULL);

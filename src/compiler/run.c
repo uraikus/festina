@@ -25,6 +25,7 @@
 
 #include "codegen.h"
 #include "festkit_http.h"
+#include "festkit_json.h"
 #include "festrt.h"
 #include "fnb.h"
 #include "phase2.h"
@@ -51,7 +52,10 @@
     F(festkit_http_open_port) F(festkit_http_on_request) F(festkit_http_request_text)    \
     F(festkit_http_set_status) F(festkit_http_set_header) F(festkit_http_respond)        \
     F(festkit_http_respond_status) F(festkit_http_file_start)                            \
-    F(festkit_http_file_finish) F(festkit_http_piece_count) F(festkit_http_piece)
+    F(festkit_http_file_finish) F(festkit_http_piece_count) F(festkit_http_piece)        \
+    F(festrt_group_assign) F(festrt_group_add_text) F(festrt_group_add_bits)             \
+    F(festrt_group_count) F(festrt_group_remove) F(festrt_group_next)                    \
+    F(festrt_group_free) F(festrt_group_clear) F(festkit_json_print_group)
 
 static char *copy_text(const char *text)
 {
@@ -384,10 +388,12 @@ static char *write_object(const FnbProgram *program, const size_t *lines, const 
     return error;
 }
 
+#define KIT_COUNT 2 /* the kits that are built: http and json */
+
 /* Runs `cc` to link the object and the runtime into `output`. Returns
  * false when the linker could not be started or did not succeed. */
-static bool link_executable(const char *object, const char *library, const char *kit,
-                            const char *output)
+static bool link_executable(const char *object, const char *library, char *const *kits,
+                            size_t kit_count, const char *output)
 {
     fflush(NULL);
     pid_t child = fork();
@@ -397,12 +403,12 @@ static bool link_executable(const char *object, const char *library, const char 
     if (child == 0) {
         /* -pthread: libfestrt's file pool uses the system's threads. */
         /* A kit comes before libfestrt, which it builds on. */
-        char *arguments[9];
+        char *arguments[8 + KIT_COUNT];
         size_t count = 0;
         arguments[count++] = "cc";
         arguments[count++] = (char *)(uintptr_t)object;
-        if (kit != NULL) {
-            arguments[count++] = (char *)(uintptr_t)kit;
+        for (size_t i = 0; i < kit_count; i++) {
+            arguments[count++] = kits[i];
         }
         arguments[count++] = (char *)(uintptr_t)library;
         arguments[count++] = "-lm";
@@ -432,16 +438,31 @@ bool compile_executable(const FnbProgram *program, const size_t *lines, const ch
         return false;
     }
     /* The kits a program uses are worked out from its instructions
-     * (specification.md 3.27): the http kit, when it has any of theirs. */
-    char kit[PATH_MAX + 32];
-    bool serves = false;
-    for (size_t i = 0; i < program->instruction_count && !serves; i++) {
-        serves = (fnb_instruction(program, i).opcode >> 8) == (OP_OPEN_PORT >> 8);
+     * (specification.md 3.27): the http kit when it has any of its
+     * family, and the json kit when it writes a group as text. */
+    static const char *const names[KIT_COUNT] = {"http", "json"};
+    static char paths[KIT_COUNT][PATH_MAX + 32];
+    bool needed[KIT_COUNT] = {false, false};
+    for (size_t i = 0; i < program->instruction_count; i++) {
+        unsigned opcode = fnb_instruction(program, i).opcode;
+        needed[0] = needed[0] || (opcode >> 8) == (OP_OPEN_PORT >> 8);
+        needed[1] = needed[1] || opcode == OP_PRINT_GROUP;
     }
-    snprintf(kit, sizeof kit, "%s%slibfestkit_http.a", folder, strcmp(folder, "/") == 0 ? "" : "/");
-    if (serves && access(kit, R_OK) != 0) {
-        *error = message_of("can't find libfestkit_http.a beside festina, in %s.%s", folder, "");
-        return false;
+    char *kits[KIT_COUNT];
+    size_t kit_count = 0;
+    for (size_t i = 0; i < KIT_COUNT; i++) {
+        if (!needed[i]) {
+            continue;
+        }
+        snprintf(paths[i], sizeof paths[i], "%s%slibfestkit_%s.a", folder,
+                 strcmp(folder, "/") == 0 ? "" : "/", names[i]);
+        if (access(paths[i], R_OK) != 0) {
+            char file_name[64];
+            snprintf(file_name, sizeof file_name, "libfestkit_%s.a", names[i]);
+            *error = message_of("can't find %s beside festina, in %s.", file_name, folder);
+            return false;
+        }
+        kits[kit_count++] = paths[i];
     }
     if (!on_path("cc")) {
         *error = copy_text("--compile needs the C compiler \"cc\" to link with, and it wasn't "
@@ -459,7 +480,7 @@ bool compile_executable(const FnbProgram *program, const size_t *lines, const ch
         return false;
     }
     *error = write_object(program, lines, file, object);
-    if (*error == NULL && !link_executable(object, library, serves ? kit : NULL, output)) {
+    if (*error == NULL && !link_executable(object, library, kits, kit_count, output)) {
         *error = message_of("linking %s failed.%s", output, "");
     }
     remove(object);

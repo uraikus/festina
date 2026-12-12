@@ -1076,6 +1076,49 @@ Asked for: "Go ahead", to the suggestion at the end of #424.
 
 `the` begins a request's property only in the exact forms of 3.16: `the path`, `the method` and the rest, `the <name> parameter` and `the <name> header`. Any other words after `the` are plain text, so `print the server is ready` prints that. Before, every value that started with `the` was refused as a kind of value not built yet. The forms `the` gets in later steps, such as a failure's details inside `on error`, join the list when they are built. Text that is exactly a property's words, as in `print the path` outside `on request`, is still an error, and single quotes still make it text.
 
+426. GROUPS OF PLAIN VALUES, FOR EACH AND STOP LOOP
+
+Asked for: "Go ahead", to the next build step named at the end of #424: databases, with things, groups and `for each` loops.
+
+That step is too large to build and check in one piece, so it is split, and this is its first part. The parts after it are things (with `index … of`, `extract`, properties and groups of things), reading and writing JSON, SQLite, and PostgreSQL.
+
+**Built.**
+
+- `assign $names as a group of text`, and the same for integers, decimals and booleans. `add <value> to <group>`, `remove index <number> of <group>`, `set <integer slot> to count of <group>`, `print <group>`, `free` and `clear`.
+- `for each <type> in <group> do`, on one line or with `start` … `end`, with `this` for the item and `this index` for its place, counting from 1.
+- `stop loop` and `stop loop <label>`, in `while` loops and `for each` loops.
+- The json kit, `libfestkit_json.a`, which so far writes a group of plain values as a JSON array. `--compile` links it only into a program that prints a group.
+
+**How a loop's item is kept.** FNB gets no opcode for `this`. Each `for each` has two slots of its own, one for the item and one for its index, numbered after every other slot in the file; FOR\_EACH names them, and assigns them for as long as its body runs. So `this` is read, compared, converted and locked by the code that already does those things for slots, and the loader checks it with the rules it already has. .festl writes the two slots out: `for each text in memory 1 as memory 4 at memory 5 do`. LOOP\_INDEX, which 5.6 had reserved, is not needed and is gone from the list.
+
+**How a stop names its loop.** STOP\_LOOP carries the index of the instruction that opened its loop, as WAIT does for its block, so labels still never reach FNB. .festl writes `stop loop` for the innermost loop and `stop loop 2` for the next one out.
+
+**Readings I took, for the owner to confirm.**
+
+- Where a loop stops, every slot must be as it was when the loop began, and a lock taken inside the loop must be given back first. This is the rule 3.12 already has for the end of a loop's body, applied to the other way out of it.
+- A non-blocking block, an `on request` block or an `on route` block can't stop a loop around it: it runs on its own, and the loop may be long over.
+- A block started inside a loop counts as possibly running after a `stop loop`, since the stop may come before the loop's own `wait for`.
+- Adding to a group, removing from it, freeing it and clearing it are all "changing" it, and none is allowed inside a loop over it, in a non-blocking block inside the loop either.
+- `this` is the loop's own copy of the item. `set this to …` changes the copy, not the group.
+- Any literal added to a group of text is text: `add 42 to $names` adds `42`, and `add true to $names` adds `true`. A whole number can go into a group of decimals. Nothing else converts.
+- `remove index` of a place the group doesn't have fails while running, with `the group has no item 3: it holds 2.`
+- In a JSON array, a decimal that is not a finite number is written as `null`, because JSON can't write one.
+- Messages name a loop's own slots `"this"` and `"this index"`.
+
+**Left for the next parts,** each refused with a message until then: a group with no declared type (`assign $g as a group`), groups of things or of groups, `count of` anywhere but after `set … to`, `index … of`, `extract`, `position of`, `this <property>`, and `respond with` a group.
+
+**A limit worth knowing.** The loop sets `this` each time round. A non-blocking block that reads `this` therefore shares it with the loop, and the rules of 3.15 ask for a lock that the loop's own step can't take, so such a program is refused. A block has to loop over the group itself, or be given what it needs another way. This is the rule doing its job, since the block could otherwise read an item that has already moved on, but it will surprise people, and it is in todo.md.
+
+**FNB.** FOR\_EACH is 0x0703 and STOP\_LOOP 0x0706. The new family, things and groups, is 0x0E: GROUP\_ADD\_TEXT 0x0E01 to GROUP\_ADD\_BOOLEAN 0x0E04, GROUP\_REMOVE 0x0E11 and GROUP\_COUNT 0x0E12. MEMORY\_ASSIGN\_GROUP and FOR\_EACH carry the item's type code in flag bits 8 to 11.
+
+**A safeguard.** When a FOR\_EACH asks the runtime for the next item it says which type it was compiled for, and a group that holds another type by then gives it nothing. Without that, a block paused inside a loop could wake to find the group assigned again with another type and read its items as the wrong shape.
+
+**Checked.** 8,511 unit checks and 95 cases pass with gcc 13 under the sanitizers and with clang 18; the analyzer is clean on every file changed. The run cases go from .fest, from .fnb and as native executables, and each .fnb reverses to .festl that compiles back to the same bytes. The three new native programs give the same output under valgrind, with no error and no leak, and the one with blocks gives nothing under helgrind. 22 faults were planted in the new code one at a time: 21 were caught as the tests stood, and the last, taking place 0 for a valid place in `remove index`, after a case was added for it. 10,440 copies of the three programs' .fnb files with one bit changed went through the loader, a run and the reverse transpiler: no crash, no sanitizer report, and every copy the loader accepted reversed and compiled again. 51 of them ran past eight seconds and 15 ran out of memory and said so; in each the changed bit was in a loop's condition or bound.
+
+**Not covered.** A loop's text item is released where a `stop loop` leaves the loop and where the loop ends. Only a hand-written .festl that assigns the same slot again afterwards could tell if it weren't, and every run case is a .fest file. A group too large for memory is reported by the program, which the damaged files showed, but no test asks for it.
+
+**A mistake of mine along the way.** My first run case was named `loops.fest`, and a case of that name already existed; I had overwritten it before I noticed, and restored it from git. Nothing was lost. The harness for damaged files also held a whole program's output in memory, so a damaged file that printed without end used the machine's memory up; that was the harness, not Festina, and it now throws the output away.
+
 ## Questions settled while the specification was drafted
 
 Every question raised during drafting, by topic, with where its answer lives in specification.md.

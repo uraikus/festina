@@ -46,5 +46,6 @@ void test_reverse(void);
 void test_blocks(void);
 void test_contexts(void);
 void test_http(void);
+void test_groups(void);
 
 #endif
