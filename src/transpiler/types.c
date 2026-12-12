@@ -289,6 +289,14 @@ static void release(State *s, uint32_t slot)
     if (state.status == FLOW_NONE) {
         return;
     }
+    if (!flow_owned(&s->flow, slot)) {
+        char name[128];
+        error(s, s->line_number,
+              "%s was assigned outside this block, so it can't be freed or assigned again "
+              "inside it.",
+              slot_text(s, slot, name, sizeof name));
+        return;
+    }
     if (state.status == FLOW_LIVE && s->definitions[state.tag].end == 0) {
         s->definitions[state.tag].end = s->line_number;
     }
@@ -325,6 +333,19 @@ static void state_problem(void *context, FlowProblem problem, uint32_t slot, uin
         break;
     case FLOW_LOOP_MAYBE:
         error(s, s->close_line, "%s might not be assigned when the loop repeats.", name);
+        break;
+    case FLOW_BLOCK_ASSIGNED:
+        error(s, s->close_line, "%s is assigned inside the block but not freed before it ends.",
+              name);
+        break;
+    case FLOW_BLOCK_FREED:
+        error(s, s->close_line,
+              "%s was assigned outside this block, so it can't be freed or assigned again "
+              "inside it.",
+              name);
+        break;
+    case FLOW_BLOCK_MAYBE:
+        error(s, s->close_line, "%s might not be assigned when the block ends.", name);
         break;
     }
 }
@@ -727,12 +748,16 @@ static void read_events(State *s, const BlockTracker *blocks, const Token *token
         case BLOCK_WHILE:
             flow_while(&s->flow);
             break;
+        case BLOCK_NONBLOCKING:
+            flow_block(&s->flow);
+            break;
         case BLOCK_ELSE:
             s->after = event->line - 1;
             flow_else(&s->flow, &handler);
             break;
         case BLOCK_CLOSE_IF:
         case BLOCK_CLOSE_WHILE:
+        case BLOCK_CLOSE_NONBLOCKING:
             s->after = event->line;
             s->close_line = event->line;
             flow_end(&s->flow, &handler);

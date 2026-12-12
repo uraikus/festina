@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "contexts.h"
 #include "flow.h"
 #include "fnb.h"
 
@@ -17,7 +18,9 @@ typedef enum {
     FORM_WRITE,         /* a file slot or a path constant, then the slot to write */
     FORM_SLOT_CONSTANT, /* a slot of the opcode's type, then a text constant */
     FORM_CONDITIONS,    /* three operands per condition, and a block opens */
-    FORM_NONE           /* no operands: ELSE and END */
+    FORM_NONE,          /* no operands: ELSE, END and NONBLOCKING */
+    FORM_WAIT,          /* the index of a NONBLOCKING instruction */
+    FORM_SLOTS          /* one or more slots of any type: LOCK and UNLOCK */
 } OperandForm;
 
 typedef struct {
@@ -124,6 +127,11 @@ static const OpcodeInfo opcodes[] = {
     {OP_READ_INPUT + FNB_INTEGER, "READ_INPUT_INTEGER", FORM_SLOT, FNB_INTEGER, 0, 0, 0},
     {OP_READ_INPUT + FNB_DECIMAL, "READ_INPUT_DECIMAL", FORM_SLOT, FNB_DECIMAL, 0, 0, 0},
     {OP_READ_INPUT + FNB_BOOLEAN, "READ_INPUT_BOOLEAN", FORM_SLOT, FNB_BOOLEAN, 0, 0, 0},
+
+    {OP_NONBLOCKING, "NONBLOCKING", FORM_NONE, 0, 0, 0, 0},
+    {OP_WAIT, "WAIT", FORM_WAIT, 0, 0, 0, 0},
+    {OP_LOCK, "LOCK", FORM_SLOTS, 0, 0, 0, 0},
+    {OP_UNLOCK, "UNLOCK", FORM_SLOTS, 0, 0, 0, 0},
 };
 
 static const OpcodeInfo *info_of(uint16_t opcode)
@@ -140,6 +148,78 @@ const char *fnb_opcode_name(uint16_t opcode)
 {
     const OpcodeInfo *info = info_of(opcode);
     return info != NULL ? info->name : NULL;
+}
+
+void fnb_slot_uses(uint16_t opcode, uint16_t flags, const uint64_t *operands, size_t count,
+                   void (*visit)(void *context, uint32_t slot, FnbUse use), void *context)
+{
+    const OpcodeInfo *info = info_of(opcode);
+    if (info == NULL || count == 0) {
+        return;
+    }
+    bool named = (flags & ENV) != 0; /* the value is an environment variable's name */
+    size_t parts = count;            /* where text parts begin */
+    switch (info->form) {
+    case FORM_ASSIGN:
+        visit(context, (uint32_t)operands[0], FNB_USE_ASSIGN);
+        break;
+    case FORM_RELEASE:
+        visit(context, (uint32_t)operands[0], FNB_USE_RELEASE);
+        break;
+    case FORM_SLOT:
+        if (!named) {
+            bool reads_input = (opcode & 0xFF00) == OP_READ_INPUT;
+            visit(context, (uint32_t)operands[0], reads_input ? FNB_USE_WRITE : FNB_USE_READ);
+        }
+        break;
+    case FORM_SLOT_VALUE:
+        visit(context, (uint32_t)operands[0], FNB_USE_WRITE);
+        if (count > 1 && !named && !(flags & CONSTANT)) {
+            visit(context, (uint32_t)operands[1], FNB_USE_READ);
+        }
+        break;
+    case FORM_PARTS:
+        parts = 0;
+        break;
+    case FORM_SLOT_PARTS:
+        visit(context, (uint32_t)operands[0], FNB_USE_WRITE);
+        parts = 1;
+        break;
+    case FORM_WRITE:
+        if (!(flags & CONSTANT)) {
+            visit(context, (uint32_t)operands[0], FNB_USE_WRITE); /* the handle moves on */
+        }
+        if (count > 1) {
+            visit(context, (uint32_t)operands[1], FNB_USE_READ);
+        }
+        break;
+    case FORM_SLOT_CONSTANT:
+        visit(context, (uint32_t)operands[0], FNB_USE_WRITE);
+        break;
+    case FORM_CONDITIONS:
+        for (size_t i = 0; i + 2 < count; i += FNB_CONDITION_OPERANDS) {
+            uint64_t comparison = operands[i];
+            if (comparison == OP_INPUT_REMAINS || comparison == OP_ENV_HAS) {
+                continue;
+            }
+            if (!(comparison & FNB_LEFT_CONSTANT) &&
+                ((comparison >> FNB_LEFT_SOURCE_SHIFT) & 0xF) == 0) {
+                visit(context, (uint32_t)operands[i + 1], FNB_USE_READ);
+            }
+            if (!(comparison & FNB_RIGHT_CONSTANT) &&
+                ((comparison >> FNB_RIGHT_SOURCE_SHIFT) & 0xF) == 0) {
+                visit(context, (uint32_t)operands[i + 2], FNB_USE_READ);
+            }
+        }
+        break;
+    default:
+        break;
+    }
+    for (size_t i = parts; i + 1 < count; i += 2) {
+        if (operands[i] != FNB_PART_CONSTANT) {
+            visit(context, (uint32_t)operands[i + 1], FNB_USE_READ);
+        }
+    }
 }
 
 static uint64_t little(const uint8_t *at, size_t bytes)
@@ -248,6 +328,12 @@ typedef struct {
      * so no slot number in a hostile file can make it large. */
     Flow flow;
     uint32_t conflict; /* a slot whose paths disagree; 0 for none */
+    /* The contexts the program runs in (3.15), and whether one of their
+     * rules was broken: the first is reported, as everything here is. */
+    Contexts contexts;
+    bool context_failed;
+    uint64_t *operands; /* the instruction's operands, for the contexts */
+    size_t operand_capacity;
 } Loader;
 
 #define FAIL(l, ...)                                                                     \
@@ -430,7 +516,95 @@ static void state_problem(void *context, FlowProblem problem, uint32_t slot, uin
     }
 }
 
+/* A rule about contexts was broken (3.15). */
+static void context_problem(void *context, ContextProblem problem, size_t index, uint32_t slot,
+                            uint32_t other_slot, size_t other_index)
+{
+    Loader *l = context;
+    (void)other_slot;
+    (void)other_index;
+    if (l->context_failed) {
+        return;
+    }
+    l->context_failed = true;
+    const char *file = l->file;
+    unsigned long at = (unsigned long)index, memory = (unsigned long)slot;
+    switch (problem) {
+    case CONTEXT_WAIT_UNKNOWN:
+    case CONTEXT_WAIT_OTHER:
+        diagnostics_add_plain(l->out, HERE "WAIT names no block this context started.", file, at);
+        break;
+    case CONTEXT_WAIT_LOCKED:
+        diagnostics_add_plain(l->out, HERE "WAIT while memory %lu is locked.", file, at, memory);
+        break;
+    case CONTEXT_LOCK_HELD:
+        diagnostics_add_plain(l->out, HERE "LOCK while memory %lu is locked.", file, at, memory);
+        break;
+    case CONTEXT_LOCK_TWICE:
+        diagnostics_add_plain(l->out, HERE "LOCK names memory %lu twice.", file, at, memory);
+        break;
+    case CONTEXT_UNLOCK_NOT_HELD:
+        diagnostics_add_plain(l->out, HERE "memory %lu isn't locked here.", file, at, memory);
+        break;
+    case CONTEXT_UNLOCK_OUTSIDE:
+        diagnostics_add_plain(l->out, HERE "memory %lu was locked outside this block.", file, at,
+                              memory);
+        break;
+    case CONTEXT_LOCK_LEFT:
+        diagnostics_add_plain(l->out, HERE "memory %lu is still locked where this block ends.",
+                              file, at, memory);
+        break;
+    case CONTEXT_LOCK_NEVER:
+        diagnostics_add_plain(l->out, HERE "memory %lu is locked and never unlocked.", file, at,
+                              memory);
+        break;
+    case CONTEXT_NEEDS_LOCK:
+        diagnostics_add_plain(l->out,
+                              HERE "memory %lu can be used by another context at the same "
+                                   "time, and isn't locked.",
+                              file, at, memory);
+        break;
+    case CONTEXT_FREED_IN_USE:
+        diagnostics_add_plain(l->out, HERE "a block that uses memory %lu may still be running.",
+                              file, at, memory);
+        break;
+    }
+}
+
+/* Shows the instruction, which has passed every other check, to the rules
+ * about contexts. */
+static bool check_contexts(Loader *l, const FnbInstruction *instruction)
+{
+    size_t count = instruction->operand_count;
+    if (count > l->operand_capacity) {
+        uint64_t *operands = realloc(l->operands, count * sizeof *operands);
+        if (operands == NULL) {
+            l->out->out_of_memory = true;
+            return false;
+        }
+        l->operands = operands;
+        l->operand_capacity = count;
+    }
+    for (size_t i = 0; i < count; i++) {
+        l->operands[i] = fnb_operand(instruction, i);
+    }
+    contexts_instruction(&l->contexts, l->index, instruction->opcode, instruction->flags,
+                         l->operands, count);
+    return !l->context_failed;
+}
+
+static bool check_operands(Loader *l);
+
 static bool check_instruction(Loader *l)
+{
+    if (!check_operands(l)) {
+        return false;
+    }
+    FnbInstruction instruction = fnb_instruction(l->program, l->index);
+    return check_contexts(l, &instruction);
+}
+
+static bool check_operands(Loader *l)
 {
     const FnbProgram *program = l->program;
     const uint8_t *at = program->bytes + program->instructions + l->index * FNB_INSTRUCTION_SIZE;
@@ -474,6 +648,9 @@ static bool check_instruction(Loader *l)
     case FORM_NONE:
         counted = count == 0;
         break;
+    case FORM_SLOTS:
+        counted = count >= 1;
+        break;
     default:
         counted = count == 1;
         break;
@@ -493,6 +670,30 @@ static bool check_instruction(Loader *l)
             flow_if(&l->flow);
         } else {
             flow_while(&l->flow);
+        }
+        return true;
+    }
+    if (opcode == OP_NONBLOCKING) {
+        flow_block(&l->flow);
+        return true;
+    }
+    if (opcode == OP_WAIT) {
+        /* Which block a context may wait for is a rule about contexts; that
+         * the operand names a block at all is checked here. */
+        uint64_t target = fnb_operand(&instruction, 0);
+        if (target >= l->index ||
+            fnb_instruction(program, (size_t)target).opcode != OP_NONBLOCKING) {
+            return FAIL(l, HERE "WAIT names no block this context started.", l->file,
+                        (unsigned long)l->index);
+        }
+        return true;
+    }
+    if (l->info->form == FORM_SLOTS) {
+        for (size_t i = 0; i < count; i++) {
+            uint32_t locked;
+            if (!typed_slot(l, fnb_operand(&instruction, i), 0, &locked)) {
+                return false;
+            }
         }
         return true;
     }
@@ -550,6 +751,10 @@ static bool check_instruction(Loader *l)
     case FORM_RELEASE:
         if (!typed_slot(l, operand, 0, &slot)) {
             return false;
+        }
+        if (!flow_owned(&l->flow, slot)) {
+            return FAIL(l, HERE "memory %lu was assigned outside this block.", l->file,
+                        (unsigned long)l->index, (unsigned long)slot);
         }
         flow_set(&l->flow, slot, FLOW_NONE, 0);
         return true;
@@ -648,6 +853,7 @@ bool fnb_load(const char *file, const uint8_t *bytes, size_t length, FnbProgram 
     loader.out = out;
     loader.program = program;
     flow_init(&loader.flow);
+    contexts_init(&loader.contexts, context_problem, &loader);
     bool ok = true;
     for (loader.index = 0; ok && loader.index < program->instruction_count; loader.index++) {
         ok = check_instruction(&loader);
@@ -656,10 +862,16 @@ bool fnb_load(const char *file, const uint8_t *bytes, size_t length, FnbProgram 
         diagnostics_add_plain(out, "%s: a block is never closed.", file);
         ok = false;
     }
-    if (loader.flow.out_of_memory) {
+    if (ok) {
+        contexts_finish(&loader.contexts, program->instruction_count);
+        ok = !loader.context_failed;
+    }
+    if (loader.flow.out_of_memory || loader.contexts.out_of_memory) {
         out->out_of_memory = true;
         ok = false;
     }
     flow_free(&loader.flow);
+    contexts_free(&loader.contexts);
+    free(loader.operands);
     return ok;
 }

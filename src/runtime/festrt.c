@@ -5,6 +5,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <unistd.h>
 
 #include <math.h>
@@ -21,10 +22,15 @@ void festrt_set_source(const char *file, bool lines)
     source_lines = lines;
 }
 
+static void run_contexts(void);
+
 int32_t festrt_run(void (*program)(void), const char *file, bool lines)
 {
     festrt_set_source(file, lines);
+    /* A program with non-blocking blocks comes back from this call the
+     * first time it has to wait, and is finished by the contexts' queue. */
     program();
+    run_contexts();
     fflush(stdout);
     return 0;
 }
@@ -625,6 +631,8 @@ static void fail_file(uint32_t location, bool writing, const char *path, uint64_
     fail(location, message);
 }
 
+static int open_resolved(const char *resolved, uint32_t uses);
+
 /* Opens `path` for the uses given; returns -1 with errno set, or stops
  * the program when the path itself can't be used. */
 static int open_path(const char *path, uint64_t length, uint32_t uses, uint32_t location)
@@ -634,6 +642,16 @@ static int open_path(const char *path, uint64_t length, uint32_t uses, uint32_t 
     if (resolved == NULL) {
         fail(location, problem);
     }
+    int descriptor = open_resolved(resolved, uses);
+    int error = errno;
+    free(resolved);
+    errno = error;
+    return descriptor;
+}
+
+/* Opens a path that has been resolved; returns -1 with errno set. */
+static int open_resolved(const char *resolved, uint32_t uses)
+{
     int flags;
     if (uses & FESTRT_FILE_READ) {
         /* Read and written: never emptied, and made if it is missing. */
@@ -647,9 +665,6 @@ static int open_path(const char *path, uint64_t length, uint32_t uses, uint32_t 
     do {
         descriptor = open(resolved, flags, 0666);
     } while (descriptor < 0 && errno == EINTR);
-    int error = errno;
-    free(resolved);
-    errno = error;
     return descriptor;
 }
 
@@ -659,36 +674,52 @@ static void close_descriptor(int descriptor)
     (void)close(descriptor);
 }
 
-/* Reads to the end of `descriptor` into `text`, replacing what it held. */
-static bool read_all(int descriptor, FestText *text)
+/* Reads to the end of `descriptor` into `read_text`, which starts empty.
+ * Returns 0, or what went wrong: an errno, with ENOMEM for no memory. It
+ * stops nothing itself, so a pool thread can run it. */
+static int read_whole(int descriptor, FestText *read_text)
 {
-    FestText read_text = {NULL, 0, 0};
     for (;;) {
-        if (read_text.capacity - read_text.length < 4096) {
-            uint64_t capacity = read_text.capacity ? read_text.capacity * 2 : 8192;
-            char *data = realloc(read_text.data, (size_t)capacity);
+        if (read_text->capacity - read_text->length < 4096) {
+            uint64_t capacity = read_text->capacity ? read_text->capacity * 2 : 8192;
+            char *data = realloc(read_text->data, (size_t)capacity);
             if (data == NULL) {
-                free(read_text.data);
-                fail(0, "out of memory.");
+                free(read_text->data);
+                read_text->data = NULL;
+                return ENOMEM;
             }
-            read_text.data = data;
-            read_text.capacity = capacity;
+            read_text->data = data;
+            read_text->capacity = capacity;
         }
-        ssize_t got = read(descriptor, read_text.data + read_text.length,
-                           (size_t)(read_text.capacity - read_text.length));
+        ssize_t got = read(descriptor, read_text->data + read_text->length,
+                           (size_t)(read_text->capacity - read_text->length));
         if (got < 0 && errno == EINTR) {
             continue;
         }
         if (got < 0) {
             int error = errno;
-            free(read_text.data);
-            errno = error;
-            return false;
+            free(read_text->data);
+            read_text->data = NULL;
+            return error;
         }
         if (got == 0) {
-            break;
+            return 0;
         }
-        read_text.length += (uint64_t)got;
+        read_text->length += (uint64_t)got;
+    }
+}
+
+/* Reads to the end of `descriptor` into `text`, replacing what it held. */
+static bool read_all(int descriptor, FestText *text)
+{
+    FestText read_text = {NULL, 0, 0};
+    int error = read_whole(descriptor, &read_text);
+    if (error == ENOMEM) {
+        fail(0, "out of memory.");
+    }
+    if (error != 0) {
+        errno = error;
+        return false;
     }
     festrt_text_move(text, &read_text);
     return true;
@@ -924,4 +955,509 @@ void festrt_path_write(const char *path, uint64_t path_length, const char *data,
     if (!ok) {
         fail_file(location, true, path, path_length, error);
     }
+}
+
+/* ---- Contexts (specification.md 3.15 and 6.6) ---- */
+
+/* File work handed to the pool. Everything in it is the job's own, so no
+ * thread but the one doing the work touches it until it is done. */
+typedef struct FestJob {
+    FestContext *context;
+    char *resolved; /* the path, ready to open */
+    bool writing, append;
+    FestText text; /* what to write, or what was read */
+    int error;     /* an errno; 0 when the work succeeded */
+    struct FestJob *next;
+} FestJob;
+
+typedef struct {
+    uint64_t block;
+    uint64_t running; /* runs of it this context started that haven't ended */
+} FestStarted;
+
+struct FestContext {
+    void *handle; /* its coroutine */
+    FestContext *parent;
+    uint64_t block;
+    FestStarted *started;
+    size_t started_count, started_capacity;
+    uint64_t running; /* runs of any block it started that haven't ended */
+    enum { WAITS_NOT, WAITS_BLOCK, WAITS_ALL, WAITS_LOCK, WAITS_JOB } waits;
+    uint64_t waits_block;
+    void **wanted; /* the slots of the lock it waits for */
+    uint64_t wanted_count;
+    FestJob *job;      /* the file work it asked for, once done */
+    FestContext *next; /* in the ready queue, or among those waiting for a lock */
+};
+
+/* Only the thread that runs the program touches any of these. */
+static uint64_t live_contexts = 0;
+static FestContext *ready_first = NULL, *ready_last = NULL;
+static FestContext *lock_first = NULL, *lock_last = NULL;
+static void **held = NULL; /* every slot some context has locked */
+static size_t held_count = 0, held_capacity = 0;
+static uint64_t jobs_out = 0; /* handed to the pool and not yet taken back */
+
+void *festrt_frame_alloc(uint64_t size)
+{
+    void *frame = malloc(size > 0 ? (size_t)size : 1);
+    if (frame == NULL) {
+        fail(0, "out of memory.");
+    }
+    return frame;
+}
+
+void festrt_frame_free(void *frame)
+{
+    free(frame);
+}
+
+static void make_ready(FestContext *context)
+{
+    context->waits = WAITS_NOT;
+    context->next = NULL;
+    if (ready_last != NULL) {
+        ready_last->next = context;
+    } else {
+        ready_first = context;
+    }
+    ready_last = context;
+}
+
+/* The count of runs of `block` that `context` has started; made on first
+ * need when `make` is set, and NULL otherwise when there is none. */
+static FestStarted *started_of(FestContext *context, uint64_t block, bool make)
+{
+    for (size_t i = 0; i < context->started_count; i++) {
+        if (context->started[i].block == block) {
+            return &context->started[i];
+        }
+    }
+    if (!make) {
+        return NULL;
+    }
+    if (context->started_count == context->started_capacity) {
+        size_t capacity = context->started_capacity ? context->started_capacity * 2 : 4;
+        FestStarted *started = realloc(context->started, capacity * sizeof *started);
+        if (started == NULL) {
+            fail(0, "out of memory.");
+        }
+        context->started = started;
+        context->started_capacity = capacity;
+    }
+    FestStarted *made = &context->started[context->started_count++];
+    made->block = block;
+    made->running = 0;
+    return made;
+}
+
+FestContext *festrt_context_start(FestContext *parent, void *handle, uint64_t block)
+{
+    FestContext *context = calloc(1, sizeof *context);
+    if (context == NULL) {
+        fail(0, "out of memory.");
+    }
+    context->handle = handle;
+    context->parent = parent;
+    context->block = block;
+    if (parent != NULL) {
+        parent->running++;
+        started_of(parent, block, true)->running++;
+    }
+    live_contexts++;
+    return context;
+}
+
+void festrt_context_end(FestContext *context)
+{
+    FestContext *parent = context->parent;
+    if (parent != NULL) {
+        FestStarted *started = started_of(parent, context->block, false);
+        if (started != NULL && started->running > 0) {
+            started->running--;
+        }
+        parent->running--;
+        if ((parent->waits == WAITS_BLOCK && parent->waits_block == context->block &&
+             (started == NULL || started->running == 0)) ||
+            (parent->waits == WAITS_ALL && parent->running == 0)) {
+            make_ready(parent);
+        }
+    }
+    free(context->started);
+    free(context);
+    live_contexts--;
+}
+
+bool festrt_wait(FestContext *context, uint64_t block)
+{
+    const FestStarted *started = started_of(context, block, false);
+    if (started == NULL || started->running == 0) {
+        return false;
+    }
+    context->waits = WAITS_BLOCK;
+    context->waits_block = block;
+    return true;
+}
+
+bool festrt_wait_all(FestContext *context)
+{
+    if (context->running == 0) {
+        return false;
+    }
+    context->waits = WAITS_ALL;
+    return true;
+}
+
+static bool is_held(const void *slot)
+{
+    for (size_t i = 0; i < held_count; i++) {
+        if (held[i] == slot) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Takes every slot for the caller, or none of them. */
+static bool take(void **slots, uint64_t count)
+{
+    for (uint64_t i = 0; i < count; i++) {
+        if (is_held(slots[i])) {
+            return false;
+        }
+    }
+    if (held_count + count > held_capacity) {
+        size_t capacity = held_capacity ? held_capacity * 2 : 8;
+        while (capacity < held_count + count) {
+            capacity *= 2;
+        }
+        void **grown = realloc(held, capacity * sizeof *grown);
+        if (grown == NULL) {
+            fail(0, "out of memory.");
+        }
+        held = grown;
+        held_capacity = capacity;
+    }
+    for (uint64_t i = 0; i < count; i++) {
+        held[held_count++] = slots[i];
+    }
+    return true;
+}
+
+bool festrt_lock(FestContext *context, void **slots, uint64_t count)
+{
+    if (take(slots, count)) {
+        return false;
+    }
+    context->waits = WAITS_LOCK;
+    context->wanted = slots;
+    context->wanted_count = count;
+    context->next = NULL;
+    if (lock_last != NULL) {
+        lock_last->next = context;
+    } else {
+        lock_first = context;
+    }
+    lock_last = context;
+    return true;
+}
+
+void festrt_unlock(FestContext *context, void **slots, uint64_t count)
+{
+    (void)context;
+    for (uint64_t i = 0; i < count; i++) {
+        for (size_t at = 0; at < held_count; at++) {
+            if (held[at] == slots[i]) {
+                held[at] = held[--held_count];
+                break;
+            }
+        }
+    }
+    /* Those waiting get their locks in the order they asked. Each of them
+     * waits for a slot that was held until now, so once every slot given
+     * back is taken again, no one further down the line can go on. */
+    FestContext *previous = NULL;
+    for (FestContext *waiter = lock_first; waiter != NULL;) {
+        FestContext *following = waiter->next;
+        bool all_taken = true;
+        for (uint64_t i = 0; i < count && all_taken; i++) {
+            all_taken = is_held(slots[i]);
+        }
+        if (all_taken) {
+            break;
+        }
+        if (take(waiter->wanted, waiter->wanted_count)) {
+            if (previous != NULL) {
+                previous->next = following;
+            } else {
+                lock_first = following;
+            }
+            if (lock_last == waiter) {
+                lock_last = previous;
+            }
+            make_ready(waiter);
+        } else {
+            previous = waiter;
+        }
+        waiter = following;
+    }
+}
+
+/* ---- The file pool ---- */
+
+static pthread_mutex_t pool_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t pool_has_work = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t pool_has_done = PTHREAD_COND_INITIALIZER;
+/* Guarded by pool_mutex. */
+static FestJob *work_first = NULL, *work_last = NULL;
+static FestJob *done_first = NULL, *done_last = NULL;
+static bool pool_stopping = false;
+/* Only the program's thread starts and stops threads. */
+#define FESTRT_POOL_MOST 64
+static pthread_t pool_threads[FESTRT_POOL_MOST];
+static unsigned pool_count = 0;
+
+/* The work itself: on a pool thread, or on the program's when no thread
+ * could be started. */
+static void do_job(FestJob *job)
+{
+    uint32_t uses = !job->writing ? FESTRT_FILE_READ
+                    : job->append ? FESTRT_FILE_APPEND
+                                  : FESTRT_FILE_WRITE;
+    int descriptor = open_resolved(job->resolved, uses);
+    if (descriptor < 0) {
+        job->error = errno;
+        return;
+    }
+    if (job->writing) {
+        job->error = write_all(descriptor, job->text.data, job->text.length) ? 0 : errno;
+    } else {
+        job->error = read_whole(descriptor, &job->text);
+    }
+    close_descriptor(descriptor);
+}
+
+static void *pool_thread(void *unused)
+{
+    (void)unused;
+    pthread_mutex_lock(&pool_mutex);
+    for (;;) {
+        while (work_first == NULL && !pool_stopping) {
+            pthread_cond_wait(&pool_has_work, &pool_mutex);
+        }
+        if (work_first == NULL) {
+            break; /* stopping, with nothing left to do */
+        }
+        FestJob *job = work_first;
+        work_first = job->next;
+        if (work_first == NULL) {
+            work_last = NULL;
+        }
+        pthread_mutex_unlock(&pool_mutex);
+        do_job(job);
+        pthread_mutex_lock(&pool_mutex);
+        job->next = NULL;
+        if (done_last != NULL) {
+            done_last->next = job;
+        } else {
+            done_first = job;
+        }
+        done_last = job;
+        pthread_cond_signal(&pool_has_done);
+    }
+    pthread_mutex_unlock(&pool_mutex);
+    return NULL;
+}
+
+/* Hands a job to the pool, which grows by a thread while there is more
+ * work out than threads, up to the processor's cores. */
+static void submit(FestJob *job)
+{
+    long cores = sysconf(_SC_NPROCESSORS_ONLN);
+    unsigned most = cores < 1 ? 1 : cores > FESTRT_POOL_MOST ? FESTRT_POOL_MOST : (unsigned)cores;
+    if (pool_count < most && jobs_out >= pool_count &&
+        pthread_create(&pool_threads[pool_count], NULL, pool_thread, NULL) == 0) {
+        pool_count++;
+    }
+    job->next = NULL;
+    job->context->waits = WAITS_JOB;
+    jobs_out++;
+    pthread_mutex_lock(&pool_mutex);
+    if (pool_count == 0) {
+        /* No thread could be started: the work is done here and now, and
+         * is found among the finished jobs like any other. */
+        pthread_mutex_unlock(&pool_mutex);
+        do_job(job);
+        pthread_mutex_lock(&pool_mutex);
+        if (done_last != NULL) {
+            done_last->next = job;
+        } else {
+            done_first = job;
+        }
+        done_last = job;
+    } else {
+        if (work_last != NULL) {
+            work_last->next = job;
+        } else {
+            work_first = job;
+        }
+        work_last = job;
+        pthread_cond_signal(&pool_has_work);
+    }
+    pthread_mutex_unlock(&pool_mutex);
+}
+
+/* Waits for a job to finish and gives it to the context that asked. */
+static void collect_job(void)
+{
+    pthread_mutex_lock(&pool_mutex);
+    while (done_first == NULL) {
+        pthread_cond_wait(&pool_has_done, &pool_mutex);
+    }
+    FestJob *job = done_first;
+    done_first = job->next;
+    if (done_first == NULL) {
+        done_last = NULL;
+    }
+    pthread_mutex_unlock(&pool_mutex);
+    jobs_out--;
+    job->context->job = job;
+    make_ready(job->context);
+}
+
+static void stop_pool(void)
+{
+    if (pool_count == 0) {
+        return;
+    }
+    pthread_mutex_lock(&pool_mutex);
+    pool_stopping = true;
+    pthread_cond_broadcast(&pool_has_work);
+    pthread_mutex_unlock(&pool_mutex);
+    for (unsigned i = 0; i < pool_count; i++) {
+        pthread_join(pool_threads[i], NULL);
+    }
+    pool_count = 0;
+    pool_stopping = false;
+}
+
+static FestJob *new_job(FestContext *context, const char *path, uint64_t path_length,
+                        bool writing, uint32_t location)
+{
+    const char *problem = NULL;
+    char *resolved = festrt_resolve_path(path, path_length, getenv("HOME"), &problem);
+    if (resolved == NULL) {
+        fail(location, problem);
+    }
+    FestJob *job = calloc(1, sizeof *job);
+    if (job == NULL) {
+        free(resolved);
+        fail(location, "out of memory.");
+    }
+    job->context = context;
+    job->resolved = resolved;
+    job->writing = writing;
+    return job;
+}
+
+/* The context's finished job, taken from it. */
+static FestJob *take_job(FestContext *context)
+{
+    FestJob *job = context->job;
+    context->job = NULL;
+    if (job == NULL) {
+        fail(0, "a file was never read or written."); /* a fault in festina itself */
+    }
+    free(job->resolved);
+    job->resolved = NULL;
+    return job;
+}
+
+void festrt_path_read_start(FestContext *context, const char *path, uint64_t path_length,
+                            uint32_t location)
+{
+    write_out_files(location); /* a read sees everything written so far */
+    submit(new_job(context, path, path_length, false, location));
+}
+
+void festrt_path_read_finish(FestContext *context, FestText *text, const char *path,
+                             uint64_t path_length, uint32_t location)
+{
+    FestJob *job = take_job(context);
+    int error = job->error;
+    FestText read_text = job->text;
+    free(job);
+    if (error == ENOMEM) {
+        fail(location, "out of memory.");
+    }
+    if (error != 0) {
+        fail_file(location, false, path, path_length, error);
+    }
+    festrt_text_move(text, &read_text);
+}
+
+void festrt_path_write_start(FestContext *context, const char *path, uint64_t path_length,
+                             const char *data, uint64_t length, bool append, uint32_t location)
+{
+    /* Writes through handles come first, as when the program waits. */
+    write_out_files(location);
+    FestJob *job = new_job(context, path, path_length, true, location);
+    job->append = append;
+    /* The job writes a copy, so the slot is free to change meanwhile. */
+    if (length > 0) {
+        job->text.data = malloc((size_t)length);
+        if (job->text.data == NULL) {
+            free(job->resolved);
+            free(job);
+            fail(location, "out of memory.");
+        }
+        memcpy(job->text.data, data, (size_t)length);
+    }
+    job->text.length = job->text.capacity = length;
+    submit(job);
+}
+
+void festrt_path_write_finish(FestContext *context, const char *path, uint64_t path_length,
+                              uint32_t location)
+{
+    FestJob *job = take_job(context);
+    int error = job->error;
+    free(job->text.data);
+    free(job);
+    if (error != 0) {
+        fail_file(location, true, path, path_length, error);
+    }
+}
+
+/* Resumes a paused coroutine: its first word is the function that does. */
+static void resume(void *handle)
+{
+    void (*go_on)(void *);
+    memcpy(&go_on, handle, sizeof go_on);
+    go_on(handle);
+}
+
+/* Lets every context run to its end, one at a time, each until it next
+ * has to wait. */
+static void run_contexts(void)
+{
+    while (live_contexts > 0) {
+        FestContext *context = ready_first;
+        if (context != NULL) {
+            ready_first = context->next;
+            if (ready_first == NULL) {
+                ready_last = NULL;
+            }
+            context->next = NULL;
+            resume(context->handle);
+        } else if (jobs_out > 0) {
+            collect_job();
+        } else {
+            fail(0, "the program is waiting for something that can never happen.");
+        }
+    }
+    stop_pool();
+    free(held);
+    held = NULL;
+    held_count = held_capacity = 0;
 }

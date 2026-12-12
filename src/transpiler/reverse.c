@@ -15,10 +15,11 @@ typedef struct {
     bool failed;
 } Output;
 
-/* An IF or WHILE that is still open. */
+/* An IF, WHILE or NONBLOCKING that is still open. */
 typedef struct {
-    size_t end;  /* the index of its END */
-    bool block;  /* its current part was opened with `start` */
+    size_t end;   /* the index of its END */
+    bool block;   /* its current part was opened with `start` */
+    size_t label; /* NONBLOCKING: the number in its label; 0 for no label */
 } Frame;
 
 typedef struct {
@@ -30,8 +31,13 @@ typedef struct {
     size_t depth;    /* how many `start` blocks are open */
     bool mid_line;   /* `then`, `do` or `else` has started the line */
     bool unwritable; /* an instruction held text .festl can't spell */
-    /* For each IF and WHILE, where its ELSE and END are; SIZE_MAX for none. */
+    /* For each IF, WHILE and NONBLOCKING, where its ELSE and END are;
+     * SIZE_MAX for none. */
     size_t *else_at, *end_at;
+    /* For each NONBLOCKING that some WAIT names, the number its label
+     * carries; 0 for the rest. FNB keeps no labels, so one is made up:
+     * `block_1` for the first non-blocking block, and so on. */
+    size_t *label_at;
     Frame *frames;
     size_t frame_count;
     TokenList scratch;
@@ -448,8 +454,15 @@ static void put_set(Reverser *r, const FnbInstruction *instruction, const char *
     put_text(&r->output, connector);
 }
 
-/* Writes one statement that is no IF, WHILE, ELSE or END, without its
- * line break. */
+static void put_label(Reverser *r, size_t number)
+{
+    char text[40];
+    snprintf(text, sizeof text, "block_%lu", (unsigned long)number);
+    put_text(&r->output, text);
+}
+
+/* Writes one statement that opens and closes no block, without its line
+ * break. */
 static void put_statement(Reverser *r, const FnbInstruction *instruction)
 {
     unsigned opcode = instruction->opcode;
@@ -521,6 +534,18 @@ static void put_statement(Reverser *r, const FnbInstruction *instruction)
         put_text(&r->output, opcode == OP_MEMORY_CLEAR ? "clear " : "free ");
         put_slot(r, first);
         return;
+    case OP_WAIT >> 8:
+        if (opcode == OP_WAIT) {
+            put_text(&r->output, "wait for ");
+            put_label(r, first < r->program->instruction_count ? r->label_at[first] : 0);
+            return;
+        }
+        put_text(&r->output, opcode == OP_LOCK ? "lock " : "unlock ");
+        for (size_t i = 0; i < instruction->operand_count; i++) {
+            put_text(&r->output, i > 0 ? " and " : "");
+            put_slot(r, fnb_operand(instruction, i));
+        }
+        return;
     case OP_ADD_INTEGER >> 8: {
         /* Odd opcodes are the integer forms, in pairs: add, subtract,
          * multiply, divide. */
@@ -550,7 +575,7 @@ static void put_statement(Reverser *r, const FnbInstruction *instruction)
 static bool opens_block(const Reverser *r, size_t index)
 {
     uint16_t opcode = fnb_instruction(r->program, index).opcode;
-    return opcode == OP_IF || opcode == OP_WHILE;
+    return opcode == OP_IF || opcode == OP_WHILE || opcode == OP_NONBLOCKING;
 }
 
 /* Writes what follows `then`, `do` or `else` for a body that runs from
@@ -558,9 +583,14 @@ static bool opens_block(const Reverser *r, size_t index)
  * the same line, and `start` for anything else. */
 static void open_body(Reverser *r, Frame *frame, size_t first, size_t end)
 {
-    frame->block = !(end == first + 1 && !opens_block(r, first));
+    frame->block = frame->label != 0 || !(end == first + 1 && !opens_block(r, first));
     if (frame->block) {
-        put_text(&r->output, "start\n");
+        put_text(&r->output, "start");
+        if (frame->label != 0) {
+            put_text(&r->output, " ");
+            put_label(r, frame->label);
+        }
+        put_text(&r->output, "\n");
         r->depth++;
     }
     r->mid_line = !frame->block;
@@ -571,7 +601,12 @@ static void close_body(Reverser *r, const Frame *frame)
     if (frame->block) {
         r->depth--;
         put_indent(r);
-        put_text(&r->output, "end\n");
+        put_text(&r->output, "end");
+        if (frame->label != 0) {
+            put_text(&r->output, " ");
+            put_label(r, frame->label);
+        }
+        put_text(&r->output, "\n");
     }
 }
 
@@ -584,16 +619,46 @@ static bool pair_blocks(Reverser *r)
     r->else_at = malloc((count + 1) * sizeof *r->else_at);
     r->end_at = malloc((count + 1) * sizeof *r->end_at);
     r->frames = malloc((count + 1) * sizeof *r->frames);
-    if (open == NULL || r->else_at == NULL || r->end_at == NULL || r->frames == NULL) {
+    r->label_at = calloc(count + 1, sizeof *r->label_at);
+    if (open == NULL || r->else_at == NULL || r->end_at == NULL || r->frames == NULL ||
+        r->label_at == NULL) {
         free(open);
         return false;
     }
     size_t depth = 0;
+    /* A WAIT names a block above it, so the blocks are numbered first. */
+    size_t blocks = 0;
+    for (size_t i = 0; i < count; i++) {
+        FnbInstruction instruction = fnb_instruction(r->program, i);
+        if (instruction.opcode == OP_NONBLOCKING) {
+            open[blocks++] = i;
+        }
+    }
+    for (size_t i = 0; i < count; i++) {
+        FnbInstruction instruction = fnb_instruction(r->program, i);
+        uint64_t target = instruction.operand_count > 0 ? fnb_operand(&instruction, 0) : 0;
+        if (instruction.opcode != OP_WAIT || target >= count) {
+            continue;
+        }
+        /* Which block in order the target is. */
+        size_t low = 0, high = blocks;
+        while (low < high) {
+            size_t middle = low + (high - low) / 2;
+            if (open[middle] < target) {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        if (low < blocks && open[low] == target) {
+            r->label_at[target] = low + 1;
+        }
+    }
     for (size_t i = 0; i < count; i++) {
         uint16_t opcode = fnb_instruction(r->program, i).opcode;
         r->else_at[i] = SIZE_MAX;
         r->end_at[i] = SIZE_MAX;
-        if (opcode == OP_IF || opcode == OP_WHILE) {
+        if (opcode == OP_IF || opcode == OP_WHILE || opcode == OP_NONBLOCKING) {
             open[depth++] = i;
         } else if (opcode == OP_ELSE && depth > 0) {
             r->else_at[open[depth - 1]] = i;
@@ -627,7 +692,20 @@ static void write_program(Reverser *r)
             put_text(&r->output, is_if ? " then " : " do ");
             Frame *frame = &r->frames[r->frame_count++];
             frame->end = r->end_at[i];
+            frame->label = 0;
             open_body(r, frame, i + 1, r->else_at[i] != SIZE_MAX ? r->else_at[i] : r->end_at[i]);
+            break;
+        }
+        case OP_NONBLOCKING: {
+            if (r->end_at[i] == SIZE_MAX) {
+                break; /* the loader rules this out */
+            }
+            begin(r);
+            put_text(&r->output, "without blocking ");
+            Frame *frame = &r->frames[r->frame_count++];
+            frame->end = r->end_at[i];
+            frame->label = r->label_at[i];
+            open_body(r, frame, i + 1, r->end_at[i]);
             break;
         }
         case OP_ELSE:
@@ -698,6 +776,7 @@ bool reverse_transpile(const char *file, const FnbProgram *program, char **festl
     }
     free(r.else_at);
     free(r.end_at);
+    free(r.label_at);
     free(r.frames);
     token_list_free(&r.scratch);
     return ok;

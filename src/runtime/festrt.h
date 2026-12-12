@@ -141,4 +141,45 @@ bool festrt_parse_integer(const char *data, size_t length, int64_t *value);
 bool festrt_parse_decimal(const char *data, size_t length, double *value);
 bool festrt_parse_boolean(const char *data, size_t length, bool *value);
 
+/* ---- Contexts: the main program and each run of a non-blocking block
+ * (specification.md 3.15 and 6.6). Compiled code is a coroutine per
+ * context; these keep the queue of contexts that are ready to go on. Each
+ * function that returns a bool says whether the caller must pause: it has
+ * been noted as waiting, and is resumed when what it waits for is so. ---- */
+
+typedef struct FestContext FestContext;
+
+/* The memory a coroutine keeps its slots in while it is paused. */
+void *festrt_frame_alloc(uint64_t size);
+void festrt_frame_free(void *frame);
+
+/* Starts a context: a run of block `block`, started by `parent` (NULL for
+ * the main program), whose coroutine is `handle`. */
+FestContext *festrt_context_start(FestContext *parent, void *handle, uint64_t block);
+/* Ends it, after it has waited for everything it started. */
+void festrt_context_end(FestContext *context);
+
+/* `wait for`: until no run of `block` that this context started is left. */
+bool festrt_wait(FestContext *context, uint64_t block);
+/* Where a context ends: until nothing it started is left. */
+bool festrt_wait_all(FestContext *context);
+
+/* `lock` and `unlock`: each slot is named by where it is kept. */
+bool festrt_lock(FestContext *context, void **slots, uint64_t count);
+void festrt_unlock(FestContext *context, void **slots, uint64_t count);
+
+/* Reading and writing a file by its path without holding up the other
+ * contexts: `start` hands the work to a pool of threads and the caller
+ * pauses; once resumed it calls `finish`, which stops the program if the
+ * work failed. */
+void festrt_path_read_start(FestContext *context, const char *path, uint64_t path_length,
+                            uint32_t location);
+void festrt_path_read_finish(FestContext *context, FestText *text, const char *path,
+                             uint64_t path_length, uint32_t location);
+void festrt_path_write_start(FestContext *context, const char *path, uint64_t path_length,
+                             const char *data, uint64_t length, bool append,
+                             uint32_t location);
+void festrt_path_write_finish(FestContext *context, const char *path, uint64_t path_length,
+                              uint32_t location);
+
 #endif

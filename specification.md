@@ -311,7 +311,7 @@ end
 
 `end` closes the nearest open `start`, and a single-statement `if` has no `end`. A line holds at most one `if` or `while`: neither `then` nor `do` can be followed by `if` or `while`, so a nested one goes inside a block, and several conditions on one line are joined with `and`. `else if` is an `else` whose statement is a new `if`, so each `start` needs only its own `end`, however long the chain.
 
-**Block labels.** A `start` may carry a one-word label, and its `end` must then repeat it. Labels are optional, so a bare `start` … `end` still works. A label is one word of letters, digits and underscores, starting with a letter or an underscore, and ignores case; it cannot be a keyword or a connector word such as `quote`, and cannot repeat the label of a block it sits inside, though reusing a label after its block has closed is fine. Phase 1 checks labels and drops them, so FNB never stores them.
+**Block labels.** A `start` may carry a one-word label, and its `end` must then repeat it. Labels are optional, so a bare `start` … `end` still works. A label is one word of letters, digits and underscores, starting with a letter or an underscore, and ignores case; it cannot be a keyword or a connector word such as `quote`, and cannot repeat the label of a block it sits inside, though reusing a label after its block has closed is fine. Phase 1 checks labels and drops them, so FNB never stores them; the one kind it keeps in .festl is the label of a non-blocking block, which `wait for` names (3.15).
 
 ```
 if $count greater than 10 then start report
@@ -409,7 +409,11 @@ print Backup started
 
 Here "Backup started" prints while the copy is still running.
 
-**Waiting.** `wait for <label>` pauses until the labeled non-blocking block finishes. If that block failed, `wait for` fails too, and an attempt can catch that (3.22).
+**How blocks take turns.** A block starts running at once and keeps going until it has to wait: for a file, for a lock, or for another block. Only then does the context that started it carry on, and from there on each context runs until its own next wait. So between two waits, a context's statements are never mixed with another's. In this version a block waits when it reads or writes a file by its path; the other statements with non-blocking variants (file handles, input and the network) join them as they are built.
+
+**A block's own slots.** A slot assigned inside a block belongs to that run of the block, and must be freed or cleared before the block ends. A slot assigned outside the block can be read and set inside it, but not assigned, freed or cleared there.
+
+**Waiting.** `wait for <label>` pauses until the labeled non-blocking block finishes. Only the context that started a block can wait for it, on a line after the one that starts it, and not while holding a lock. A block started in a loop can be running several times over; `wait for` waits for every run started so far. A one-statement `without blocking` has no label, so nothing can wait for it by name. The labels of non-blocking blocks are unique in a program, and .festl keeps them, since `wait for` needs them. Every context, not only the main program, waits for the blocks it started before it ends. If that block failed, `wait for` fails too, and an attempt can catch that (3.22).
 
 **Contexts and locks.** The main program, each non-blocking block and each request handler is a context. A slot used in only one context needs nothing. A slot used by two contexts that can run at the same time, where either one changes it, must be used only between `lock` and `unlock` in each of them; a use outside a lock is a compile error. `lock $x` waits until no other context holds `$x`, then gives the current context sole read and write access until `unlock $x`.
 
@@ -425,7 +429,18 @@ unlock $total
 wait for counter
 ```
 
-Every `lock` needs an `unlock` in the same block on every path, and unlocking a slot you don't hold, or locking one twice, is a compile error. `lock $a and $b` takes several slots at once, and locking another slot while already holding one is a compile error, so two contexts can never wait on each other forever. Once a block has finished and been waited for, the slots it shared need no lock. When an attempt fails, the locks taken inside it are released (3.22).
+**When two contexts can meet.** The transpiler works this out from the program's text, by these rules:
+
+- A block may be running from its `end` line until the context that started it waits for it. A `wait for` inside an `if` counts only inside that `if`, unless both of its parts wait. Before a block's first line, and after it has been waited for, nothing in it can meet anything.
+- A block started inside a loop and not waited for before the loop turns may be running through the whole loop, the loop's test included, and more than one run of it may be going at once. So what it changes it must lock, even when nothing else uses it.
+- A block can meet what its starter does while the block may be running, and two blocks the same context starts can meet when one starts while the other may be running. Whatever is inside a block meets what the block meets.
+- A slot assigned inside a block is that run's own (see above), so two runs never share it.
+
+A use needs a lock when it can meet one that changes the slot, or when it changes the slot and can meet any use of it. Two contexts that only read a slot need none. The error names the line of each use that needs a lock and has none: `$total can be used by another context at the same time, so lock it first.`
+
+A slot can't be freed or cleared while a block that uses it may be running; wait for the block first.
+
+Every `lock` needs an `unlock` in the same block on every path: a lock taken inside an `if` part, a loop or a block is given back before that part ends, and a lock taken outside one isn't given back inside it. Unlocking a slot you don't hold, or naming one twice in a `lock`, is a compile error. `unlock` may give back some of the slots a `lock` took and leave the rest for a later `unlock`. `lock $a and $b` takes several slots at once, and locking another slot while already holding one is a compile error, so two contexts can never wait on each other forever. A program made some other way that does reach that state stops with `the program is waiting for something that can never happen.` Once a block has finished and been waited for, the slots it shared need no lock. When an attempt fails, the locks taken inside it are released (3.22).
 
 **Ending and failures.** When the main program reaches its last line, it waits for every unfinished non-blocking block before it exits, so background work is never cut off halfway. A run-time failure inside a non-blocking block stops the whole program in the usual way (7), unless an attempt inside the block catches it or the program has `on error` (3.22).
 
@@ -1301,6 +1316,7 @@ This is the master list of FNB opcodes; the dispatch table and every example fol
 | Arithmetic | 0x09 | ADD\_INTEGER 1, ADD\_DECIMAL 2, SUBTRACT\_INTEGER 3, SUBTRACT\_DECIMAL 4, MULTIPLY\_INTEGER 5, MULTIPLY\_DECIMAL 6, DIVIDE\_INTEGER 7, DIVIDE\_DECIMAL 8 |
 | Input | 0x0A | READ\_INPUT\_TEXT 1, READ\_INPUT\_INTEGER 2, READ\_INPUT\_DECIMAL 3, READ\_INPUT\_BOOLEAN 4, PRINT\_INPUT\_LINE 5, INPUT\_REMAINS 6 |
 | Environment | 0x0B | ENV\_HAS 1 |
+| Concurrency | 0x0C | NONBLOCKING 1, WAIT 2, LOCK 3, UNLOCK 4 |
 
 The other families get their numbers when they are built.
 
@@ -1317,6 +1333,9 @@ The other families get their numbers when they are built.
 | WRITE\_…, APPEND\_… | The destination, a file slot or, when flag bit 0 is set, a path as a text constant; then the slot to write |
 | READ\_FILE\_TEXT | The target text slot, then the path as a text constant |
 | IF, WHILE | Three operands per condition (5.4) |
+| NONBLOCKING | None; closed by END |
+| WAIT | The index of the NONBLOCKING instruction it waits for |
+| LOCK, UNLOCK | One or more slots |
 | ELSE, END | None |
 
 A part's first operand is its kind: 0 for a text constant, or the type code of a slot whose value is converted to text. Its second is the constant or the slot. A `set … to` that puts an integer slot into a decimal slot is CONVERT\_INTEGER\_TO\_DECIMAL, and a `set … from` between slots of one type is a MEMORY\_SET. A decimal arithmetic opcode whose value is an integer slot sets flag bit 1.
@@ -1333,7 +1352,7 @@ A part's first operand is its kind: 0 for a text constant, or the type code of a
 
 **Non-blocking forms.** Rather than a second copy of every I/O opcode, one instruction flag bit marks the non-blocking form. Inside a NONBLOCKING block, phase 2 sets that bit on every opcode that has a non-blocking form.
 
-**Waiting and locks.** WAIT names the NONBLOCKING instruction it waits for by its index, so labels still never reach FNB. LOCK and UNLOCK take a list of slots. `libfestrt` builds them on the operating system's own locks, and slots that are never shared get no lock at all.
+**Waiting and locks.** WAIT names the NONBLOCKING instruction it waits for by its index, so labels still never reach FNB. LOCK and UNLOCK take a list of slots. A lock is `libfestrt`'s record that a slot is held (6.6), and slots that are never locked cost nothing.
 
 **Queries.** QUERY takes its SQL as a text constant with placeholders (UNSAFE\_QUERY pastes its values into the text instead), then its parameter slots in order, then an optional target slot. With the non-blocking flag set, SQLite queries run on the file thread pool, and PostgreSQL queries wait on the event loop.
 
@@ -1396,6 +1415,9 @@ report.fest, line 12: can't convert 'abc' to an integer.
 | `set … from file <path>` into a slot that isn't text | `can't convert a file to an integer.` |
 | An untyped slot whose first value is a file slot | `$copy needs a type first: "as text" takes the file's contents, and "as a file" its path.` |
 | A line of input set into a file slot | `input can't go into a file slot. Read it into text first.` |
+| A slot assigned inside a non-blocking block and still assigned where it ends | `$page is assigned inside the block but not freed before it ends.` |
+| A slot from outside a non-blocking block freed, cleared or assigned again inside it | `$page was assigned outside this block, so it can't be freed or assigned again inside it.` |
+| A slot whose state where a non-blocking block ends is uncertain | `$page might not be assigned when the block ends.` |
 | A slot assigned while it is already assigned | `$total is already assigned.` |
 | A slot used, freed or cleared where only some paths leave it assigned | `$total might not be assigned here.` |
 | A slot assigned where only some paths leave it freed | `$total might already be assigned here.` |
@@ -1420,6 +1442,19 @@ report.fest, line 12: can't convert 'abc' to an integer.
 | A comparison with nothing on one side | `"equals" needs a value on each side.` |
 | An unquoted word in a condition that is no slot, number, `true` or `false` | `text in a condition needs single quotes, as in 'Bob'.` |
 | Values of types that can't be compared | `can't compare text with an integer.` |
+| `wait for` without exactly one label | `"wait for" needs the label of one non-blocking block.` |
+| `wait for` a label no non-blocking block above it has | `no non-blocking block labeled "backup" starts above this line.` |
+| `wait for` a block another context started, or one this line is inside | `only the context that started "backup" can wait for it.` |
+| `wait for` while holding a lock | `unlock $total before waiting for a block.` |
+| A label two non-blocking blocks share | `the label "backup" is already used by the non-blocking block on line 3.` |
+| `lock` or `unlock` without slots joined by `and` | `"lock" needs a slot, or slots joined by "and".` |
+| `lock` while a lock is held | `unlock $total first, or lock both at once with "lock $total and $count".` |
+| A slot named twice in one `lock` | `$total is named twice.` |
+| `unlock` of a slot that isn't locked there | `$total isn't locked here.` |
+| A lock still held where its block ends, or at the end of the program | `$total is still locked where this block ends.` or `$total is locked on line 4 and never unlocked.` |
+| A slot locked outside a block and unlocked inside it | `$total was locked outside this block, so it must be unlocked outside it.` |
+| A use of a slot that another context can meet, outside a lock (3.15) | `$total can be used by another context at the same time, so lock it first.` |
+| A slot freed or cleared while a block that uses it may be running | `a block that uses $page may still be running; wait for it first.` |
 | `env has` without exactly one name after it | `"env has" needs one name.` |
 | `input remains` with more beside it | `"input remains" takes nothing else.` |
 | A boolean compared by size | `booleans can only be compared with "equals" or "does not equal".` |
@@ -1460,7 +1495,11 @@ report.fest, line 12: can't convert 'abc' to an integer.
 | While reverse transpiling: text that .festl has no way to spell (section 8) | `its text can't be written in .festl.` |
 | A slot assigned while assigned, or assigned or used where only some paths assign it | `memory 2 is already assigned.`, `memory 2 might already be assigned here.` or `memory 2 might not be assigned here.` |
 | A file slot used in a way its assign's flags don't allow | `memory 2 isn't opened for reading.`, `… for writing.` or `… for appending.` |
-| A slot that branches leave with different types, or whose state changes across a loop body | `memory 2 has a different state on each path.` |
+| A WAIT that doesn't name an earlier NONBLOCKING block started by the same context and already closed | `WAIT names no block this context started.` |
+| A slot from outside a NONBLOCKING block freed or cleared inside it | `memory 2 was assigned outside this block.` |
+| A LOCK, UNLOCK or WAIT that breaks a rule of 3.15 | `LOCK while memory 2 is locked.`, `LOCK names memory 2 twice.`, `memory 2 isn't locked here.`, `memory 2 was locked outside this block.`, `memory 2 is still locked where this block ends.`, `memory 2 is locked and never unlocked.` or `WAIT while memory 2 is locked.` |
+| A use of a shared slot outside a lock, or a slot freed under a block that uses it | `memory 2 can be used by another context at the same time, and isn't locked.` or `a block that uses memory 2 may still be running.` |
+| A slot that branches leave with different types, or whose state changes across a loop body or a non-blocking block | `memory 2 has a different state on each path.` |
 
 **Run-time failures.** These stop the program (7), each after `program.fest, line N: `, or after `program.fnb, instruction N: ` when the file carries no source lines:
 
@@ -1471,6 +1510,7 @@ report.fest, line 12: can't convert 'abc' to an integer.
 | An integer result past 64 bits | `the result is too large for an integer.` |
 | Dividing by zero | `can't divide by zero.` |
 | Reading input when none remains | `there is no more input to read.` |
+| Every context waiting, with nothing left that could end a wait | `the program is waiting for something that can never happen.` |
 | An environment variable that exists twice, differing only in case | `the environment has both PORT and port, which differ only in case.` |
 | A file that can't be read | `can't read notes.txt: it doesn't exist.` |
 | A file that can't be written | `can't write reports/notes.txt: its folder doesn't exist.` |
@@ -1544,13 +1584,15 @@ Each `assign` gets a stack allocation in the program's function: 8 bytes for an 
 
 ### 6.5 Code generation and optimization
 
-The prototype compiles the whole program as one function, so LLVM can optimize across instructions. The default level is O2 and is configurable. The pipeline includes constant propagation, dead-code elimination, memory-to-register promotion, instruction combining, inlining, control-flow simplification and loop optimizations.
+The prototype compiles the main program as one function, and each non-blocking block as one more (6.6), so LLVM can optimize across instructions. The default level is O2 and is configurable. The pipeline includes constant propagation, dead-code elimination, memory-to-register promotion, instruction combining, inlining, control-flow simplification and loop optimizations.
 
 The backend uses only LLVM's C API, with no C++ bridge: ORC LLJIT from `llvm-c/LLJIT.h` for JIT, `LLVMRunPasses` with `default<O2>` for optimization, and `LLVMTargetMachineEmitToFile` for AOT object files, which the system linker then links into an executable.
 
-**Native executables.** `--compile` writes the program as one object file, with a `main` that runs it, and links that with `libfestrt.a`, the runtime as a static library, which sits in the same folder as the `festina` executable. The link is done by the system's C compiler driver, `cc`, so `--compile` needs one installed. JIT code is tuned to the processor it runs on; a compiled executable is built for the platform's baseline processor, so it runs on any machine of the same kind. The object file is position-independent, as current linkers expect.
+**Native executables.** `--compile` writes the program as one object file, with a `main` that runs it, and links that with `libfestrt.a`, the runtime as a static library, which sits in the same folder as the `festina` executable. The link is done by the system's C compiler driver, `cc`, so `--compile` needs one installed; it links the system's thread library too, for the file pool of 6.6. JIT code is tuned to the processor it runs on; a compiled executable is built for the platform's baseline processor, so it runs on any machine of the same kind. The object file is position-independent, as current linkers expect.
 
 ### 6.6 Non-blocking execution
+
+**What is built.** Each NONBLOCKING block compiles to a coroutine of its own, and so does the main program when it holds any concurrency opcode; a program without one compiles as a plain function. A coroutine's slots live in its frame, and a block reaches the slots of the contexts around it through pointers handed to it when it starts. Starting a block calls it, and it runs until its first wait. `libfestrt` keeps a queue of contexts that are ready to go on and resumes them one at a time, so compiled code never runs on two threads at once. A file read or written by path inside a block is handed to a small pool of threads, sized to the processor's cores and started on first use, and the block goes back on the queue when the work is done. The pool works on a copy of the text it writes, and what it reads goes into the slot once the block is resumed, so no thread but the program's own touches a slot. LOCK is a record of which slots are held, each known by where it is kept, which is one place for every context that shares it; LOCK takes all its slots or none, and a context that finds one held waits, in the order the contexts asked, until an UNLOCK frees what it needs. A context that reaches its end pauses until the blocks it started have ended, and only then gives up its frame. The pool uses the operating system's own threads, so nothing new is linked. Sockets, and the event system that watches them, come with ports.
 
 **Routes.** Each ON\_ROUTE block compiles to a private function, and USE\_ROUTE to a matcher the compiler writes out as native code from the program's routes: it walks the path piece by piece, tries exact pieces before parameters, and calls the one function that matches, or responds with 404. No routing table is looked up while running, and no pattern library is used.
 
@@ -1617,6 +1659,8 @@ print get memory 1 as an integer
 The output keeps instruction order, memory IDs, types, literal values, comparisons, logical operations and control flow. A one-statement `if`, `else`, `while`, `for each`, `without blocking` or `attempt` body comes out on the same line, and a longer body, an empty one, or one that is itself a block as `start` … `end`, indented by 4 spaces. An `else` that holds nothing but an `if` comes out as `else if`. Keywords come out in lowercase. Names and comments come back only when debug metadata kept them; block labels never do.
 
 **Values.** Text comes out unquoted when that reads back the same, as in `set memory 2 to Hello World`. It is put in single quotes when it is empty, starts or ends with a space, holds a tab, a `$`, or an apostrophe at the start of a word, or starts with a word that would be read as something else (`get`, `memory`, `block`, `input` or `file`). Text in a condition is always quoted. Text with a line break comes out as a block quote, and so does every text built from parts, with literal braces doubled. A decimal always shows a decimal point, as in `2.0`, and is written in full, never in scientific form, with the fewest digits that read back as the same number.
+
+**Labels.** FNB keeps no labels, so a non-blocking block that some `wait for` names gets one made from its place among the program's non-blocking blocks: `block_1` for the first, `block_2` for the second, and so on, written after `start`, after `end` and after `wait for`. A block nothing waits for gets no label.
 
 **What the result promises.** Compiling the .festl again gives a program that behaves the same. For a file `festina` wrote, it gives the same bytes. The .fnb file is verified first, as it is before running.
 

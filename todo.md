@@ -6,17 +6,16 @@ Open work only. The reasoning behind every closed item is in [decisions.md](deci
 
 Each step is written specification first, tests second and implementation last.
 
-1. Non-blocking blocks, wait for, lock and unlock.
-2. Ports and `on request`.
-3. Routes with `on route` and `use route`.
-4. Databases: `connect` and `query` for SQLite and PostgreSQL, with things, groups and for each loops.
-5. Random values with `get random`, from the system's secure source.
-6. TLS with Mbed TLS: HTTP and HTTPS requests, HTTPS serving and encrypted PostgreSQL.
-7. Error handling with `attempt` and `on error`.
-8. Tasks with `define task` and `run`.
-9. Patterns with `define pattern` and `search for`.
-10. Splitting and joining text with `split … by` and `join … by`.
-11. Programs of several files with .fuse: `include`, `share memory` and `share tasks`.
+1. Ports and `on request`.
+2. Routes with `on route` and `use route`.
+3. Databases: `connect` and `query` for SQLite and PostgreSQL, with things, groups and for each loops.
+4. Random values with `get random`, from the system's secure source.
+5. TLS with Mbed TLS: HTTP and HTTPS requests, HTTPS serving and encrypted PostgreSQL.
+6. Error handling with `attempt` and `on error`.
+7. Tasks with `define task` and `run`.
+8. Patterns with `define pattern` and `search for`.
+9. Splitting and joining text with `split … by` and `join … by`.
+10. Programs of several files with .fuse: `include`, `share memory` and `share tasks`.
 
 Milestone 1 covers text, numbers, assign, set and print. Milestone 2 adds comparisons, conditionals, loops, arithmetic and input. Milestone 3 runs both JIT and AOT, ahead of the benchmarks. Milestone 4 adds environment variables, non-blocking blocks and request handling. Milestone 5 adds SQLite and PostgreSQL databases, and random values. Milestone 6 adds Mbed TLS, for HTTP requests, HTTPS serving and encrypted PostgreSQL. Milestone 7 adds error handling with attempt and on error.
 
@@ -31,11 +30,25 @@ Open work in `src/compiler/` and `src/runtime/`:
 - **Stopping by a signal.** A program stopped with Ctrl+C doesn't write its file buffers out; do this with stopping a server cleanly (specification.md 3.16).
 - **Windows.** The runtime's file calls are POSIX; Windows needs its own.
 
+## Non-blocking blocks
+
+`src/transpiler/contexts.c` holds the rules, `src/compiler/codegen.c` the coroutines and `src/runtime/festrt.c` the queue of contexts and the file pool. Open:
+
+- **What still holds everyone up inside a block.** File handles and input. Only a file read or written by its path is handed to the pool (specification.md 3.15); the network comes with ports.
+- **The event system for sockets** (specification.md 6.6) comes with ports; the queue has no way yet to wait for one.
+- **Nothing holds back a loop that starts blocks.** Each run takes memory until it ends, so a loop that starts millions without waiting runs out. Decide whether starting a block should wait when too many are running.
+- **`festina doctor`** doesn't try a non-blocking block, so an LLVM without the coroutine passes would only show when a program is run.
+- **Without tests.** The pool's fall-back when no thread can be started, and `the program is waiting for something that can never happen.`, which no program that passes the checks can reach.
+- **Failures.** `wait for` a block that failed, and locks given back when an attempt fails, wait for `attempt` and `on error` (specification.md 3.22).
+- **Where a lock left behind is reported.** After `else`, it is the `else` line, not the `end` before it.
+- **Words of the language inside unquoted text.** `print one wrote its file` is refused as a value that can't be transpiled yet, because of `file`; so are `first` and `the`. The message should say which word, and that quotes fix it.
+- **Windows** needs its own threads in place of POSIX ones.
+
 ## Benchmarks
 
 `scripts/bench.sh` times the programs in `benchmarks/` against C. Open:
 
-- **More to measure.** Memory use, text comparison, and a server under load once ports are built.
+- **More to measure.** Memory use, text comparison, starting and waiting for blocks, and a server under load once ports are built.
 
 ## Native executables
 

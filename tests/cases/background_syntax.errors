@@ -1,0 +1,6 @@
+background_syntax.fest, line 2: "wait for" needs the label of one non-blocking block.
+background_syntax.fest, line 3: "wait for" needs the label of one non-blocking block.
+background_syntax.fest, line 4: "lock" needs a slot, or slots joined by "and".
+background_syntax.fest, line 5: "lock" needs a slot, or slots joined by "and".
+background_syntax.fest, line 6: "unlock" needs a slot, or slots joined by "and".
+background_syntax.fest, line 7: $missing isn't assigned.

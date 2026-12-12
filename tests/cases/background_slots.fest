@@ -1,0 +1,14 @@
+assign $a as text
+without blocking start one
+    assign $mine as text
+end one
+without blocking start two
+    free $a
+end two
+without blocking start three
+    clear $a
+end three
+assign $c as a boolean
+without blocking start four
+    if $c equals true then assign $maybe as text
+end four

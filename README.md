@@ -63,7 +63,8 @@ first three, and compiles any of them into a native executable.
 Programs run. `festina` checks a program, works out every type,
 compiles it through LLVM and runs it, for `assign`, `set`, `print`,
 arithmetic, input, files, environment variables, `free`, `clear`, `if`,
-`else` and `while`, on text, numbers and booleans. Servers and databases are not built yet. The language is defined in
+`else`, `while`, and non-blocking blocks with `wait for`, `lock` and
+`unlock`, on text, numbers and booleans. Servers and databases are not built yet. The language is defined in
 [specification.md](specification.md), and the build order is in
 [todo.md](todo.md).
 

@@ -103,7 +103,11 @@ typedef enum {
     OP_DIVIDE_INTEGER = 0x0907,
     OP_DIVIDE_DECIMAL = 0x0908,
     OP_READ_INPUT = 0x0A00, /* plus the type code, text to boolean */
-    OP_PRINT_INPUT_LINE = 0x0A05
+    OP_PRINT_INPUT_LINE = 0x0A05,
+    OP_NONBLOCKING = 0x0C01, /* opens a non-blocking block, which END closes */
+    OP_WAIT = 0x0C02,        /* its operand is the index of a NONBLOCKING instruction */
+    OP_LOCK = 0x0C03,        /* its operands are slots */
+    OP_UNLOCK = 0x0C04
 } Opcode;
 
 #define OP_CONVERT_PAIR(source, target) (OP_CONVERT + (source) * 16 + (target))
@@ -186,5 +190,13 @@ const char *fnb_constant_text(const FnbProgram *program, uint64_t packed, size_t
 
 /* An opcode's name, such as "MEMORY_SET_INTEGER", or NULL for none. */
 const char *fnb_opcode_name(uint16_t opcode);
+
+/* What an instruction does with a slot. */
+typedef enum { FNB_USE_READ, FNB_USE_WRITE, FNB_USE_ASSIGN, FNB_USE_RELEASE } FnbUse;
+
+/* Calls `visit` for each slot an instruction reads or changes. The slots
+ * LOCK and UNLOCK name aren't uses. */
+void fnb_slot_uses(uint16_t opcode, uint16_t flags, const uint64_t *operands, size_t count,
+                   void (*visit)(void *context, uint32_t slot, FnbUse use), void *context);
 
 #endif

@@ -15,11 +15,13 @@ typedef enum {
     BLOCK_IF,        /* an `if`; from..to are its condition's tokens */
     BLOCK_ELSE,      /* the `else` of the innermost open `if` */
     BLOCK_WHILE,     /* a `while`; from..to are its condition's tokens */
+    BLOCK_NONBLOCKING, /* `without blocking`; from..to is its label's token, if any */
     BLOCK_OTHER,     /* a block this build can't compile yet, such as `on request start` */
     BLOCK_STATEMENT, /* a statement that starts at tokens[from] */
     BLOCK_END_LINE,  /* an `end` line, as written; closes nothing by itself */
     BLOCK_CLOSE_IF,  /* an `if`, with any `else`, is complete */
     BLOCK_CLOSE_WHILE,
+    BLOCK_CLOSE_NONBLOCKING,
     BLOCK_CLOSE_OTHER
 } BlockEventKind;
 
@@ -28,7 +30,8 @@ typedef struct {
     size_t line;    /* the line the event belongs to; for a close, the line
                        where the block ended */
     size_t from, to;
-    bool starts;    /* BLOCK_IF, BLOCK_ELSE, BLOCK_WHILE: followed by `start` */
+    bool starts;    /* BLOCK_IF, BLOCK_ELSE, BLOCK_WHILE, BLOCK_NONBLOCKING: followed
+                       by `start` */
 } BlockEvent;
 
 typedef struct BlockFrame BlockFrame;

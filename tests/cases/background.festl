@@ -1,0 +1,14 @@
+assign memory 1 as text
+assign memory 2 as text
+without blocking start copy
+    lock memory 1 and memory 2
+    set memory 2 to get memory 1 as text
+    unlock memory 1 and memory 2
+    without blocking print get memory 1 as text
+end copy
+if get memory 1 as text equals '' then start
+    wait for copy
+end
+without blocking start
+    print get memory 1 as text
+end

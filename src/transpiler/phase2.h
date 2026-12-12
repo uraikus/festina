@@ -7,6 +7,7 @@
 #include <stdint.h>
 
 #include "diag.h"
+#include "variables.h"
 
 /* Checks .festl text and writes its FNB form into a new buffer the caller
  * frees. Returns false, with `*fnb` NULL, when there are errors.
@@ -23,5 +24,12 @@ bool transpile_phase2_located(const char *file, const char *festl, size_t length
                               const size_t *line_map, size_t line_count, uint8_t **fnb,
                               size_t *fnb_length, size_t **instruction_lines,
                               Diagnostics *out);
+
+/* Checks .festl that phase 1 wrote for the rules only whole instructions
+ * show: which context may wait for which block, how locks pair up, and
+ * which shared slots need one (3.15). Errors name slots as `names` does. */
+bool transpile_phase2_check(const char *file, const char *festl, size_t length,
+                            const size_t *line_map, size_t line_count,
+                            const VariableRegistry *names, Diagnostics *out);
 
 #endif

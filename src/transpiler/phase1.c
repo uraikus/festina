@@ -1,5 +1,7 @@
 #include "phase1.h"
 
+#include "phase2.h"
+
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -37,6 +39,9 @@ typedef struct {
     const Token *tokens;
     size_t count;
     size_t line_number;
+    /* The program has a non-blocking block, a wait or a lock, so the rules
+     * about contexts apply to it (3.15). */
+    bool concurrent;
 } Phase1;
 
 static void put(Buffer *buffer, const char *text, size_t length)
@@ -570,6 +575,58 @@ static void statement_release(Phase1 *p, Keyword verb)
     put_text(&p->buffer, "\n");
 }
 
+/* `wait for <label>`: the label goes into .festl as it is, in lowercase. */
+static void statement_wait(Phase1 *p)
+{
+    if (p->count != 3 || p->tokens[2].kind != TOKEN_WORD) {
+        error(p, "\"wait for\" needs the label of one non-blocking block.");
+        return;
+    }
+    p->concurrent = true;
+    put_text(&p->buffer, "wait for ");
+    for (size_t i = 0; i < p->tokens[2].length; i++) {
+        char c = p->line[p->tokens[2].start + i];
+        c = (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
+        put(&p->buffer, &c, 1);
+    }
+    put_text(&p->buffer, "\n");
+}
+
+/* `lock` and `unlock`: a slot, or slots joined by `and`. */
+static void statement_lock(Phase1 *p, Keyword verb)
+{
+    size_t at = 1;
+    size_t mark = p->buffer.length;
+    p->concurrent = true;
+    put_text(&p->buffer, keyword_text(verb));
+    for (;;) {
+        uint32_t slot;
+        size_t used;
+        SlotType type;
+        if (!slot_at(p, at, &slot, &used)) {
+            error(p, "\"%s\" needs a slot, or slots joined by \"and\".", keyword_text(verb));
+            break;
+        }
+        if (!live_type(p, slot, &type)) {
+            break;
+        }
+        put_text(&p->buffer, " ");
+        put_slot(&p->buffer, slot);
+        at += used;
+        if (at == p->count) {
+            put_text(&p->buffer, "\n");
+            return;
+        }
+        if (!word_at(p, at, "and")) {
+            error(p, "\"%s\" needs a slot, or slots joined by \"and\".", keyword_text(verb));
+            break;
+        }
+        put_text(&p->buffer, " and");
+        at++;
+    }
+    p->buffer.length = mark; /* the line had an error, so nothing is written */
+}
+
 /* Writes one side of a comparison, and gives its type. */
 static bool put_compared(Phase1 *p, size_t from, size_t to, SlotType *type)
 {
@@ -702,6 +759,13 @@ static bool write_line(Phase1 *p)
     case KW_CLEAR:
         statement_release(p, match.keyword);
         return false;
+    case KW_WAIT_FOR:
+        statement_wait(p);
+        return false;
+    case KW_LOCK:
+    case KW_UNLOCK:
+        statement_lock(p, match.keyword);
+        return false;
     default:
         not_yet(p, keyword_text(match.keyword));
         return tokens_open_block_quote(p->line, p->tokens, p->count);
@@ -758,6 +822,10 @@ bool transpile_phase1_mapped(const char *file, const char *source, size_t length
         BlockTracker blocks;
         blocks_init(&blocks, file, NULL);
         size_t depth = 0; /* how many `start` blocks are open */
+        /* The label each open `start` block keeps in .festl: a non-blocking
+         * block's, which `wait for` names (3.15). Empty for none. */
+        char (*labels)[64] = NULL;
+        size_t label_capacity = 0;
         while (!diagnostics_full(out) && next_line(&reader, &text, &text_length)) {
             if (lex_line(text, text_length, &tokens) != LEX_OK || tokens.count == 0 ||
                 token_is(text, &tokens.items[0], "comment")) {
@@ -774,6 +842,19 @@ bool transpile_phase1_mapped(const char *file, const char *source, size_t length
                 p.count = tokens.count;
                 if (event->kind == BLOCK_END_LINE && depth > 0) {
                     depth--;
+                }
+                if (event->starts && depth == label_capacity) {
+                    size_t capacity = label_capacity ? label_capacity * 2 : 16;
+                    char (*grown)[64] = realloc(labels, capacity * sizeof *labels);
+                    if (grown == NULL) {
+                        p.buffer.failed = true;
+                        break;
+                    }
+                    labels = grown;
+                    label_capacity = capacity;
+                }
+                if (event->starts) {
+                    labels[depth][0] = '\0';
                 }
                 /* Closes write nothing, so the first event that writes
                  * starts the line. */
@@ -798,7 +879,32 @@ bool transpile_phase1_mapped(const char *file, const char *source, size_t length
                     put_text(&p.buffer, event->starts ? "else start\n" : "else ");
                     break;
                 case BLOCK_END_LINE:
-                    put_text(&p.buffer, "end\n");
+                    put_text(&p.buffer, "end");
+                    if (depth < label_capacity && labels[depth][0] != '\0') {
+                        put_text(&p.buffer, " ");
+                        put_text(&p.buffer, labels[depth]);
+                    }
+                    put_text(&p.buffer, "\n");
+                    break;
+                case BLOCK_NONBLOCKING:
+                    p.concurrent = true;
+                    put_text(&p.buffer, "without blocking ");
+                    if (!event->starts) {
+                        break;
+                    }
+                    put_text(&p.buffer, "start");
+                    if (event->from < event->to) {
+                        const Token *label = &tokens.items[event->from];
+                        size_t size = label->length < 63 ? label->length : 63;
+                        for (size_t k = 0; k < size; k++) {
+                            char c = text[label->start + k];
+                            labels[depth - 1][k] = (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
+                        }
+                        labels[depth - 1][size] = '\0';
+                        put_text(&p.buffer, " ");
+                        put_text(&p.buffer, labels[depth - 1]);
+                    }
+                    put_text(&p.buffer, "\n");
                     break;
                 case BLOCK_OTHER:
                     not_yet(&p, text_of_first(&p));
@@ -819,6 +925,7 @@ bool transpile_phase1_mapped(const char *file, const char *source, size_t length
         if (blocks.out_of_memory) {
             out->out_of_memory = true;
         }
+        free(labels);
         blocks_free(&blocks);
         token_list_free(&tokens);
         token_list_free(&scratch);
@@ -826,6 +933,13 @@ bool transpile_phase1_mapped(const char *file, const char *source, size_t length
 
     if (p.buffer.failed) {
         out->out_of_memory = true;
+    }
+    /* Which context may wait for which block, how locks pair up and which
+     * slots need one are rules about whole instructions, so phase 2 checks
+     * them, on the text just written. */
+    if (p.concurrent && out->count == before && !out->out_of_memory) {
+        transpile_phase2_check(file, p.buffer.data, p.buffer.length, p.buffer.map,
+                               p.buffer.map_count, &registry, out);
     }
     variables_free(&registry);
     types_free(&types);

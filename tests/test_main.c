@@ -17,6 +17,7 @@ int main(void)
     test_fnb_load();
     test_runtime();
     test_reverse();
+    test_contexts();
     printf("%d checks, %d failed\n", check_count, check_failures);
     return check_failures == 0 ? 0 : 1;
 }

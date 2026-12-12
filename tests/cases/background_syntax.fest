@@ -1,0 +1,7 @@
+assign $a as text
+wait for
+wait for one two
+lock a
+lock $a $a
+unlock
+lock $missing

@@ -1,5 +1,6 @@
 #include "codegen.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -10,23 +11,63 @@ typedef struct {
      * one is in use at an instruction is the instruction's own type: every
      * opcode is typed, and the loader has checked each against the slot. */
     LLVMValueRef storage[FNB_FILE + 1];
+    size_t owner;  /* the function that assigned it, by its serial number */
+    unsigned type; /* the type its latest assign gave it */
 } Slot;
 
-/* An IF or WHILE that is still open. */
+/* An IF, WHILE or NONBLOCKING that is still open. */
 typedef struct {
     bool loop;
+    bool block; /* NONBLOCKING: its body is a function of its own */
     bool has_else;
     LLVMBasicBlockRef head;  /* WHILE: where its condition is tested */
     LLVMBasicBlockRef other; /* where a false condition goes */
     LLVMBasicBlockRef end;   /* IF with an ELSE: where both parts meet */
 } Frame;
 
+/* Storage a block reaches in a context around it. */
+typedef struct {
+    LLVMValueRef outer; /* the storage, in the function that owns it */
+    size_t owner;       /* that function's serial number */
+    LLVMValueRef local; /* a pointer to it, in this function */
+} Capture;
+
+/* Text or a file a function's slots hold, to release where it ends. */
+typedef struct {
+    LLVMValueRef storage;
+    unsigned type;
+} Owned;
+
+/* One function being built: the main program, or the body of a
+ * non-blocking block (specification.md 6.6). */
+typedef struct {
+    LLVMValueRef function;
+    LLVMBuilderRef builder, allocas;
+    size_t serial;
+    size_t block;   /* the index of its NONBLOCKING instruction */
+    bool coroutine; /* it can pause: every block, and the main program when
+                       the program has any */
+    LLVMValueRef id, handle;
+    LLVMValueRef runtime; /* its FestContext in libfestrt */
+    LLVMValueRef outer;   /* a block's parameter: pointers to the storage it
+                             reaches in the contexts around it */
+    LLVMBasicBlockRef cleanup, suspend;
+    Capture *captures;
+    size_t capture_count, capture_capacity;
+    Owned *owned;
+    size_t owned_count, owned_capacity;
+} Function;
+
 typedef struct {
     LLVMContextRef context;
     LLVMModuleRef module;
+    /* The function being built now: the innermost of `functions`. */
     LLVMBuilderRef builder;  /* where instructions go */
     LLVMBuilderRef allocas;  /* the entry block, which holds every slot */
     LLVMValueRef function;
+    Function *functions; /* the main program, then each block that is open */
+    size_t function_count, function_capacity;
+    size_t serials; /* how many functions have been begun */
     const FnbProgram *program;
     const size_t *lines;
     size_t index; /* the instruction being compiled */
@@ -88,19 +129,86 @@ static LLVMTypeRef type_of(const CompilerContext *ctx, unsigned type)
     }
 }
 
-/* The slot's storage for `type`, made in the entry block on first use.
- * Text and files start as empty records, and are empty whenever the slot
- * isn't assigned, so releasing them is always safe. */
+static Function *current(CompilerContext *ctx)
+{
+    return &ctx->functions[ctx->function_count - 1];
+}
+
+/* Storage of type `type` in the function being built, made in its entry
+ * block. Text and files start as empty records, and are empty whenever the
+ * slot isn't assigned, so releasing them is always safe; the function
+ * releases them where it ends. */
+static LLVMValueRef new_storage(CompilerContext *ctx, unsigned type)
+{
+    Function *f = current(ctx);
+    LLVMTypeRef held = type_of(ctx, type);
+    LLVMValueRef storage = LLVMBuildAlloca(ctx->allocas, held, "slot");
+    if (type == FNB_TEXT || type == FNB_FILE) {
+        LLVMBuildStore(ctx->allocas, LLVMConstNull(held), storage);
+        if (f->owned_count == f->owned_capacity) {
+            size_t capacity = f->owned_capacity ? f->owned_capacity * 2 : 16;
+            Owned *owned = realloc(f->owned, capacity * sizeof *owned);
+            if (owned == NULL) {
+                ctx->out_of_memory = true;
+                return storage;
+            }
+            f->owned = owned;
+            f->owned_capacity = capacity;
+        }
+        f->owned[f->owned_count++] = (Owned){storage, type};
+    }
+    return storage;
+}
+
+/* A pointer, in function `at`, to storage that the function with serial
+ * number `owner` holds. A block reaches the slots of the contexts around
+ * it through pointers its starter hands it (6.6); each is read once, in
+ * the block's entry, and which ones a block needs is found as its body is
+ * compiled. */
+static LLVMValueRef reach(CompilerContext *ctx, size_t at, LLVMValueRef storage, size_t owner)
+{
+    Function *f = &ctx->functions[at];
+    if (f->serial == owner || at == 0) {
+        return storage;
+    }
+    for (size_t i = 0; i < f->capture_count; i++) {
+        if (f->captures[i].outer == storage) {
+            return f->captures[i].local;
+        }
+    }
+    if (f->capture_count == f->capture_capacity) {
+        size_t capacity = f->capture_capacity ? f->capture_capacity * 2 : 8;
+        Capture *captures = realloc(f->captures, capacity * sizeof *captures);
+        if (captures == NULL) {
+            ctx->out_of_memory = true;
+            return storage;
+        }
+        f->captures = captures;
+        f->capture_capacity = capacity;
+    }
+    LLVMValueRef index = LLVMConstInt(ctx->i64, f->capture_count, 0);
+    LLVMValueRef place = LLVMBuildGEP2(f->allocas, ctx->ptr, f->outer, &index, 1, "");
+    LLVMValueRef local = LLVMBuildLoad2(f->allocas, ctx->ptr, place, "outer");
+    f->captures[f->capture_count++] = (Capture){storage, owner, local};
+    return local;
+}
+
+/* The slot's storage for `type`, as the function being built reaches it. */
 static LLVMValueRef storage_of(CompilerContext *ctx, Slot *slot, unsigned type)
 {
     if (slot->storage[type] == NULL) {
-        LLVMTypeRef held = type_of(ctx, type);
-        slot->storage[type] = LLVMBuildAlloca(ctx->allocas, held, "slot");
-        if (type == FNB_TEXT || type == FNB_FILE) {
-            LLVMBuildStore(ctx->allocas, LLVMConstNull(held), slot->storage[type]);
+        /* The loader has seen an assign before every use, and the assign
+         * makes the storage; this keeps a program that slipped past it
+         * from reaching for storage that isn't there. */
+        for (unsigned other = 0; other <= FNB_FILE; other++) {
+            if (slot->storage[other] != NULL && slot->owner != current(ctx)->serial) {
+                return new_storage(ctx, type);
+            }
         }
+        slot->owner = current(ctx)->serial;
+        slot->storage[type] = new_storage(ctx, type);
     }
-    return slot->storage[type];
+    return reach(ctx, ctx->function_count - 1, slot->storage[type], slot->owner);
 }
 
 static LLVMValueRef load(CompilerContext *ctx, Slot *slot, unsigned type)
@@ -326,12 +434,166 @@ static void fail_if(CompilerContext *ctx, LLVMValueRef failed, const char *fail_
     LLVMPositionBuilderAtEnd(ctx->builder, next);
 }
 
+/* ---- Functions and coroutines (specification.md 6.6) ---- */
+
+static LLVMValueRef intrinsic(CompilerContext *ctx, const char *name, LLVMTypeRef *overloads,
+                              size_t overload_count, LLVMTypeRef *type)
+{
+    unsigned id = LLVMLookupIntrinsicID(name, strlen(name));
+    *type = LLVMIntrinsicGetType(ctx->context, id, overloads, overload_count);
+    return LLVMGetIntrinsicDeclaration(ctx->module, id, overloads, overload_count);
+}
+
+/* Begins a function and makes it the one being built. A coroutine starts
+ * by making the frame its slots live in while it is paused, and telling
+ * libfestrt that a context has begun. */
+static bool begin_function(CompilerContext *ctx, const char *name, bool coroutine, bool block)
+{
+    if (ctx->function_count == ctx->function_capacity) {
+        size_t capacity = ctx->function_capacity ? ctx->function_capacity * 2 : 8;
+        Function *functions = realloc(ctx->functions, capacity * sizeof *functions);
+        if (functions == NULL) {
+            ctx->out_of_memory = true;
+            return false;
+        }
+        ctx->functions = functions;
+        ctx->function_capacity = capacity;
+    }
+    Function *f = &ctx->functions[ctx->function_count++];
+    memset(f, 0, sizeof *f);
+    f->serial = ++ctx->serials;
+    f->block = ctx->index;
+    f->coroutine = coroutine;
+    LLVMTypeRef parameters[2] = {ctx->ptr, ctx->ptr}; /* the starter's context, and `outer` */
+    f->function = LLVMAddFunction(
+        ctx->module, name,
+        LLVMFunctionType(LLVMVoidTypeInContext(ctx->context), parameters, block ? 2 : 0, 0));
+    if (block) {
+        LLVMSetLinkage(f->function, LLVMInternalLinkage);
+        f->outer = LLVMGetParam(f->function, 1);
+    }
+    LLVMBasicBlockRef entry = LLVMAppendBasicBlockInContext(ctx->context, f->function, "entry");
+    LLVMBasicBlockRef body = LLVMAppendBasicBlockInContext(ctx->context, f->function, "body");
+    f->allocas = LLVMCreateBuilderInContext(ctx->context);
+    f->builder = LLVMCreateBuilderInContext(ctx->context);
+    LLVMPositionBuilderAtEnd(f->allocas, entry);
+    LLVMPositionBuilderAtEnd(f->builder, body);
+    ctx->function = f->function;
+    ctx->allocas = f->allocas;
+    ctx->builder = f->allocas; /* what follows goes into the entry block */
+    if (coroutine) {
+        unsigned kind = LLVMGetEnumAttributeKindForName("presplitcoroutine", 17);
+        LLVMAddAttributeAtIndex(f->function, (LLVMAttributeIndex)LLVMAttributeFunctionIndex,
+                                LLVMCreateEnumAttribute(ctx->context, kind, 0));
+        LLVMTypeRef type;
+        LLVMValueRef function = intrinsic(ctx, "llvm.coro.id", NULL, 0, &type);
+        LLVMValueRef none = LLVMConstNull(ctx->ptr);
+        LLVMValueRef id_arguments[4] = {LLVMConstInt(ctx->i32, 0, 0), none, none, none};
+        f->id = LLVMBuildCall2(f->allocas, type, function, id_arguments, 4, "id");
+        function = intrinsic(ctx, "llvm.coro.size", &ctx->i64, 1, &type);
+        LLVMValueRef size = LLVMBuildCall2(f->allocas, type, function, NULL, 0, "size");
+        LLVMValueRef memory = CALL(ctx, "festrt_frame_alloc", ctx->ptr, size);
+        function = intrinsic(ctx, "llvm.coro.begin", NULL, 0, &type);
+        LLVMValueRef begin_arguments[2] = {f->id, memory};
+        f->handle = LLVMBuildCall2(f->allocas, type, function, begin_arguments, 2, "handle");
+        f->runtime = CALL(ctx, "festrt_context_start", ctx->ptr,
+                          block ? LLVMGetParam(f->function, 0) : none, f->handle,
+                          LLVMConstInt(ctx->i64, f->block, 0));
+        f->cleanup = LLVMAppendBasicBlockInContext(ctx->context, f->function, "cleanup");
+        f->suspend = LLVMAppendBasicBlockInContext(ctx->context, f->function, "suspend");
+    }
+    ctx->builder = f->builder;
+    return true;
+}
+
+/* Pauses the coroutine being built when `needed` is true: control goes
+ * back to whoever started or resumed it, and what follows runs when
+ * libfestrt resumes it. */
+static void pause_when(CompilerContext *ctx, LLVMValueRef needed)
+{
+    Function *f = current(ctx);
+    if (!f->coroutine) {
+        return;
+    }
+    LLVMBasicBlockRef pause = LLVMAppendBasicBlockInContext(ctx->context, ctx->function, "pause");
+    LLVMBasicBlockRef resumed =
+        LLVMAppendBasicBlockInContext(ctx->context, ctx->function, "resumed");
+    LLVMBuildCondBr(ctx->builder, needed, pause, resumed);
+    LLVMPositionBuilderAtEnd(ctx->builder, pause);
+    LLVMTypeRef type;
+    LLVMValueRef function = intrinsic(ctx, "llvm.coro.suspend", NULL, 0, &type);
+    LLVMValueRef arguments[2] = {LLVMConstNull(LLVMTokenTypeInContext(ctx->context)),
+                                 LLVMConstInt(ctx->i1, 0, 0)};
+    LLVMValueRef state = LLVMBuildCall2(ctx->builder, type, function, arguments, 2, "");
+    /* 0: resumed. 1: destroyed, which libfestrt never does. Otherwise the
+     * coroutine has paused, and the function returns. */
+    LLVMValueRef ways = LLVMBuildSwitch(ctx->builder, state, f->suspend, 2);
+    LLVMAddCase(ways, LLVMConstInt(ctx->i8, 0, 0), resumed);
+    LLVMAddCase(ways, LLVMConstInt(ctx->i8, 1, 0), f->cleanup);
+    LLVMPositionBuilderAtEnd(ctx->builder, resumed);
+}
+
+/* Ends the function being built, and goes back to the one around it. */
+static void end_function(CompilerContext *ctx)
+{
+    Function *f = current(ctx);
+    if (f->coroutine) {
+        /* A context waits for the blocks it started before it ends (3.15):
+         * they may still be using its slots. */
+        pause_when(ctx, CALL(ctx, "festrt_wait_all", ctx->i1, f->runtime));
+    }
+    /* Text still assigned where the program ends is released, and files
+     * still open are closed (3.8, 6.3). A block has freed its own already,
+     * and releasing what is empty does nothing. */
+    for (size_t i = 0; i < f->owned_count; i++) {
+        CALL(ctx, f->owned[i].type == FNB_TEXT ? "festrt_text_free" : "festrt_file_free",
+             nothing(ctx), f->owned[i].storage);
+    }
+    if (f->coroutine) {
+        CALL(ctx, "festrt_context_end", nothing(ctx), f->runtime);
+        LLVMBuildBr(ctx->builder, f->cleanup);
+        LLVMPositionBuilderAtEnd(ctx->builder, f->cleanup);
+        LLVMTypeRef type;
+        LLVMValueRef function = intrinsic(ctx, "llvm.coro.free", NULL, 0, &type);
+        LLVMValueRef free_arguments[2] = {f->id, f->handle};
+        LLVMValueRef memory = LLVMBuildCall2(ctx->builder, type, function, free_arguments, 2, "");
+        CALL(ctx, "festrt_frame_free", nothing(ctx), memory);
+        LLVMBuildBr(ctx->builder, f->suspend);
+        LLVMPositionBuilderAtEnd(ctx->builder, f->suspend);
+        function = intrinsic(ctx, "llvm.coro.end", NULL, 0, &type);
+        LLVMValueRef end_arguments[3] = {f->handle, LLVMConstInt(ctx->i1, 0, 0),
+                                         LLVMConstNull(LLVMTokenTypeInContext(ctx->context))};
+        LLVMBuildCall2(ctx->builder, type, function, end_arguments, LLVMCountParamTypes(type),
+                       "");
+    }
+    LLVMBuildRetVoid(ctx->builder);
+    LLVMBuildBr(f->allocas, LLVMGetNextBasicBlock(LLVMGetEntryBasicBlock(f->function)));
+    LLVMDisposeBuilder(f->builder);
+    LLVMDisposeBuilder(f->allocas);
+    free(f->owned);
+    f->owned = NULL;
+    ctx->function_count--;
+    if (ctx->function_count > 0) {
+        Function *outer = current(ctx);
+        ctx->function = outer->function;
+        ctx->builder = outer->builder;
+        ctx->allocas = outer->allocas;
+    }
+}
+
 /* ---- Handlers, one per opcode (specification.md 5.6) ---- */
 
 static void compile_assign(CompilerContext *ctx, const FnbInstruction *instruction)
 {
     Slot *slot = slot_of(ctx, fnb_operand(instruction, 0));
     unsigned type = (unsigned)(instruction->opcode - OP_MEMORY_ASSIGN);
+    /* A slot belongs to the context that assigns it: its storage is that
+     * function's own, and new for each run of a block (3.15). */
+    if (slot->owner != current(ctx)->serial) {
+        memset(slot->storage, 0, sizeof slot->storage);
+        slot->owner = current(ctx)->serial;
+    }
+    slot->type = type;
     if (type == FNB_TEXT) {
         storage_of(ctx, slot, type); /* empty already: a slot not assigned holds no text */
     } else if (type == FNB_FILE) {
@@ -401,6 +663,23 @@ static void compile_write(CompilerContext *ctx, const FnbInstruction *instructio
         LLVMConstInt(ctx->i1, ((instruction->opcode >> 4) & 0xF) == FNB_APPEND, 0);
     LLVMValueRef length = NULL, made = NULL;
     LLVMValueRef data = written_text(ctx, instruction, 1, type, &length, &made);
+    if ((instruction->flags & FNB_VALUE_CONSTANT) && ctx->function_count > 1) {
+        /* Inside a non-blocking block the write is handed to libfestrt's
+         * pool with a copy of the text, and the block pauses until it is
+         * done (3.15). */
+        LLVMValueRef path_length = NULL;
+        LLVMValueRef path = constant_text(ctx, fnb_operand(instruction, 0), &path_length);
+        LLVMValueRef runtime = current(ctx)->runtime;
+        CALL(ctx, "festrt_path_write_start", nothing(ctx), runtime, path, path_length, data,
+             length, append_flag, location(ctx));
+        if (made != NULL) {
+            CALL(ctx, "festrt_text_free", nothing(ctx), made);
+        }
+        pause_when(ctx, LLVMConstInt(ctx->i1, 1, 0));
+        CALL(ctx, "festrt_path_write_finish", nothing(ctx), runtime, path, path_length,
+             location(ctx));
+        return;
+    }
     if (instruction->flags & FNB_VALUE_CONSTANT) {
         LLVMValueRef path_length = NULL;
         LLVMValueRef path = constant_text(ctx, fnb_operand(instruction, 0), &path_length);
@@ -421,6 +700,16 @@ static void compile_read_file(CompilerContext *ctx, const FnbInstruction *instru
     Slot *slot = slot_of(ctx, fnb_operand(instruction, 0));
     LLVMValueRef length = NULL;
     LLVMValueRef path = constant_text(ctx, fnb_operand(instruction, 1), &length);
+    if (ctx->function_count > 1) {
+        /* Inside a non-blocking block: read by the pool while the block is
+         * paused, then put into the slot (3.15). */
+        LLVMValueRef runtime = current(ctx)->runtime;
+        CALL(ctx, "festrt_path_read_start", nothing(ctx), runtime, path, length, location(ctx));
+        pause_when(ctx, LLVMConstInt(ctx->i1, 1, 0));
+        CALL(ctx, "festrt_path_read_finish", nothing(ctx), runtime,
+             storage_of(ctx, slot, FNB_TEXT), path, length, location(ctx));
+        return;
+    }
     CALL(ctx, "festrt_path_read", nothing(ctx), path, length, storage_of(ctx, slot, FNB_TEXT),
          location(ctx));
 }
@@ -532,6 +821,9 @@ static void compile_free(CompilerContext *ctx, const FnbInstruction *instruction
     /* Only text holds anything to release, and releasing empty text does
      * nothing, so the slot's current type doesn't need to be known. */
     Slot *slot = slot_of(ctx, fnb_operand(instruction, 0));
+    if (slot->owner != current(ctx)->serial) {
+        return; /* only the context that assigned a slot frees it; the loader checks */
+    }
     if (slot->storage[FNB_TEXT] != NULL) {
         CALL(ctx, "festrt_text_free", nothing(ctx), slot->storage[FNB_TEXT]);
     }
@@ -543,6 +835,9 @@ static void compile_free(CompilerContext *ctx, const FnbInstruction *instruction
 static void compile_clear(CompilerContext *ctx, const FnbInstruction *instruction)
 {
     Slot *slot = slot_of(ctx, fnb_operand(instruction, 0));
+    if (slot->owner != current(ctx)->serial) {
+        return;
+    }
     LLVMTypeRef overloads[2] = {ctx->ptr, ctx->i64};
     unsigned id = LLVMLookupIntrinsicID("llvm.memset", 11);
     LLVMValueRef memset_function = LLVMGetIntrinsicDeclaration(ctx->module, id, overloads, 2);
@@ -788,6 +1083,89 @@ static void compile_else(CompilerContext *ctx, const FnbInstruction *instruction
     LLVMPositionBuilderAtEnd(ctx->builder, frame->other);
 }
 
+static void compile_nonblocking(CompilerContext *ctx, const FnbInstruction *instruction)
+{
+    (void)instruction;
+    Frame *frame = open_frame(ctx);
+    if (frame != NULL) {
+        frame->block = true;
+        char name[48];
+        snprintf(name, sizeof name, "festina_block_%lu", (unsigned long)ctx->index);
+        begin_function(ctx, name, true, true);
+    }
+}
+
+/* Where a non-blocking block ends: its function is complete, and the
+ * context around it starts it. The block runs until it first has to wait,
+ * and then the starter carries on (3.15). */
+static void start_block(CompilerContext *ctx)
+{
+    if (ctx->function_count < 2) {
+        return;
+    }
+    Function *block = current(ctx);
+    LLVMValueRef function = block->function;
+    Capture *captures = block->captures;
+    size_t count = block->capture_count;
+    end_function(ctx);
+
+    /* The pointers the block asked for, as its starter reaches them. */
+    LLVMValueRef outer = LLVMConstNull(ctx->ptr);
+    if (count > 0) {
+        outer = LLVMBuildAlloca(ctx->allocas, LLVMArrayType2(ctx->ptr, count), "outer");
+        for (size_t i = 0; i < count; i++) {
+            LLVMValueRef index = LLVMConstInt(ctx->i64, i, 0);
+            LLVMValueRef place = LLVMBuildGEP2(ctx->builder, ctx->ptr, outer, &index, 1, "");
+            LLVMBuildStore(ctx->builder,
+                           reach(ctx, ctx->function_count - 1, captures[i].outer,
+                                 captures[i].owner),
+                           place);
+        }
+    }
+    free(captures);
+    LLVMTypeRef parameters[2] = {ctx->ptr, ctx->ptr};
+    LLVMValueRef arguments[2] = {current(ctx)->runtime != NULL ? current(ctx)->runtime
+                                                               : LLVMConstNull(ctx->ptr),
+                                 outer};
+    LLVMBuildCall2(ctx->builder,
+                   LLVMFunctionType(LLVMVoidTypeInContext(ctx->context), parameters, 2, 0),
+                   function, arguments, 2, "");
+}
+
+static void compile_wait(CompilerContext *ctx, const FnbInstruction *instruction)
+{
+    Function *f = current(ctx);
+    if (f->coroutine) {
+        pause_when(ctx, CALL(ctx, "festrt_wait", ctx->i1, f->runtime,
+                             integer(ctx, fnb_operand(instruction, 0))));
+    }
+}
+
+/* LOCK and UNLOCK: libfestrt knows each slot by where it is kept, which is
+ * one place for every context that shares it. */
+static void compile_lock(CompilerContext *ctx, const FnbInstruction *instruction)
+{
+    Function *f = current(ctx);
+    size_t count = instruction->operand_count;
+    if (!f->coroutine || count == 0) {
+        return;
+    }
+    LLVMValueRef slots = LLVMBuildAlloca(ctx->allocas, LLVMArrayType2(ctx->ptr, count), "locks");
+    for (size_t i = 0; i < count; i++) {
+        Slot *slot = slot_of(ctx, fnb_operand(instruction, i));
+        LLVMValueRef index = LLVMConstInt(ctx->i64, i, 0);
+        LLVMValueRef place = LLVMBuildGEP2(ctx->builder, ctx->ptr, slots, &index, 1, "");
+        LLVMBuildStore(ctx->builder,
+                       storage_of(ctx, slot, slot->type != 0 ? slot->type : FNB_INTEGER), place);
+    }
+    if (instruction->opcode == OP_LOCK) {
+        pause_when(ctx, CALL(ctx, "festrt_lock", ctx->i1, f->runtime, slots,
+                             integer(ctx, count)));
+    } else {
+        CALL(ctx, "festrt_unlock", nothing(ctx), f->runtime, slots, integer(ctx, count));
+    }
+}
+
 static void compile_end(CompilerContext *ctx, const FnbInstruction *instruction)
 {
     (void)instruction;
@@ -795,6 +1173,10 @@ static void compile_end(CompilerContext *ctx, const FnbInstruction *instruction)
         return;
     }
     Frame frame = ctx->frames[--ctx->frame_count];
+    if (frame.block) {
+        start_block(ctx);
+        return;
+    }
     /* A loop goes back to its test; an IF falls through to what follows. */
     LLVMBasicBlockRef next = frame.loop ? frame.other : frame.has_else ? frame.end : frame.other;
     LLVMBuildBr(ctx->builder, frame.loop ? frame.head : next);
@@ -802,7 +1184,7 @@ static void compile_end(CompilerContext *ctx, const FnbInstruction *instruction)
 }
 
 /* The dispatch table: indexed by opcode, as specification.md 6.1 asks. */
-#define TABLE_SIZE 0x0A06
+#define TABLE_SIZE 0x0C05
 
 static const InstructionHandler instruction_table[TABLE_SIZE] = {
     [OP_MEMORY_ASSIGN + FNB_TEXT] = compile_assign,
@@ -859,6 +1241,10 @@ static const InstructionHandler instruction_table[TABLE_SIZE] = {
     [OP_READ_INPUT + FNB_INTEGER] = compile_read_input,
     [OP_READ_INPUT + FNB_DECIMAL] = compile_read_input,
     [OP_READ_INPUT + FNB_BOOLEAN] = compile_read_input,
+    [OP_NONBLOCKING] = compile_nonblocking,
+    [OP_WAIT] = compile_wait,
+    [OP_LOCK] = compile_lock,
+    [OP_UNLOCK] = compile_lock,
 };
 
 /* Marks the failure functions as never returning, once they are declared. */
@@ -914,15 +1300,21 @@ LLVMModuleRef compile_program(LLVMContextRef context, const FnbProgram *program,
         }
     }
 
+    /* A program with any concurrency instruction is a coroutine from its
+     * first line; one with none is a plain function, as it always was. */
+    bool concurrent = false;
+    for (size_t i = 0; i < program->instruction_count && !concurrent; i++) {
+        concurrent = (fnb_instruction(program, i).opcode >> 8) == (OP_NONBLOCKING >> 8);
+    }
+
     ctx.module = LLVMModuleCreateWithNameInContext("festina", context);
-    ctx.function = LLVMAddFunction(ctx.module, FESTINA_MAIN,
-                                   LLVMFunctionType(LLVMVoidTypeInContext(context), NULL, 0, 0));
-    LLVMBasicBlockRef entry = LLVMAppendBasicBlockInContext(context, ctx.function, "entry");
-    LLVMBasicBlockRef body = LLVMAppendBasicBlockInContext(context, ctx.function, "body");
-    ctx.allocas = LLVMCreateBuilderInContext(context);
-    ctx.builder = LLVMCreateBuilderInContext(context);
-    LLVMPositionBuilderAtEnd(ctx.allocas, entry);
-    LLVMPositionBuilderAtEnd(ctx.builder, body);
+    if (!begin_function(&ctx, FESTINA_MAIN, concurrent, false)) {
+        LLVMDisposeModule(ctx.module);
+        free(ctx.slots);
+        free(ctx.cleared);
+        free(ctx.functions);
+        return NULL;
+    }
 
     for (ctx.index = 0; ctx.index < program->instruction_count; ctx.index++) {
         FnbInstruction instruction = fnb_instruction(program, ctx.index);
@@ -933,27 +1325,20 @@ LLVMModuleRef compile_program(LLVMContextRef context, const FnbProgram *program,
             release_temporaries(&ctx);
         }
     }
-
-    /* Text still assigned when the program ends is released (6.3). */
-    for (size_t i = 0; i < ctx.slot_capacity; i++) {
-        if (ctx.slots[i].id != 0 && ctx.slots[i].storage[FNB_TEXT] != NULL) {
-            CALL(&ctx, "festrt_text_free", nothing(&ctx), ctx.slots[i].storage[FNB_TEXT]);
-        }
-        /* Files still open when the program ends are closed (3.8). */
-        if (ctx.slots[i].id != 0 && ctx.slots[i].storage[FNB_FILE] != NULL) {
-            CALL(&ctx, "festrt_file_free", nothing(&ctx), ctx.slots[i].storage[FNB_FILE]);
-        }
+    /* The loader has seen every block closed, so only the main program is
+     * left; were one open, it is ended unstarted. */
+    while (ctx.function_count > 1) {
+        free(current(&ctx)->captures);
+        end_function(&ctx);
     }
-    LLVMBuildRetVoid(ctx.builder);
-    LLVMBuildBr(ctx.allocas, body);
+    end_function(&ctx);
     mark_noreturn(&ctx, "festrt_fail_overflow");
     mark_noreturn(&ctx, "festrt_fail_divide");
 
-    LLVMDisposeBuilder(ctx.builder);
-    LLVMDisposeBuilder(ctx.allocas);
     free(ctx.slots);
     free(ctx.cleared);
     free(ctx.frames);
+    free(ctx.functions);
     if (ctx.out_of_memory) {
         LLVMDisposeModule(ctx.module);
         return NULL;

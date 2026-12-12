@@ -912,6 +912,54 @@ Asked for: go ahead with environment variables.
 
 **Not covered.** `print from input`, the one input form still unbuilt. An environment variable inside a block quote, which the specification doesn't offer. Windows, where the environment is reached differently.
 
+419. BUILD STEP 18: NON-BLOCKING BLOCKS, WAIT FOR, LOCK AND UNLOCK
+
+Asked for: go ahead with non-blocking blocks; and, asked how a block should run in this first version, "Coroutines now, as the spec says".
+
+**What was built.** `without blocking start` … `end`, and the one-statement form; `wait for <label>`; `lock` and `unlock`, of one slot or several joined by `and`. Each block is a coroutine, and so is the main program of any program that has one. libfestrt keeps a queue of the contexts that are ready and resumes them one at a time, and a pool of threads does the file work of blocks. The rules of specification.md 3.15 are checked while transpiling and again by the loader.
+
+**Specification first.** These were written before any code: how blocks take turns, which slots a block may assign and free, who may wait for what, when two contexts can meet, the opcode numbers and operands, how .festl names a block, and every message.
+
+**How blocks take turns.** A block runs at once, on the starter's own thread, until it has to wait; then the starter carries on. From there each context runs until its own next wait. So no two contexts ever run at the same moment, and between two waits nothing is mixed in. A block waits for a file read or written by its path, for a lock another context holds, and for a block it waits for. Nothing else waits yet: file handles, input and the network are not built for it.
+
+**Locks are still required, though only one context runs at a time.** The owner's rule stands as written: a slot two contexts can use at the same time, where either changes it, is used only inside a lock. A context can be paused in the middle of several statements that belong together, and the lock is what keeps another context out until it is done. A lock held across a wait is kept.
+
+**When two contexts can meet** is worked out from the program's text. A block may be running from its `end` until its starter waits for it; a wait inside an `if` counts only there unless both parts wait; a block left running where a loop turns may be running through the whole loop, and more than once. The transpiler follows this the way it follows which slots are assigned, with the same code (`flow.c`), and keeps for each block the stretches of its starter's instructions through which it may be running. A use needs a lock when it can meet a use that changes the slot, or changes it and can meet any use.
+
+**One implementation of the rules.** `contexts.c` reads instructions, so phase 2 and the loader share it, and a .fnb file made by hand is held to the same rules as source. Phase 1 has no instructions, so after it has written .festl for a program with any of these statements it runs phase 2 over that text as a check, with the program's names, and the errors read `$total …` and name the .fest line. Those errors therefore come after phase 1's own, once those are fixed.
+
+**Points the specification left open, and the reading taken.** Each is written into specification.md; any can be changed.
+
+- A slot assigned inside a block is that run's own, and must be freed or cleared before the block ends. A block can read and set a slot from outside, but not free, clear or assign it.
+- A slot can't be freed or cleared while a block that uses it may be running.
+- Only the context that started a block can wait for it, after the line that starts it, and not while holding a lock. `wait for` a block started in a loop waits for every run so far.
+- A context waits for the blocks it started before it ends, the main program included, as 3.15 already said of the main program.
+- Labels of non-blocking blocks are unique in the whole program, since `wait for` finds a block by its label alone.
+- .festl keeps the label of a non-blocking block, on `start`, `end` and `wait for`. FNB keeps none: WAIT holds the index of the block's NONBLOCKING instruction. Reverse transpiling makes labels up, `block_1` for the first non-blocking block and so on, and only for blocks something waits for.
+- `lock` takes all its slots or none, and those waiting get theirs in the order they asked. `unlock` may give back some of the slots and leave the rest for later.
+- A lock taken inside an `if` part, a loop or a block is given back before that part ends, and one taken outside isn't given back inside. That is the checkable form of "an unlock on every path".
+- A one-statement `without blocking` can't follow `then`, `do` or `else` on the same line; it goes in a block there. This was already the first-word rule.
+- Inside a block, a file read or written by its path doesn't hold up other contexts. In the main program it does, as before, since nothing in 3.15 says the main program's own statements become non-blocking.
+
+**FNB.** Concurrency is family 0x0C: NONBLOCKING 1, closed by END, with no operands; WAIT 2, one operand; LOCK 3 and UNLOCK 4, one or more slots. The earlier text spoke of a flag bit choosing the non-blocking form of each I/O opcode. None is needed: whether an instruction is inside a block says it, so the same bytes mean the same thing and reverse transpiling stays exact.
+
+**How it is compiled.** Each block is a function of its own, marked for LLVM's coroutine passes, which the O2 pipeline already runs. Its slots live in its frame, which libfestrt allocates. A block reaches a slot of a context around it through a pointer; which ones it needs is found while its body is compiled, and its starter hands them over in an array when it starts the block. A program with no concurrency opcode compiles exactly as it did: the benchmarks are unchanged (collatz 494 against 668 ms, pi 317 against 316).
+
+**The runtime.** A context is a record of its coroutine, its starter, and how many runs of each block it has started that haven't ended. A lock is an entry in a list of held slots, each known by its address. The file pool starts a thread when there is more work out than threads, up to the processor's cores and at most 64, and is stopped when the program ends. It writes a copy of the text, so a slot is never touched by a second thread. If no thread can be started, the work is done on the spot. When nothing is ready and no file work is out, the program stops with `the program is waiting for something that can never happen.`
+
+**No new dependency.** The pool uses POSIX threads, which are part of the system's C library, as the file calls are. Native executables are now linked with `-pthread`.
+
+**Found while building.**
+
+- A loop's test wasn't counted as part of the loop, so a test that read a slot a block in the loop changes passed without a lock. Found by a test written for it; fixed.
+- A block inside a block that is waited for in each turn of a loop was taken to run many times at once, which asked for locks that weren't needed. Found by planting a fault and seeing no test fail; a test was added and it is right now.
+- `unlock` looked at every waiting context each time. 65,561 runs of one block waiting for one lock took more than 30 seconds; now it stops once nothing more can be handed out, and the same program takes 2.3 seconds.
+- `print one wrote its file`, `set $text to first` and `print the program goes on` are refused as values that can't be transpiled yet, because `file`, `first` and `the` are words of the language. Unquoted text that happens to hold such a word reads badly as an error; noted in todo.md.
+
+**Checked.** 3,468 unit checks and 64 cases pass with gcc 13 under the address and undefined-behaviour sanitizers, and with clang 18. Eleven new cases; the six that run do so from .fest, from .fnb, as a native executable, and through .festl and back to the same bytes. gcc's analyzer with `-Wall -Wextra -Wconversion -Wshadow -Werror` is clean at -O1 and -O2. Under valgrind the compiled `background`, `background_many` and `background_locks` programs leave no leak and no error, and helgrind and drd report nothing; each also gave the same output 40 times in a row. Fifteen planted faults, in the rules, the loader, the code generator and the runtime, were each caught by a test, after the one test mentioned above was added. 9,376 copies of two compiled programs with one byte changed were run and written back as .festl: none crashed in festina. 34 used memory without end: 6, run with no limit, were stopped by the operating system, and 28, run under a 3 GB limit, stopped with `out of memory.` 11 ran past 30 seconds. The six of these that were read back as .festl were all loops whose bound or step the change had altered.
+
+**Not covered.** `the program is waiting for something that can never happen.` can't be reached by a program that passes the checks, so only the planted faults showed it. The pool's fall-back when no thread can be started has no test. A loop that starts blocks without waiting for them has nothing to hold it back, and uses memory until it runs out. `festina doctor` doesn't try a non-blocking block. Windows has no POSIX threads. `attempt` and `on error` are not built, so a failure in a block always stops the program.
+
 ## Questions settled while the specification was drafted
 
 Every question raised during drafting, by topic, with where its answer lives in specification.md.

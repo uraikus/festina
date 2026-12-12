@@ -1,0 +1,14 @@
+assign $a as text
+assign $b as text
+without blocking start Copy
+    lock $a and $b
+    set $b to $a
+    unlock $a and $b
+    without blocking print $a
+end copy
+if $a equals '' then start
+    wait for COPY
+end
+without blocking start
+    print $a
+end

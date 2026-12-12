@@ -1,0 +1,56 @@
+comment a slot two contexts can use at once, where either changes it, needs a lock
+assign $total as an integer
+assign $seen as an integer
+assign $text as text
+set $total to 1
+without blocking start counter
+    add 1 to $total
+    print $seen
+    print $text
+end counter
+print $total
+set $seen to 2
+print $text
+wait for counter
+print $total
+set $seen to 3
+
+comment a block started in a loop can meet another run of itself
+assign $n as an integer
+while $n less than 3 do start
+    without blocking start worker
+        add 1 to $total
+        print $seen
+    end worker
+    add 1 to $n
+end
+print $n
+wait for worker
+add 1 to $total
+
+comment two blocks the program starts can meet each other, and a block inside one
+without blocking start first
+    add 1 to $n
+end first
+without blocking start second
+    without blocking start inner
+        print $n
+    end inner
+end second
+wait for first
+without blocking start third
+    add 1 to $n
+end third
+wait for second
+wait for third
+
+comment a slot can't be freed while a block that uses it may be running
+without blocking start reader
+    print $text
+end reader
+free $text
+wait for reader
+free $seen
+
+comment a lock the program never gives back
+lock $total

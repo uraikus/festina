@@ -40,7 +40,11 @@
     F(festrt_print_integer) F(festrt_print_decimal) F(festrt_print_boolean)              \
     F(festrt_text_to_integer) F(festrt_text_to_decimal) F(festrt_text_to_boolean)        \
     F(festrt_decimal_to_integer) F(festrt_read_input_text) F(festrt_read_input_integer)  \
-    F(festrt_read_input_decimal) F(festrt_read_input_boolean)
+    F(festrt_read_input_decimal) F(festrt_read_input_boolean)                           \
+    F(festrt_frame_alloc) F(festrt_frame_free) F(festrt_context_start)                   \
+    F(festrt_context_end) F(festrt_wait) F(festrt_wait_all) F(festrt_lock)               \
+    F(festrt_unlock) F(festrt_path_read_start) F(festrt_path_read_finish)                \
+    F(festrt_path_write_start) F(festrt_path_write_finish)
 
 static char *copy_text(const char *text)
 {
@@ -383,8 +387,9 @@ static bool link_executable(const char *object, const char *library, const char 
         return false;
     }
     if (child == 0) {
-        char *arguments[] = {"cc", (char *)(uintptr_t)object, (char *)(uintptr_t)library, "-lm",
-                             "-o", (char *)(uintptr_t)output, NULL};
+        /* -pthread: libfestrt's file pool uses the system's threads. */
+        char *arguments[] = {"cc",  (char *)(uintptr_t)object, (char *)(uintptr_t)library, "-lm",
+                             "-pthread", "-o", (char *)(uintptr_t)output, NULL};
         execvp("cc", arguments);
         _exit(127);
     }

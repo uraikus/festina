@@ -1,0 +1,82 @@
+/* Contexts: the main program and each non-blocking block, and the rules
+ * that keep them apart (specification.md 3.15). Phase 2 and the loader feed
+ * a program's instructions through one of these in order, and get back
+ * every `wait for`, `lock` and `unlock` that breaks a rule, and every use
+ * of a shared slot that needs a lock and has none. */
+#ifndef FESTINA_CONTEXTS_H
+#define FESTINA_CONTEXTS_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "flow.h"
+
+typedef enum {
+    CONTEXT_WAIT_UNKNOWN,    /* WAIT names no NONBLOCKING instruction above it */
+    CONTEXT_WAIT_OTHER,      /* the block was started by another context, or
+                                is the one the WAIT is inside; `other_index`
+                                is the block's NONBLOCKING instruction */
+    CONTEXT_WAIT_LOCKED,     /* a wait while `slot` is locked */
+    CONTEXT_LOCK_HELD,       /* a lock while `slot` is held; `other_slot` is
+                                the first slot it asks for */
+    CONTEXT_LOCK_TWICE,      /* `slot` is named twice in one lock */
+    CONTEXT_UNLOCK_NOT_HELD, /* `slot` isn't locked there */
+    CONTEXT_UNLOCK_OUTSIDE,  /* `slot` was locked outside the `if` or loop that
+                                unlocks it */
+    CONTEXT_LOCK_LEFT,       /* `slot` is still locked where a block ends */
+    CONTEXT_LOCK_NEVER,      /* `slot`, locked at `index`, is held when the
+                                program ends */
+    CONTEXT_NEEDS_LOCK,      /* a use of `slot` another context can meet,
+                                outside a lock */
+    CONTEXT_FREED_IN_USE     /* `slot` is freed while a block that uses it
+                                may be running */
+} ContextProblem;
+
+typedef void (*ContextReport)(void *context, ContextProblem problem, size_t index,
+                              uint32_t slot, uint32_t other_slot, size_t other_index);
+
+typedef struct ContextBlock ContextBlock;
+typedef struct ContextFrame ContextFrame;
+typedef struct ContextUse ContextUse;
+
+typedef struct {
+    ContextReport report;
+    void *report_context;
+    size_t now; /* the instruction being read */
+
+    ContextBlock *blocks; /* every non-blocking block, in the order they start */
+    size_t block_count, block_capacity;
+    ContextFrame *frames; /* the contexts that are open; the first is the main program */
+    size_t frame_count, frame_capacity;
+    uint32_t *held; /* the slots each open context has locked, innermost last */
+    size_t held_count, held_capacity;
+    size_t *opened; /* where each open `if` and loop starts */
+    bool *loops;    /* and whether it is a loop */
+    size_t open_count, open_capacity;
+    ContextUse *uses;
+    size_t use_count, use_capacity;
+
+    Flow running; /* which of the current context's blocks may be running */
+    Flow owners;  /* the context each assigned slot belongs to */
+    uint32_t *pending; /* blocks whose state a closing loop changed */
+    size_t pending_count, pending_capacity;
+    bool used; /* a concurrency instruction has been read */
+    bool out_of_memory;
+} Contexts;
+
+void contexts_init(Contexts *contexts, ContextReport report, void *report_context);
+void contexts_free(Contexts *contexts);
+
+/* Reads instruction `index`. The caller has checked its operands. */
+void contexts_instruction(Contexts *contexts, size_t index, uint16_t opcode, uint16_t flags,
+                          const uint64_t *operands, size_t count);
+
+/* Reports what can only be known once every instruction has been read:
+ * `count` is how many there were. */
+void contexts_finish(Contexts *contexts, size_t count);
+
+/* Whether any instruction read so far was a concurrency one. */
+bool contexts_used(const Contexts *contexts);
+
+#endif

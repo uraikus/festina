@@ -19,6 +19,8 @@ struct FlowChange {
 
 struct FlowFrame {
     bool loop;
+    bool block;     /* a non-blocking block, which is also `loop` */
+    uint32_t outer; /* block: the non-blocking block around it */
     bool has_else;
     size_t log_mark;   /* the log's length when this part opened */
     size_t saved_mark; /* the saved states' length when the block opened */
@@ -116,7 +118,7 @@ static FlowEntry *entry_of(Flow *flow, uint32_t slot)
 FlowState flow_get(const Flow *flow, uint32_t slot)
 {
     const FlowEntry *entry = find(flow, slot);
-    FlowState none = {FLOW_NONE, 0};
+    FlowState none = {FLOW_NONE, 0, 0};
     return entry != NULL ? entry->state : none;
 }
 
@@ -133,9 +135,13 @@ static void record(Flow *flow, FlowChange **items, size_t *count, size_t *capaci
 void flow_set(Flow *flow, uint32_t slot, FlowStatus status, uint32_t tag)
 {
     FlowEntry *entry = entry_of(flow, slot);
-    FlowState state = {status, status == FLOW_LIVE ? tag : 0};
+    FlowState state = {status, status == FLOW_LIVE ? tag : 0, 0};
     if (entry == NULL || same(entry->state, state)) {
         return;
+    }
+    /* A slot belongs to the block that assigned it until it is freed. */
+    if (status != FLOW_NONE) {
+        state.owner = entry->state.status != FLOW_NONE ? entry->state.owner : flow->block;
     }
     if (flow->frame_count > 0) {
         record(flow, &flow->log, &flow->log_count, &flow->log_capacity, slot, entry->state);
@@ -160,6 +166,8 @@ static void open(Flow *flow, bool loop)
              sizeof *flow->frames)) {
         FlowFrame *frame = &flow->frames[flow->frame_count++];
         frame->loop = loop;
+        frame->block = false;
+        frame->outer = 0;
         frame->has_else = false;
         frame->log_mark = flow->log_count;
         frame->saved_mark = flow->saved_count;
@@ -174,6 +182,23 @@ void flow_if(Flow *flow)
 void flow_while(Flow *flow)
 {
     open(flow, true);
+}
+
+void flow_block(Flow *flow)
+{
+    size_t depth = flow->frame_count;
+    open(flow, true);
+    if (flow->frame_count > depth) {
+        flow->frames[depth].block = true;
+        flow->frames[depth].outer = flow->block;
+        flow->block = ++flow->blocks;
+    }
+}
+
+bool flow_owned(const Flow *flow, uint32_t slot)
+{
+    FlowState state = flow_get(flow, slot);
+    return state.status == FLOW_NONE || state.owner == flow->block;
 }
 
 static void touch(Flow *flow, FlowEntry *entry)
@@ -232,7 +257,7 @@ void flow_else(Flow *flow, const FlowHandler *handler)
 static FlowState merge(const FlowHandler *handler, uint32_t slot, FlowState first,
                        FlowState second)
 {
-    FlowState maybe = {FLOW_MAYBE, 0};
+    FlowState maybe = {FLOW_MAYBE, 0, first.status != FLOW_NONE ? first.owner : second.owner};
     if (first.status == FLOW_NONE && second.status == FLOW_NONE) {
         return second;
     }
@@ -269,9 +294,12 @@ void flow_end(Flow *flow, const FlowHandler *handler)
     FlowFrame frame = flow->frames[--flow->frame_count];
     gather(flow, frame.log_mark);
 
+    if (frame.block) {
+        flow->block = frame.outer;
+    }
     if (frame.loop) {
-        /* The body may run any number of times, so it must leave every slot
-         * as it found it. */
+        /* The body may run any number of times, or at any time, so it must
+         * leave every slot as it found it. */
         for (size_t i = 0; i < flow->touched_count; i++) {
             FlowEntry *entry = find(flow, flow->touched[i]);
             if (entry == NULL) {
@@ -291,7 +319,13 @@ void flow_end(Flow *flow, const FlowHandler *handler)
                             : before.status == FLOW_LIVE && after.status == FLOW_NONE
                                   ? FLOW_LOOP_FREED
                                   : FLOW_LOOP_MAYBE;
-                    handler->problem(handler->context, problem, entry->slot, 0, 0);
+                    if (frame.block) {
+                        problem = problem == FLOW_LOOP_ASSIGNED ? FLOW_BLOCK_ASSIGNED
+                                  : problem == FLOW_LOOP_FREED  ? FLOW_BLOCK_FREED
+                                                                : FLOW_BLOCK_MAYBE;
+                    }
+                    handler->problem(handler->context, problem, entry->slot,
+                                     (uint32_t)before.status, (uint32_t)after.status);
                 }
             }
             settle(flow, handler, entry, before);

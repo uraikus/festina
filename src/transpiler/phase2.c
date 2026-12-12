@@ -8,6 +8,7 @@
 
 #include "blocks.h"
 #include "first_word.h"
+#include "contexts.h"
 #include "flow.h"
 #include "fnb.h"
 #include "lexer.h"
@@ -56,6 +57,14 @@ typedef struct {
      * open it (5.6). Handles that meet where branches join share a parent. */
     struct FileHandle *handles;
     size_t handle_count, handle_capacity;
+    /* The contexts the program runs in, and what they may not do (3.15). */
+    Contexts contexts;
+    /* The label of every non-blocking block read so far. */
+    struct BlockLabel *labels;
+    size_t label_count, label_capacity;
+    /* The names phase 1 gave the slots, so errors can use them; NULL when
+     * the text was written as .festl. */
+    const VariableRegistry *names;
     bool out_of_memory;
     /* The line being read. */
     const char *line;
@@ -63,6 +72,12 @@ typedef struct {
     size_t count;
     size_t line_number;
 } Phase2;
+
+struct BlockLabel {
+    char label[64];     /* lowercase */
+    size_t instruction; /* the block's NONBLOCKING */
+    size_t line;        /* where it starts, in the source's own numbers */
+};
 
 struct FileHandle {
     size_t parent;      /* itself, or a handle it was joined with */
@@ -88,6 +103,27 @@ static void error(Phase2 *p, const char *format, ...)
         line = p->line_map[line - 1];
     }
     diagnostics_add(p->out, p->file, line, "%s", message);
+}
+
+/* Adds one instruction, and shows it to the context rules. */
+static void emit(Phase2 *p, uint16_t opcode, uint16_t flags, const uint64_t *operands,
+                 size_t count)
+{
+    size_t index = fnb_instruction_count(&p->writer);
+    fnb_emit(&p->writer, opcode, flags, operands, count);
+    contexts_instruction(&p->contexts, index, opcode, flags, operands, count);
+}
+
+/* A slot as the source wrote it: `$name` when phase 1 named it. */
+static const char *slot_text(const Phase2 *p, uint32_t slot, char *buffer, size_t size)
+{
+    const Variable *variable = p->names != NULL ? variables_find_id(p->names, slot) : NULL;
+    if (variable != NULL) {
+        snprintf(buffer, size, "$%s", variable->name);
+    } else {
+        snprintf(buffer, size, "memory %lu", (unsigned long)slot);
+    }
+    return buffer;
 }
 
 static void not_yet(Phase2 *p, const char *what)
@@ -170,13 +206,13 @@ static unsigned code_of(SlotType type)
 
 static void emit1(Phase2 *p, unsigned opcode, unsigned flags, uint64_t a)
 {
-    fnb_emit(&p->writer, (uint16_t)opcode, (uint16_t)flags, &a, 1);
+    emit(p, (uint16_t)opcode, (uint16_t)flags, &a, 1);
 }
 
 static void emit2(Phase2 *p, unsigned opcode, unsigned flags, uint64_t a, uint64_t b)
 {
     uint64_t operands[2] = {a, b};
-    fnb_emit(&p->writer, (uint16_t)opcode, (uint16_t)flags, operands, 2);
+    emit(p, (uint16_t)opcode, (uint16_t)flags, operands, 2);
 }
 
 static void mismatch(Phase2 *p, uint32_t slot, SlotType type, const char *received)
@@ -558,7 +594,7 @@ static void emit_block_quote(Phase2 *p, uint32_t target, const Operands *parts)
     for (size_t i = 0; i < parts->count; i++) {
         push(p, &all, parts->items[i]);
     }
-    fnb_emit(&p->writer, target != 0 ? OP_MEMORY_SET_TEXT_PARTS : OP_PRINT_TEXT_PARTS, 0,
+    emit(p, target != 0 ? OP_MEMORY_SET_TEXT_PARTS : OP_PRINT_TEXT_PARTS, 0,
              all.items, all.count);
     free(all.items);
 }
@@ -887,8 +923,127 @@ static void statement_release(Phase2 *p, Keyword verb)
     if (!live_type(p, slot, &type)) {
         return;
     }
+    if (!flow_owned(&p->flow, slot)) {
+        char name[128];
+        error(p, "%s was assigned outside this block, so it can't be freed or assigned again "
+                 "inside it.",
+              slot_text(p, slot, name, sizeof name));
+        return;
+    }
     flow_set(&p->flow, slot, FLOW_NONE, 0);
     emit1(p, verb == KW_FREE ? OP_MEMORY_FREE : OP_MEMORY_CLEAR, 0, slot);
+}
+
+/* The label in tokens[at], in lowercase. */
+static void read_label(const Phase2 *p, const Token *token, char label[64])
+{
+    size_t length = token->length < 63 ? token->length : 63;
+    for (size_t i = 0; i < length; i++) {
+        char c = p->line[token->start + i];
+        label[i] = (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
+    }
+    label[length] = '\0';
+}
+
+static const struct BlockLabel *find_label(const Phase2 *p, const char *label)
+{
+    for (size_t i = 0; i < p->label_count; i++) {
+        if (strcmp(p->labels[i].label, label) == 0) {
+            return &p->labels[i];
+        }
+    }
+    return NULL;
+}
+
+/* The line an error names for .festl line `line`. */
+static size_t source_line(const Phase2 *p, size_t line)
+{
+    return p->line_map != NULL && line >= 1 && line <= p->line_count ? p->line_map[line - 1]
+                                                                    : line;
+}
+
+/* `without blocking`, whose label, if it has one, is tokens[from]. */
+static void open_nonblocking(Phase2 *p, const Token *tokens, size_t from, size_t to)
+{
+    size_t instruction = fnb_instruction_count(&p->writer);
+    if (from < to) {
+        char label[64];
+        read_label(p, &tokens[from], label);
+        const struct BlockLabel *earlier = find_label(p, label);
+        if (earlier != NULL) {
+            error(p, "the label \"%s\" is already used by the non-blocking block on line %lu.",
+                  label, (unsigned long)earlier->line);
+        } else {
+            if (p->label_count == p->label_capacity) {
+                size_t capacity = p->label_capacity ? p->label_capacity * 2 : 8;
+                struct BlockLabel *labels = realloc(p->labels, capacity * sizeof *labels);
+                if (labels == NULL) {
+                    p->out_of_memory = true;
+                    return;
+                }
+                p->labels = labels;
+                p->label_capacity = capacity;
+            }
+            struct BlockLabel *made = &p->labels[p->label_count++];
+            memcpy(made->label, label, sizeof made->label);
+            made->instruction = instruction;
+            made->line = source_line(p, p->line_number);
+        }
+    }
+    emit(p, OP_NONBLOCKING, 0, NULL, 0);
+    flow_block(&p->flow);
+}
+
+static void statement_wait(Phase2 *p)
+{
+    if (p->count != 3 || p->tokens[2].kind != TOKEN_WORD) {
+        error(p, "\"wait for\" needs the label of one non-blocking block.");
+        return;
+    }
+    char label[64];
+    read_label(p, &p->tokens[2], label);
+    const struct BlockLabel *block = find_label(p, label);
+    if (block == NULL) {
+        error(p, "no non-blocking block labeled \"%s\" starts above this line.", label);
+        return;
+    }
+    emit1(p, OP_WAIT, 0, block->instruction);
+}
+
+static void statement_lock(Phase2 *p, Keyword verb)
+{
+    Operands slots = {NULL, 0, 0};
+    size_t at = 1;
+    bool ok = true;
+    for (;;) {
+        uint32_t slot;
+        SlotType type;
+        if (!slot_at(p, at, &slot)) {
+            error(p, "\"%s\" needs a slot, or slots joined by \"and\".", keyword_text(verb));
+            ok = false;
+            break;
+        }
+        if (!live_type(p, slot, &type) || !push(p, &slots, slot)) {
+            ok = false;
+            break;
+        }
+        at += 2;
+        if (at == p->count) {
+            break;
+        }
+        if (!word_at(p, at, "and")) {
+            error(p, "\"%s\" needs a slot, or slots joined by \"and\".", keyword_text(verb));
+            ok = false;
+            break;
+        }
+        at++;
+    }
+    if (ok && slots.count > UINT16_MAX) {
+        error(p, "\"%s\" can't take this many slots.", keyword_text(verb));
+    } else if (ok) {
+        emit(p, verb == KW_LOCK ? OP_LOCK : OP_UNLOCK, 0, slots.items, slots.count);
+    }
+    free(slots.items);
 }
 
 /* Reads one side of a comparison: its type, and whether it is a constant. */
@@ -1056,7 +1211,7 @@ static void emit_condition(Phase2 *p, unsigned opcode, size_t from, size_t to)
              push(p, &operands, right_operand);
     } while (ok && term.more);
     if (ok) {
-        fnb_emit(&p->writer, (uint16_t)opcode, 0, operands.items, operands.count);
+        emit(p, (uint16_t)opcode, 0, operands.items, operands.count);
     }
     free(operands.items);
 }
@@ -1067,6 +1222,7 @@ static void state_problem(void *context, FlowProblem problem, uint32_t slot, uin
 {
     Phase2 *p = context;
     unsigned long number = slot;
+    char name[128];
     switch (problem) {
     case FLOW_CONFLICT:
         if ((first & 0xFF) == TYPE_FILE && (second & 0xFF) == TYPE_FILE) {
@@ -1092,6 +1248,81 @@ static void state_problem(void *context, FlowProblem problem, uint32_t slot, uin
         break;
     case FLOW_LOOP_MAYBE:
         error(p, "memory %lu might not be assigned when the loop repeats.", number);
+        break;
+    case FLOW_BLOCK_ASSIGNED:
+        error(p, "%s is assigned inside the block but not freed before it ends.",
+              slot_text(p, slot, name, sizeof name));
+        break;
+    case FLOW_BLOCK_FREED:
+        error(p, "%s was assigned outside this block, so it can't be freed or assigned again "
+                 "inside it.",
+              slot_text(p, slot, name, sizeof name));
+        break;
+    case FLOW_BLOCK_MAYBE:
+        error(p, "%s might not be assigned when the block ends.",
+              slot_text(p, slot, name, sizeof name));
+        break;
+    }
+}
+
+/* A rule about contexts was broken (3.15). */
+static void context_problem(void *context, ContextProblem problem, size_t index, uint32_t slot,
+                            uint32_t other_slot, size_t other_index)
+{
+    Phase2 *p = context;
+    char name[128], other[128];
+    size_t line = index < p->writer.line_count ? p->writer.lines[index] : p->writer.current_line;
+    slot_text(p, slot, name, sizeof name);
+    slot_text(p, other_slot, other, sizeof other);
+    switch (problem) {
+    case CONTEXT_WAIT_UNKNOWN:
+        break; /* `wait for` only ever names a block it has found */
+    case CONTEXT_WAIT_OTHER: {
+        const char *label = "";
+        for (size_t i = 0; i < p->label_count; i++) {
+            if (p->labels[i].instruction == other_index) {
+                label = p->labels[i].label;
+            }
+        }
+        diagnostics_add(p->out, p->file, line,
+                        "only the context that started \"%s\" can wait for it.", label);
+        break;
+    }
+    case CONTEXT_WAIT_LOCKED:
+        diagnostics_add(p->out, p->file, line, "unlock %s before waiting for a block.", name);
+        break;
+    case CONTEXT_LOCK_HELD:
+        diagnostics_add(p->out, p->file, line,
+                        "unlock %s first, or lock both at once with \"lock %s and %s\".", name,
+                        name, other);
+        break;
+    case CONTEXT_LOCK_TWICE:
+        diagnostics_add(p->out, p->file, line, "%s is named twice.", name);
+        break;
+    case CONTEXT_UNLOCK_NOT_HELD:
+        diagnostics_add(p->out, p->file, line, "%s isn't locked here.", name);
+        break;
+    case CONTEXT_UNLOCK_OUTSIDE:
+        diagnostics_add(p->out, p->file, line,
+                        "%s was locked outside this block, so it must be unlocked outside it.",
+                        name);
+        break;
+    case CONTEXT_LOCK_LEFT:
+        diagnostics_add(p->out, p->file, line, "%s is still locked where this block ends.",
+                        name);
+        break;
+    case CONTEXT_LOCK_NEVER:
+        diagnostics_add(p->out, p->file, line, "%s is locked on line %lu and never unlocked.",
+                        name, (unsigned long)line);
+        break;
+    case CONTEXT_NEEDS_LOCK:
+        diagnostics_add(p->out, p->file, line,
+                        "%s can be used by another context at the same time, so lock it first.",
+                        name);
+        break;
+    case CONTEXT_FREED_IN_USE:
+        diagnostics_add(p->out, p->file, line,
+                        "a block that uses %s may still be running; wait for it first.", name);
         break;
     }
 }
@@ -1129,6 +1360,13 @@ static void compile_statement(Phase2 *p, LineReader *reader, TokenList *scratch)
     case KW_FREE:
     case KW_CLEAR:
         statement_release(p, match.keyword);
+        break;
+    case KW_WAIT_FOR:
+        statement_wait(p);
+        break;
+    case KW_LOCK:
+    case KW_UNLOCK:
+        statement_lock(p, match.keyword);
         break;
     default:
         not_yet(p, keyword_text(match.keyword));
@@ -1168,16 +1406,24 @@ static void compile_events(Phase2 *p, const BlockTracker *blocks, const Token *t
             flow_while(&p->flow);
             break;
         case BLOCK_ELSE:
-            fnb_emit(&p->writer, OP_ELSE, 0, NULL, 0);
+            emit(p, OP_ELSE, 0, NULL, 0);
             flow_else(&p->flow, &handler);
+            break;
+        case BLOCK_NONBLOCKING:
+            open_nonblocking(p, tokens, event->from, event->to);
             break;
         case BLOCK_CLOSE_IF:
         case BLOCK_CLOSE_WHILE:
-            fnb_emit(&p->writer, OP_END, 0, NULL, 0);
+        case BLOCK_CLOSE_NONBLOCKING: {
+            size_t written = p->writer.current_line;
             p->line_number = event->line; /* where the block ended */
+            p->writer.current_line = source_line(p, event->line);
+            emit(p, OP_END, 0, NULL, 0);
             flow_end(&p->flow, &handler);
             p->line_number = line_number;
+            p->writer.current_line = written;
             break;
+        }
         case BLOCK_OTHER:
             p->count = 1;
             compile_statement(p, reader, scratch);
@@ -1204,10 +1450,36 @@ bool transpile_phase2(const char *file, const char *festl, size_t length,
     return ok;
 }
 
+static bool run(const char *file, const char *festl, size_t length, const size_t *line_map,
+                size_t line_count, const VariableRegistry *names, uint8_t **fnb,
+                size_t *fnb_length, size_t **instruction_lines, Diagnostics *out);
+
 bool transpile_phase2_located(const char *file, const char *festl, size_t length,
                               const size_t *line_map, size_t line_count, uint8_t **fnb,
                               size_t *fnb_length, size_t **instruction_lines,
                               Diagnostics *out)
+{
+    return run(file, festl, length, line_map, line_count, NULL, fnb, fnb_length,
+               instruction_lines, out);
+}
+
+bool transpile_phase2_check(const char *file, const char *festl, size_t length,
+                            const size_t *line_map, size_t line_count,
+                            const VariableRegistry *names, Diagnostics *out)
+{
+    uint8_t *fnb = NULL;
+    size_t fnb_length = 0;
+    size_t *lines = NULL;
+    bool ok = run(file, festl, length, line_map, line_count, names, &fnb, &fnb_length, &lines,
+                  out);
+    free(fnb);
+    free(lines);
+    return ok;
+}
+
+static bool run(const char *file, const char *festl, size_t length, const size_t *line_map,
+                size_t line_count, const VariableRegistry *names, uint8_t **fnb,
+                size_t *fnb_length, size_t **instruction_lines, Diagnostics *out)
 {
     *fnb = NULL;
     *fnb_length = 0;
@@ -1220,8 +1492,10 @@ bool transpile_phase2_located(const char *file, const char *festl, size_t length
     p.line_map = line_map;
     p.line_count = line_count;
     p.out = out;
+    p.names = names;
     fnb_writer_init(&p.writer);
     flow_init(&p.flow);
+    contexts_init(&p.contexts, context_problem, &p);
 
     /* Text that phase 1 wrote already passed these checks, in its own
      * line numbers. */
@@ -1254,7 +1528,12 @@ bool transpile_phase2_located(const char *file, const char *festl, size_t length
         }
         blocks_finish(&blocks);
         compile_events(&p, &blocks, NULL, 0, &reader, &scratch);
-        if (blocks.out_of_memory || p.flow.out_of_memory) {
+        /* With other errors the instructions have gaps, and what the
+         * contexts' rules would say about the whole program means little. */
+        if (out->count == before) {
+            contexts_finish(&p.contexts, fnb_instruction_count(&p.writer));
+        }
+        if (blocks.out_of_memory || p.flow.out_of_memory || p.contexts.out_of_memory) {
             p.out_of_memory = true;
         }
         blocks_free(&blocks);
@@ -1267,6 +1546,8 @@ bool transpile_phase2_located(const char *file, const char *festl, size_t length
         fnb_set_flags(&p.writer, p.handles[i].instruction, p.handles[handle_root(&p, i)].uses);
     }
     free(p.handles);
+    free(p.labels);
+    contexts_free(&p.contexts);
     bool ok = out->count == before && !p.out_of_memory && !out->out_of_memory;
     if (ok && !fnb_finish(&p.writer, fnb, fnb_length)) {
         ok = false;

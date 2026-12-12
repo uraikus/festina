@@ -18,19 +18,26 @@ typedef enum { FLOW_NONE, FLOW_LIVE, FLOW_MAYBE } FlowStatus;
 typedef struct {
     FlowStatus status;
     uint32_t tag; /* for FLOW_LIVE */
+    uint32_t owner; /* the non-blocking block it was assigned in; 0 for none */
 } FlowState;
 
 typedef enum {
     FLOW_CONFLICT,      /* assigned on both paths, with different tags */
     FLOW_LOOP_ASSIGNED, /* assigned in a loop body and not freed by its end */
     FLOW_LOOP_FREED,    /* assigned before a loop and freed by its body's end */
-    FLOW_LOOP_MAYBE     /* its state at a loop body's end is uncertain */
+    FLOW_LOOP_MAYBE,    /* its state at a loop body's end is uncertain */
+    /* The same three where a non-blocking block ends (3.15). */
+    FLOW_BLOCK_ASSIGNED,
+    FLOW_BLOCK_FREED,
+    FLOW_BLOCK_MAYBE
 } FlowProblem;
 
 typedef struct {
     void *context;
     /* A problem where paths meet. For FLOW_CONFLICT, `first` is the earlier
-     * path's tag and `second` the later one's; the slot keeps `second`. */
+     * path's tag and `second` the later one's; the slot keeps `second`. For
+     * the others they are the slot's FlowStatus where the body began and
+     * where it ended. */
     void (*problem)(void *context, FlowProblem problem, uint32_t slot, uint32_t first,
                     uint32_t second);
     /* The slot's state changed where paths part or meet, rather than by
@@ -54,6 +61,8 @@ typedef struct {
     uint32_t *touched; /* scratch: the slots a closing block changed */
     size_t touched_count, touched_capacity;
     uint32_t stamp;
+    uint32_t block;  /* the innermost open non-blocking block; 0 for none */
+    uint32_t blocks; /* how many have been opened */
     bool out_of_memory;
 } Flow;
 
@@ -72,7 +81,13 @@ void flow_if(Flow *flow);
 /* The innermost block must be an `if` without an `else`. */
 void flow_else(Flow *flow, const FlowHandler *handler);
 void flow_while(Flow *flow);
-/* Closes the innermost block, an `if` or a loop. */
+/* Opens a non-blocking block. Like a loop's body, it must leave every slot
+ * as it found it. */
+void flow_block(Flow *flow);
+/* Whether the slot isn't assigned, or was assigned in the innermost open
+ * non-blocking block: only then may that block assign or free it. */
+bool flow_owned(const Flow *flow, uint32_t slot);
+/* Closes the innermost block: an `if`, a loop or a non-blocking block. */
 void flow_end(Flow *flow, const FlowHandler *handler);
 
 /* Calls `visit` for every slot that is or may be assigned. */

@@ -57,10 +57,10 @@ unset FESTINA_TEST_MISSING
 
 mkdir -p build
 # shellcheck disable=SC2086 # $flags is a list of flags
-$CC $flags src/transpiler/*.c src/runtime/*.c tests/*.c -o build/festina-tests -lm
+$CC $flags src/transpiler/*.c src/runtime/*.c tests/*.c -o build/festina-tests -lm -pthread
 # shellcheck disable=SC2086
 $CC $flags $llvm_flags src/transpiler/*.c src/runtime/*.c src/compiler/*.c src/main.c \
-    -o build/festina $llvm_libs -lm
+    -o build/festina $llvm_libs -lm -pthread
 # The runtime as a static library, which --compile links into executables.
 # It ships as users get it: optimized, and without the sanitizers.
 $CC -std=c11 -Wall -Wextra -Wpedantic -Werror -O2 -c src/runtime/festrt.c -o build/festrt.o

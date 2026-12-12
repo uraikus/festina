@@ -82,6 +82,13 @@ All notable changes to Festina are tracked here. Dates are in
   write-only, read-write or append-only to match how the program uses
   it. Failures name the file and the reason, such as
   `can't read notes.txt: it doesn't exist.`
+- **Non-blocking blocks** (decisions.md #419): `without blocking`
+  runs a statement or a block in the background, `wait for <label>`
+  waits for one, and `lock` and `unlock` guard the slots that contexts
+  share. A use of a shared slot outside a lock is an error before the
+  program runs, and so is a lock that isn't given back. Inside a block,
+  reading or writing a file by its path no longer holds up the rest of
+  the program.
 - **Environment variables** (decisions.md #418): `get <name> from env`
   wherever text is read, and the condition `env has <name>`. Names
   ignore case.

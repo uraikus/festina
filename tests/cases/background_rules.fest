@@ -1,0 +1,27 @@
+assign $a as text
+assign $b as text
+without blocking start one
+    print $a
+end one
+without blocking start one
+end one
+wait for two
+without blocking start outer
+    without blocking start inner
+    end inner
+    wait for outer
+end outer
+wait for inner
+lock $a
+lock $b
+wait for one
+unlock $b
+unlock $a
+lock $a and $a
+if $a equals '' then start
+    lock $a
+end
+lock $b
+if $a equals '' then unlock $b
+unlock $b
+lock $a

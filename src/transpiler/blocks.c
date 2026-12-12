@@ -7,7 +7,7 @@
 
 #include "registry.h"
 
-typedef enum { FRAME_IF, FRAME_ELSE, FRAME_WHILE, FRAME_OTHER } FrameKind;
+typedef enum { FRAME_IF, FRAME_ELSE, FRAME_WHILE, FRAME_NONBLOCKING, FRAME_OTHER } FrameKind;
 
 struct BlockFrame {
     FrameKind kind;
@@ -88,9 +88,10 @@ static void close_top(BlockTracker *t, size_t line)
             return;
         }
         event(t,
-              frame->kind == FRAME_WHILE   ? BLOCK_CLOSE_WHILE
-              : frame->kind == FRAME_OTHER ? BLOCK_CLOSE_OTHER
-                                           : BLOCK_CLOSE_IF,
+              frame->kind == FRAME_WHILE         ? BLOCK_CLOSE_WHILE
+              : frame->kind == FRAME_NONBLOCKING ? BLOCK_CLOSE_NONBLOCKING
+              : frame->kind == FRAME_OTHER       ? BLOCK_CLOSE_OTHER
+                                                 : BLOCK_CLOSE_IF,
               line, 0, 0, false);
         t->frame_count--;
         frame = top(t);
@@ -324,9 +325,18 @@ void blocks_line(BlockTracker *t, size_t line_number, const char *line, const To
     case KW_WHILE:
         open_condition(t, line_number, line, tokens, count, 0, false);
         break;
+    case KW_WITHOUT_BLOCKING: {
+        /* `start`, with a label or none, or one statement. */
+        size_t index = t->event_count;
+        bool labeled = count == 4 && token_is(line, &tokens[2], "start");
+        event(t, BLOCK_NONBLOCKING, line_number, labeled ? 3 : count, count, false);
+        if (push(t, FRAME_NONBLOCKING, line_number) != NULL) {
+            read_body(t, line_number, line, tokens, count, 2, index);
+        }
+        break;
+    }
     case KW_FOR_EACH:
     case KW_ATTEMPT:
-    case KW_WITHOUT_BLOCKING:
     case KW_ON: {
         /* Not compiled yet, but a block one of these opens still needs its
          * `end` to be matched. */

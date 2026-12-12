@@ -1,0 +1,11 @@
+comment a program waits for its blocks before it ends, and so does a block
+assign $t as text
+set $t to kept
+without blocking start outer
+    without blocking start inner
+        write $t to file background_end.txt
+        print inner done
+    end inner
+    print outer goes on
+end outer
+print last line

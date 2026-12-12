@@ -44,5 +44,6 @@ void test_runtime(void);
 void test_flow(void);
 void test_reverse(void);
 void test_blocks(void);
+void test_contexts(void);
 
 #endif
