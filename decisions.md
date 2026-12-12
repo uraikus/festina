@@ -1070,6 +1070,12 @@ Asked for: "Go ahead", to the next step of the build order.
 
 **Noticed again.** I wrote `print the route is done` in a test and it was refused, the third time in three steps that plain text starting with `the` has caught me. The message is clear now (#420), but people will write this often. One way out, for the owner to decide: treat text after `print` or `respond with` that starts with `the` as text unless the words after it name a request property.
 
+425. TEXT THAT STARTS WITH "THE" IS TEXT
+
+Asked for: "Go ahead", to the suggestion at the end of #424.
+
+`the` begins a request's property only in the exact forms of 3.16: `the path`, `the method` and the rest, `the <name> parameter` and `the <name> header`. Any other words after `the` are plain text, so `print the server is ready` prints that. Before, every value that started with `the` was refused as a kind of value not built yet. The forms `the` gets in later steps, such as a failure's details inside `on error`, join the list when they are built. Text that is exactly a property's words, as in `print the path` outside `on request`, is still an error, and single quotes still make it text.
+
 ## Questions settled while the specification was drafted
 
 Every question raised during drafting, by topic, with where its answer lives in specification.md.

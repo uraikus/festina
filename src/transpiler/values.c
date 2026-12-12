@@ -80,7 +80,6 @@ ValueShape value_shape(const VariableRegistry *registry, const char *line, const
         switch (match.keyword) {
         case KW_GET:
         case KW_INDEX:
-        case KW_THE:
         case KW_THIS:
         case KW_QUERY:
         case KW_UNSAFE_QUERY:

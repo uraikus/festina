@@ -25,9 +25,10 @@ All notable changes to Festina are tracked here. Dates are in
 - **Assigning a slot that is already assigned is an error**
   (decisions.md #410): free or clear it first.
 
-- A value that starts with a word of the language, such as
-  `print the program goes on`, now gets a message that names the word
-  and says to put text in single quotes (decisions.md #420).
+- Text that starts with `the`, such as `print the server is ready`, is
+  plain text unless the words name a request's property (decisions.md
+  #425). A value that starts with another word of the language whose
+  kind isn't built yet gets a message that names the word (#420).
 
 ### Added
 

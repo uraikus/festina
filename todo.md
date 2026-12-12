@@ -56,7 +56,6 @@ Open work in `src/compiler/` and `src/runtime/`:
 - **A handler that never ends** holds its connection for ever; there is no time limit on a request.
 - **Without tests.** The one-minute limit, a body near 16 MB, IPv6, running out of descriptors, and stopping while requests are in progress, which was tried by hand.
 - **When the request block is handed to the kit** has no test: it must be after the last route's block, which only shows when the main program pauses between the two.
-- **Text that starts with `the`.** `print the route is done` is refused, since `the` begins a request's property. Decide whether such text should read as text when the words after it name no property (decisions.md #424).
 - **Reasons.** Only the common http codes have their own words in the status line; the rest get their class, such as `Client Error`.
 
 ## Benchmarks

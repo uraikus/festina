@@ -492,7 +492,7 @@ end
 | `the address` | The client's IP address |
 | the port | The port the request arrived on, such as 8080 |
 
-Every property is text, and a missing header or parameter reads as empty text. `the` only works inside `on request` and `on route`, and inside `on error` for the failure's details (3.22); anywhere else it is a compile error. Convert with `set … from` when a number is needed, as in `set $id from the id parameter`.
+Every property is text, and a missing header or parameter reads as empty text. Only these exact forms are properties: any other words after `the`, as in `print the server is ready`, are plain text. `the` only works inside `on request` and `on route`, and inside `on error` for the failure's details (3.22); anywhere else it is a compile error. Convert with `set … from` when a number is needed, as in `set $id from the id parameter`.
 
 **Routes.** `on route <path> start` … `end` defines a block for requests whose path has a given shape, and `use route`, inside `on request`, hands the request to the route that matches:
 
@@ -1531,7 +1531,7 @@ report.fest, line 12: can't convert 'abc' to an integer.
 | `respond` without `with`, without a value, or `respond with file` without a path | `"respond" needs "with": a value, "status" and a number, or "file" and a path.`, `"respond with" needs a value.` or `"respond with file" needs a path.` |
 | A file slot after `respond with` | `$log is a file slot. To send a file, use "respond with file" and its path.` |
 | A header's name that isn't one plain word, or a value that isn't text | `"bad:name" can't be a header's name.` or `a header's value is text, but $rate is a decimal.` |
-| A value that starts with a word of the language that begins a kind of value not built yet | `"the" starts a kind of value that can't be transpiled yet. If it is meant as text, put the text in single quotes.` |
+| A value that starts with a word of the language that begins a kind of value not built yet | `"get" starts a kind of value that can't be transpiled yet. If it is meant as text, put the text in single quotes.` |
 | `input remains` with more beside it | `"input remains" takes nothing else.` |
 | A boolean compared by size | `booleans can only be compared with "equals" or "does not equal".` |
 
