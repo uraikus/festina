@@ -1,0 +1,33 @@
+comment a server that keeps its notes in an SQLite database
+connect to sqlite serve_sqlite.db
+query drop table if exists notes
+query create table notes (id integer primary key, body text)
+open port get FESTINA_TEST_HTTP_PORT from env
+
+on request start
+    if the method equals 'POST' then start
+        assign $text as text
+        set $text to the body
+        assign $made as a group of things
+        set $made from query insert into notes (body) values ($text) returning id
+        respond with $made
+        free $made
+        free $text
+    end
+    else if the method equals 'DELETE' then start
+        assign $n as an integer
+        assign $id as text
+        set $id to the path
+        query delete from notes where '/' || id = $id
+        set $n to changed rows
+        respond with $n
+        free $id
+        free $n
+    end
+    else start
+        assign $all as a group of things
+        set $all from query select id, body from notes order by id
+        respond with $all
+        free $all
+    end
+end

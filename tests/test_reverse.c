@@ -396,9 +396,42 @@ static void unwritable_property(void)
               "app.fnb, instruction 1: its text can't be written in .festl.");
 }
 
+/* A query keeps its SQL on one line, which trims its ends, so SQL with a
+ * line break, with a space at either end, or with nothing in it is not
+ * something .festl can spell. */
+static void unwritable_query(const char *sql, size_t length, int rows)
+{
+    uint64_t operands[3];
+    fnb_writer_init(&writer);
+    operands[0] = 1;
+    fnb_emit(&writer, OP_MEMORY_ASSIGN + FNB_GROUP, (unsigned)FNB_THING << FNB_GROUP_ITEM_SHIFT,
+             operands, 1);
+    operands[1] = FNB_PART_CONSTANT;
+    operands[2] = fnb_text(&writer, sql, length);
+    if (rows) {
+        fnb_emit(&writer, OP_QUERY_ROWS, 0, operands, 3);
+    } else {
+        fnb_emit(&writer, OP_UNSAFE_QUERY, 0, operands + 1, 2);
+    }
+    load_and_reverse(1);
+    CHECK(festl == NULL && diagnostics.count == 1);
+    CHECK_STR(diagnostics.count == 1 ? diagnostics.items[0] : "",
+              "app.fnb, instruction 1: its text can't be written in .festl.");
+}
+
 static void text_festl_cannot_write(void)
 {
     unwritable_property();
+    for (int rows = 0; rows < 2; rows++) {
+        unwritable_query("select 1\nfrom t", 15, rows);
+        unwritable_query(" select 1", 9, rows);
+        unwritable_query("\tselect 1", 9, rows);
+        unwritable_query("select 1 ", 9, rows);
+        unwritable_query("select 1\t", 9, rows);
+        unwritable_query("select 1\r", 9, rows);
+        unwritable_query("", 0, rows);
+        unwritable_query("select 'it", 10, rows);
+    }
     unwritable("first\nend quote", 15, 0);     /* a line that would close the quote */
     unwritable("first\n  End   Quote  ", 21, 0);
     unwritable("first\r\nsecond", 13, 0);      /* a carriage return a line would lose */

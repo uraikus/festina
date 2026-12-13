@@ -49,5 +49,6 @@ void test_http(void);
 void test_groups(void);
 void test_things(void);
 void test_json(void);
+void test_sqlite(void);
 
 #endif

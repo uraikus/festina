@@ -32,6 +32,13 @@ All notable changes to Festina are tracked here. Dates are in
 
 ### Added
 
+- **SQLite** (decisions.md #430). `connect to sqlite app.db` opens a
+  database file, `query` runs SQL with each `$name` sent as a value
+  beside it, `set $users from query …` gives the rows as a group of
+  things, `unsafe query` pastes its values in, and `changed rows` says
+  how many rows the last query changed. The sqlite kit is a third
+  static library and holds SQLite's own, so building Festina now needs
+  `libsqlite3-dev` and running a program needs nothing.
 - **Reading and writing JSON** (decisions.md #429). `set $user from
   $text` reads a JSON object into a thing and `set $users from $text`
   an array into a group; `set $text from $user` writes it back, and

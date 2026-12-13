@@ -1,0 +1,49 @@
+HTTP/1.1 200 OK
+connection: keep-alive
+content-length: 2
+content-type: application/json
+
+[]
+--
+HTTP/1.1 200 OK
+connection: keep-alive
+content-length: 10
+content-type: application/json
+
+[{"id":1}]
+--
+HTTP/1.1 200 OK
+connection: keep-alive
+content-length: 10
+content-type: application/json
+
+[{"id":2}]
+--
+HTTP/1.1 200 OK
+connection: keep-alive
+content-length: 74
+content-type: application/json
+
+[{"id":1,"body":"first"},{"id":2,"body":"x'); drop table notes; -- {$a}"}]
+--
+HTTP/1.1 200 OK
+connection: keep-alive
+content-length: 1
+content-type: text/plain; charset=utf-8
+
+1
+--
+HTTP/1.1 200 OK
+connection: keep-alive
+content-length: 1
+content-type: text/plain; charset=utf-8
+
+0
+--
+HTTP/1.1 200 OK
+connection: keep-alive
+content-length: 50
+content-type: application/json
+
+[{"id":2,"body":"x'); drop table notes; -- {$a}"}]
+--

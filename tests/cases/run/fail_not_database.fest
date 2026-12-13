@@ -1,0 +1,2 @@
+print before
+connect to sqlite fail_not_database.fest

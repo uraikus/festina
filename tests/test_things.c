@@ -851,6 +851,147 @@ static void groups_of_things(void)
     festrt_text_free(&text);
 }
 
+/* Databases (specification.md 3.18): the statements through each pass. */
+static void databases(void)
+{
+#define ROWS "assign $rows as a group of things\nassign $name as text\n"
+#define LITERAL_ROWS "assign memory 1 as a group of things\nassign memory 2 as text\n"
+    /* A slot with no type yet takes a query's: a group of things, and
+     * `changed rows` an integer. */
+    gives("assign $rows\nassign $n\nset $rows from query select 1\nset $n to changed rows\n",
+          "assign memory 1 as a group of things\nassign memory 2 as an integer\n"
+          "set memory 1 from query select 1\nset memory 2 to changed rows\n");
+    /* The SQL is the line's own text: its spaces at the ends go, and
+     * nothing else changes. */
+    gives(ROWS "query   select  'a  b' ,\t$name   \n",
+          LITERAL_ROWS "query select  'a  b' ,\t{get memory 2 as text}\n");
+    gives(ROWS "unsafe query drop table $name\n",
+          LITERAL_ROWS "unsafe query drop table {get memory 2 as text}\n");
+    gives(ROWS "query select '$$name', '{}'\n", LITERAL_ROWS "query select '$name', '{{}}'\n");
+    gives("connect to sqlite app.db\ndisconnect\n", "connect to sqlite app.db\ndisconnect\n");
+    source_fails(ROWS "for each thing in $rows do set $rows from query select 1\n", 3,
+                 "$rows is being looped over, so it can't change here.");
+    source_fails(ROWS "for each thing in $rows do set $rows from unsafe query select 1\n", 3,
+                 "$rows is being looped over, so it can't change here.");
+    source_fails("assign $n as an integer\nset $n from unsafe query select 1\n", 2,
+                 "\"a query\" needs a group of things, but $n is an integer.");
+    source_fails(ROWS "connect to sqlite $rows\n", 3,
+                 "a database's path is text, but $rows is a group.");
+
+    compiles(LITERAL_ROWS "connect to sqlite get memory 2 as text\n"
+                          "connect to sqlite get DB from env\nconnect to sqlite 'a b.db'\n"
+                          "query select 1\nunsafe query select {get memory 2 as text}\n"
+                          "set memory 1 from query select {get memory 2 as text}{{}}\n"
+                          "set memory 1 from unsafe query select 1\n"
+                          "assign memory 3 as an integer\nset memory 3 to changed rows\n"
+                          "disconnect\n");
+    literal_fails("connect\n", 1, "\"connect\" needs a database, as in \"connect to sqlite "
+                                  "app.db\".");
+    literal_fails("connect to mysql x\n", 1,
+                  "\"connect to\" needs \"sqlite\" or \"postgres\" and then where the database "
+                  "is.");
+    literal_fails("connect to sqlite\n", 1,
+                  "\"connect to sqlite\" needs the path of a database file.");
+    literal_fails(LITERAL_ROWS "connect to sqlite get memory 1 as a group\n", 3,
+                  "a database's path is text, but memory 1 is a group.");
+    literal_fails("disconnect now\n", 1, "\"disconnect\" stands alone.");
+    literal_fails("query\n", 1, "\"query\" needs its SQL after it, on the same line.");
+    literal_fails("unsafe query   \n", 1, "\"query\" needs its SQL after it, on the same line.");
+    literal_fails("query select {1}\n", 1,
+                  "a brace in a query must be doubled, or hold \"get memory N as <type>\".");
+    literal_fails("query select }\n", 1,
+                  "a brace in a query must be doubled, or hold \"get memory N as <type>\".");
+    literal_fails(LITERAL_ROWS "query select {get memory 1 as a group}\n", 3,
+                  "a query's values are text, numbers and booleans, and memory 1 is none of "
+                  "them.");
+    literal_fails(LITERAL_ROWS "query select {get memory 2 as an integer}\n", 3,
+                  "memory 2 is text, but this line reads it as an integer.");
+    literal_fails(LITERAL_ROWS "set memory 2 from query select 1\n", 3,
+                  "memory 2 is text, and this needs a group of things.");
+    literal_fails("assign memory 1 as a group of text\nset memory 1 from query select 1\n", 2,
+                  "memory 1 is a group of text, and this needs a group of things.");
+    literal_fails(LITERAL_ROWS "for each thing in memory 1 as memory 3 at memory 4 do set "
+                               "memory 1 from query select 1\n",
+                  3, "memory 1 is being looped over, so it can't change here.");
+    literal_fails(LITERAL_ROWS "set memory 2 to changed rows\n", 3,
+                  "\"changed rows\" gives an integer, but memory 2 is text.");
+
+    /* Files built by hand. Slots: 1 a thing, 2 an integer, 3 text, 4 a
+     * group of things, 5 a group of integers. */
+    uint64_t sql;
+    GROUPS();
+    sql = fnb_text(&writer, "select 1", 8);
+    EMIT(OP_CONNECT_SQLITE, FNB_VALUE_CONSTANT, fnb_text(&writer, "a.db", 4));
+    EMIT(OP_CONNECT_SQLITE, 0, 3);
+    EMIT(OP_CONNECT_SQLITE, FNB_VALUE_FROM_ENV, fnb_text(&writer, "DB", 2));
+    EMIT(OP_QUERY, 0, FNB_PART_CONSTANT, sql, FNB_INTEGER, 2, FNB_TEXT, 3);
+    EMIT(OP_UNSAFE_QUERY, 0, FNB_TEXT, 3);
+    EMIT(OP_QUERY_ROWS, 0, 4, FNB_PART_CONSTANT, sql);
+    EMIT(OP_UNSAFE_QUERY_ROWS, 0, 4, FNB_PART_CONSTANT, sql, FNB_INTEGER, 2);
+    EMIT(OP_CHANGED_ROWS, 0, 2);
+    fnb_emit(&writer, OP_DISCONNECT, 0, NULL, 0);
+    CHECK(load());
+
+    GROUPS();
+    EMIT(OP_CONNECT_SQLITE, 0, 2);
+    rejected("app.fnb, instruction 5: memory 2 is an integer, but CONNECT_SQLITE needs text.");
+    GROUPS();
+    EMIT(OP_CONNECT_SQLITE, FNB_VALUE_CONSTANT, (uint64_t)9 << 32);
+    rejected("app.fnb, instruction 5: its text lies outside the file.");
+    GROUPS();
+    EMIT(OP_CONNECT_SQLITE, FNB_VALUE_CONSTANT | FNB_VALUE_FROM_ENV, fnb_text(&writer, "DB", 2));
+    rejected("app.fnb, instruction 5: the instruction is damaged.");
+    GROUPS();
+    EMIT(OP_CONNECT_SQLITE, FNB_VALUE_WIDEN, 3);
+    rejected("app.fnb, instruction 5: the instruction is damaged.");
+    GROUPS();
+    EMIT(OP_CONNECT_SQLITE, 0, 3, 3);
+    rejected("app.fnb, instruction 5: CONNECT_SQLITE has the wrong number of operands.");
+    GROUPS();
+    EMIT(OP_DISCONNECT, 0, 3);
+    rejected("app.fnb, instruction 5: DISCONNECT has the wrong number of operands.");
+    GROUPS();
+    EMIT(OP_QUERY, 0, FNB_PART_CONSTANT);
+    rejected("app.fnb, instruction 5: QUERY has the wrong number of operands.");
+    GROUPS();
+    EMIT(OP_QUERY, 0, FNB_THING, 1);
+    rejected("app.fnb, instruction 5: its constant is damaged.");
+    GROUPS();
+    EMIT(OP_QUERY, 0, FNB_TEXT, 2);
+    rejected("app.fnb, instruction 5: memory 2 is an integer, but QUERY needs text.");
+    GROUPS();
+    EMIT(OP_QUERY, 0, FNB_PART_CONSTANT, (uint64_t)9 << 32);
+    rejected("app.fnb, instruction 5: its text lies outside the file.");
+    GROUPS();
+    sql = fnb_text(&writer, "select 1", 8);
+    EMIT(OP_QUERY_ROWS, 0, 5, FNB_PART_CONSTANT, sql);
+    rejected("app.fnb, instruction 5: memory 5 is a group of an integer, but QUERY_ROWS gives "
+             "things.");
+    GROUPS();
+    sql = fnb_text(&writer, "select 1", 8);
+    EMIT(OP_UNSAFE_QUERY_ROWS, 0, 3, FNB_PART_CONSTANT, sql);
+    rejected("app.fnb, instruction 5: memory 3 is text, but UNSAFE_QUERY_ROWS needs a group.");
+    GROUPS();
+    sql = fnb_text(&writer, "select 1", 8);
+    EMIT(OP_QUERY_ROWS, 0, 4);
+    rejected("app.fnb, instruction 5: QUERY_ROWS has the wrong number of operands.");
+    GROUPS();
+    EMIT(OP_CHANGED_ROWS, 0, 3);
+    rejected("app.fnb, instruction 5: memory 3 is text, but CHANGED_ROWS needs an integer.");
+    for (int unsafe = 0; unsafe < 2; unsafe++) {
+        GROUPS();
+        sql = fnb_text(&writer, "select 1", 8);
+        EMIT(OP_FOR_EACH, (unsigned)FNB_THING << FNB_GROUP_ITEM_SHIFT, 4, 6, 7);
+        EMIT(unsafe ? OP_UNSAFE_QUERY_ROWS : OP_QUERY_ROWS, 0, 4, FNB_PART_CONSTANT, sql);
+        fnb_emit(&writer, OP_END, 0, NULL, 0);
+        fnb_use_slot(&writer, 7);
+        rejected("app.fnb, instruction 6: memory 4 is being looped over, and can't change "
+                 "here.");
+    }
+#undef ROWS
+#undef LITERAL_ROWS
+}
+
 void test_things(void)
 {
     diagnostics_init(&diagnostics);
@@ -862,6 +1003,7 @@ void test_things(void)
     loaded_files();
     things_at_run_time();
     groups_of_things();
+    databases();
     fnb_writer_free(&writer);
     diagnostics_free(&diagnostics);
     free(bytes);

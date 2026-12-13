@@ -471,6 +471,72 @@ static void put_constant(Reverser *r, uint64_t value, unsigned type, bool may_be
     }
 }
 
+/* The one text operand of CONNECT_SQLITE: a constant, a text slot, or a
+ * source. */
+static void put_text_operand(Reverser *r, const FnbInstruction *instruction)
+{
+    uint64_t operand = fnb_operand(instruction, 0);
+    if (source_of(instruction) != 0) {
+        put_source_read(r, source_of(instruction), operand, FNB_TEXT);
+    } else if (instruction->flags & FNB_VALUE_CONSTANT) {
+        put_literal(r, operand, true);
+    } else {
+        put_read(r, operand, FNB_TEXT);
+    }
+}
+
+/* A query: its SQL on the one line, braces doubled, and each value as a
+ * read between braces. SQL that one line can't hold, or that the line's
+ * ends would trim, can't be written. */
+static void put_query(Reverser *r, const FnbInstruction *instruction)
+{
+    bool unsafe = instruction->opcode == OP_UNSAFE_QUERY ||
+                  instruction->opcode == OP_UNSAFE_QUERY_ROWS;
+    bool rows = instruction->opcode == OP_QUERY_ROWS ||
+                instruction->opcode == OP_UNSAFE_QUERY_ROWS;
+    if (rows) {
+        put_text(&r->output, "set ");
+        put_slot(r, fnb_operand(instruction, 0));
+        put_text(&r->output, " from ");
+    }
+    put_text(&r->output, unsafe ? "unsafe query " : "query ");
+    size_t start = r->output.length;
+    for (size_t i = rows ? 1 : 0; i + 1 < instruction->operand_count; i += 2) {
+        uint64_t kind = fnb_operand(instruction, i);
+        uint64_t value = fnb_operand(instruction, i + 1);
+        if (kind == FNB_PART_CONSTANT) {
+            size_t length;
+            const char *text = fnb_constant_text(r->program, value, &length);
+            if (has_line_break(text, length)) {
+                r->unwritable = true;
+            }
+            for (size_t at = 0; at < length; at++) {
+                put(&r->output, text + at, 1);
+                if (text[at] == '{' || text[at] == '}') {
+                    put(&r->output, text + at, 1);
+                }
+            }
+        } else {
+            put_text(&r->output, "{");
+            put_read(r, value, (unsigned)kind);
+            put_text(&r->output, "}");
+        }
+    }
+    size_t end = r->output.length;
+    if (r->output.failed) {
+        return;
+    }
+    if (end == start || r->output.data[start] == ' ' || r->output.data[start] == '\t' ||
+        r->output.data[end - 1] == ' ' || r->output.data[end - 1] == '\t' ||
+        r->output.data[end - 1] == '\r') {
+        r->unwritable = true;
+    }
+    /* Nor can a line whose quotes the lexer would find unclosed. */
+    if (lex_line(r->output.data + start, end - start, &r->scratch) != LEX_OK) {
+        r->unwritable = true;
+    }
+}
+
 /* ---- Statements ---- */
 
 static void put_condition(Reverser *r, const FnbInstruction *instruction)
@@ -720,6 +786,24 @@ static void put_statement(Reverser *r, const FnbInstruction *instruction)
                       ? (low & 0xF)
                       : (low >> 4),
                   false);
+        return;
+    case OP_CONNECT_SQLITE >> 8:
+        if (opcode == OP_CONNECT_SQLITE) {
+            put_text(&r->output, "connect to sqlite ");
+            put_text_operand(r, instruction);
+            return;
+        }
+        if (opcode == OP_DISCONNECT) {
+            put_text(&r->output, "disconnect");
+            return;
+        }
+        if (opcode == OP_CHANGED_ROWS) {
+            put_text(&r->output, "set ");
+            put_slot(r, first);
+            put_text(&r->output, " to changed rows");
+            return;
+        }
+        put_query(r, instruction);
         return;
     case OP_OPEN_PORT >> 8:
         if (opcode == OP_OPEN_PORT) {

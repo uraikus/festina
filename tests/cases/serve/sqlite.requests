@@ -1,0 +1,10 @@
+# nothing yet
+GET /notes HTTP/1.1\r\n\r\n
+# two notes, the second one text that would be SQL if it were pasted in
+POST /notes HTTP/1.1\r\nContent-Length: 5\r\n\r\nfirst
+POST /notes HTTP/1.1\r\nContent-Length: 30\r\n\r\nx'); drop table notes; -- {$a}
+GET /notes HTTP/1.1\r\n\r\n
+# deleting says how many rows went
+DELETE /1 HTTP/1.1\r\n\r\n
+DELETE /1 HTTP/1.1\r\n\r\n
+GET /notes HTTP/1.1\r\n\r\n

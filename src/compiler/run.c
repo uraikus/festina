@@ -26,6 +26,7 @@
 #include "codegen.h"
 #include "festkit_http.h"
 #include "festkit_json.h"
+#include "festkit_sqlite.h"
 #include "festrt.h"
 #include "fnb.h"
 #include "phase2.h"
@@ -64,7 +65,11 @@
     F(festrt_group_extract) F(festrt_group_position) F(festrt_thing_set_thing)           \
     F(festrt_thing_set_group) F(festkit_json_get_thing) F(festkit_json_get_group)        \
     F(festkit_json_to_thing) F(festkit_json_to_group) F(festkit_json_from_thing)         \
-    F(festkit_json_from_group) F(festkit_http_respond_json)
+    F(festkit_json_from_group) F(festkit_http_respond_json)                              \
+    F(festrt_changed_rows) F(festkit_sqlite_connect) F(festkit_sqlite_disconnect)        \
+    F(festkit_sqlite_begin) F(festkit_sqlite_sql) F(festkit_sqlite_text)                 \
+    F(festkit_sqlite_integer) F(festkit_sqlite_decimal) F(festkit_sqlite_boolean)        \
+    F(festkit_sqlite_run)
 
 static char *copy_text(const char *text)
 {
@@ -397,7 +402,7 @@ static char *write_object(const FnbProgram *program, const size_t *lines, const 
     return error;
 }
 
-#define KIT_COUNT 2 /* the kits that are built: http and json */
+#define KIT_COUNT 3 /* the kits that are built: http, json and sqlite */
 
 /* Runs `cc` to link the object and the runtime into `output`. Returns
  * false when the linker could not be started or did not succeed. */
@@ -412,7 +417,7 @@ static bool link_executable(const char *object, const char *library, char *const
     if (child == 0) {
         /* -pthread: libfestrt's file pool uses the system's threads. */
         /* A kit comes before libfestrt, which it builds on. */
-        char *arguments[8 + KIT_COUNT];
+        char *arguments[9 + KIT_COUNT];
         size_t count = 0;
         arguments[count++] = "cc";
         arguments[count++] = (char *)(uintptr_t)object;
@@ -421,6 +426,7 @@ static bool link_executable(const char *object, const char *library, char *const
         }
         arguments[count++] = (char *)(uintptr_t)library;
         arguments[count++] = "-lm";
+        arguments[count++] = "-ldl"; /* SQLite, in the sqlite kit, can load extensions */
         arguments[count++] = "-pthread";
         arguments[count++] = "-o";
         arguments[count++] = (char *)(uintptr_t)output;
@@ -449,12 +455,13 @@ bool compile_executable(const FnbProgram *program, const size_t *lines, const ch
     /* The kits a program uses are worked out from its instructions
      * (specification.md 3.27): the http kit when it has any of its
      * family, and the json kit when it writes a group as text. */
-    static const char *const names[KIT_COUNT] = {"http", "json"};
+    static const char *const names[KIT_COUNT] = {"http", "json", "sqlite"};
     static char paths[KIT_COUNT][PATH_MAX + 32];
-    bool needed[KIT_COUNT] = {false, false};
+    bool needed[KIT_COUNT] = {false, false, false};
     for (size_t i = 0; i < program->instruction_count; i++) {
         unsigned opcode = fnb_instruction(program, i).opcode;
         needed[0] = needed[0] || (opcode >> 8) == (OP_OPEN_PORT >> 8);
+        needed[2] = needed[2] || (opcode >> 8) == (OP_CONNECT_SQLITE >> 8);
         needed[1] = needed[1] || opcode == OP_PRINT_GROUP || opcode == OP_PRINT_THING ||
                     opcode == OP_RESPOND_THING || opcode == OP_RESPOND_GROUP ||
                     (opcode & 0xFFF0) == OP_GET_PROPERTY ||

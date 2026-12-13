@@ -1,0 +1,22 @@
+0
+2
+[{"id":1,"name":"O'Brien","score":2.5,"active":1},{"id":2,"name":"x'); drop table users; --","score":10,"active":0,"note":"costs $5 {each}"},{"id":3,"name":"Zoë","score":7.25,"active":1},{"id":4,"name":"Li","score":0.5,"active":1}]
+0
+O'Brien
+x'); drop table users; --
+Zoë
+Li
+[{"name":"x'); drop table users; --","score":10},{"name":"Zoë","score":7.25}]
+x'); drop table users; --
+no note
+2
+0
+[{"total":4,"count(*)":4,"points":20.25}]
+4
+no rows
+[{"id":5,"name":"New"}]
+1
+[{"id":1},{"id":2}]
+1
+[{"n":1},{"n":3}]
+[{"left":4}]

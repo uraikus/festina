@@ -1782,6 +1782,7 @@ struct FestContext {
     uint64_t wanted_count;
     FestJob *job;      /* the file work it asked for, once done */
     void *data;        /* what a kit attached to it, and to what it starts */
+    int64_t changed_rows; /* by its most recent query */
     void (*ended)(void *data); /* called when it ends; only the context the
                                   kit started has one */
     FestContext *next; /* in the ready queue, or among those waiting for a lock
@@ -1789,6 +1790,22 @@ struct FestContext {
 };
 
 /* Only the thread that runs the program touches any of these. */
+static int64_t changed_rows_alone = 0; /* the count of a program with no contexts */
+
+int64_t festrt_changed_rows(const FestContext *context)
+{
+    return context != NULL ? context->changed_rows : changed_rows_alone;
+}
+
+void festrt_set_changed_rows(FestContext *context, int64_t rows)
+{
+    if (context != NULL) {
+        context->changed_rows = rows;
+    } else {
+        changed_rows_alone = rows;
+    }
+}
+
 static uint64_t live_contexts = 0;
 static FestContext *ready_first = NULL, *ready_last = NULL;
 static FestContext *lock_first = NULL, *lock_last = NULL;

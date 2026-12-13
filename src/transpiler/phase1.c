@@ -46,6 +46,7 @@ typedef struct {
     Borrows borrows;     /* the slots that show a thing some group holds (3.19) */
     /* The line being read. */
     const char *line;
+    size_t line_length;
     const Token *tokens;
     size_t count;
     size_t line_number;
@@ -326,6 +327,58 @@ static bool put_value(Phase1 *p, ValueShape shape, uint32_t slot, size_t from, s
     return put_literal(p, from, to);
 }
 
+/* Writes text[i..length) in .festl form: each `$name` as a read between
+ * braces, `$$` as one `$`, and literal braces doubled. In a query a value
+ * is text, a number or a boolean. Returns false after reporting an error. */
+static bool put_quoted_line(Phase1 *p, const char *text, size_t i, size_t length, bool query)
+{
+    bool ok = true;
+    while (i < length) {
+        char c = text[i];
+        if (c == '{' || c == '}') {
+            put(&p->buffer, text + i, 1);
+            put(&p->buffer, text + i, 1);
+            i++;
+        } else if (c == '$' && i + 1 < length && text[i + 1] == '$') {
+            put_text(&p->buffer, "$");
+            i += 2;
+        } else if (c == '$' && i + 1 < length && is_name_start(text[i + 1])) {
+            size_t start = ++i;
+            while (i < length && (is_name_start(text[i]) || (text[i] >= '0' && text[i] <= '9'))) {
+                i++;
+            }
+            const Variable *variable = variables_find(p->registry, text + start, i - start);
+            SlotType type;
+            char name[128];
+            if (variable == NULL || !live_type(p, variable->id, &type)) {
+                ok = false;
+                continue;
+            }
+            if (query && !is_plain(type)) {
+                error(p, "a query's values are text, numbers and booleans, but %s is %s.",
+                      slot_text(p, variable->id, name, sizeof name), type_name(type));
+                ok = false;
+                continue;
+            }
+            if (type == TYPE_FILE) {
+                error(p,
+                      "%s is a file and can't be put into text. Copy its contents into a "
+                      "text slot first.",
+                      slot_text(p, variable->id, name, sizeof name));
+                ok = false;
+                continue;
+            }
+            put_text(&p->buffer, "{");
+            put_read(&p->buffer, variable->id, type);
+            put_text(&p->buffer, "}");
+        } else {
+            put(&p->buffer, text + i, 1);
+            i++;
+        }
+    }
+    return ok;
+}
+
 /* Copies a block quote's lines, up to its `end quote`, into .festl form:
  * indentation removed, values in braces, literal braces doubled
  * (specification.md 3.4). The first-word pass has checked it is closed. */
@@ -351,41 +404,7 @@ static void put_block_quote(Phase1 *p, LineReader *reader, TokenList *scratch, s
         while (i < indentation && i < length && (text[i] == ' ' || text[i] == '\t')) {
             i++;
         }
-        while (i < length) {
-            char c = text[i];
-            if (c == '{' || c == '}') {
-                put(&p->buffer, text + i, 1);
-                put(&p->buffer, text + i, 1);
-                i++;
-            } else if (c == '$' && i + 1 < length && text[i + 1] == '$') {
-                put_text(&p->buffer, "$");
-                i += 2;
-            } else if (c == '$' && i + 1 < length && is_name_start(text[i + 1])) {
-                size_t start = ++i;
-                while (i < length && (is_name_start(text[i]) || (text[i] >= '0' && text[i] <= '9'))) {
-                    i++;
-                }
-                const Variable *variable = variables_find(p->registry, text + start, i - start);
-                SlotType type;
-                if (variable == NULL || !live_type(p, variable->id, &type)) {
-                    continue;
-                }
-                if (type == TYPE_FILE) {
-                    char name[128];
-                    error(p,
-                          "%s is a file and can't be put into text. Copy its contents into a "
-                          "text slot first.",
-                          slot_text(p, variable->id, name, sizeof name));
-                    continue;
-                }
-                put_text(&p->buffer, "{");
-                put_read(&p->buffer, variable->id, type);
-                put_text(&p->buffer, "}");
-            } else {
-                put(&p->buffer, text + i, 1);
-                i++;
-            }
-        }
+        put_quoted_line(p, text, i, length, false);
         put_text(&p->buffer, "\n");
     }
     p->buffer.source_line = reader->number;
@@ -468,6 +487,7 @@ static void statement_assign(Phase1 *p)
 /* Returns true when the statement opened a block quote. */
 static void statement_set_the(Phase1 *p);
 static bool group_of_things(Phase1 *p, uint32_t group, const char *what);
+static bool put_query(Phase1 *p, size_t at, bool unsafe);
 static bool put_place(Phase1 *p, size_t from, size_t to, const char *what, uint32_t *group);
 
 /* set <name> of <thing> to <value>, or from <value>: the property takes
@@ -612,6 +632,39 @@ static bool statement_set(Phase1 *p)
                 put_slot(&p->buffer, group);
                 put_text(&p->buffer, "\n");
             }
+        }
+        return false;
+    }
+    if (!from && connector + 3 == p->count && word_at(p, connector + 1, "changed") &&
+        word_at(p, connector + 2, "rows")) {
+        /* set <integer> to changed rows */
+        char name[128];
+        if (type != TYPE_INTEGER) {
+            error(p, "\"changed rows\" gives an integer, but %s is %s.",
+                  slot_text(p, slot, name, sizeof name), type_name(type));
+        } else {
+            put_text(&p->buffer, "set ");
+            put_slot(&p->buffer, slot);
+            put_text(&p->buffer, " to changed rows\n");
+        }
+        return false;
+    }
+    bool unsafe = from && word_at(p, connector + 1, "unsafe") &&
+                  word_at(p, connector + 2, "query");
+    if (unsafe || (from && word_at(p, connector + 1, "query"))) {
+        /* set <group of things> from query <sql>: one thing for each row */
+        size_t mark = p->buffer.length;
+        p->concurrent = true; /* a loop over the group is checked */
+        if (!group_of_things(p, slot, "a query")) {
+            return false;
+        }
+        put_text(&p->buffer, "set ");
+        put_slot(&p->buffer, slot);
+        put_text(&p->buffer, " from ");
+        if (put_query(p, connector + (unsafe ? 2 : 1), unsafe)) {
+            put_text(&p->buffer, "\n");
+        } else {
+            p->buffer.length = mark;
         }
         return false;
     }
@@ -858,6 +911,86 @@ static void statement_open(Phase1 *p)
     p->concurrent = true;
     put_text(&p->buffer, "open port ");
     if (put_number(p, 2, "\"open port\"")) {
+        put_text(&p->buffer, "\n");
+    } else {
+        p->buffer.length = mark;
+    }
+}
+
+/* ---- Databases (specification.md 3.18) ---- */
+
+/* `connect to sqlite <path>`: the path is text, a text slot, or a source
+ * such as `get DATABASE from env`. */
+static void statement_connect(Phase1 *p)
+{
+    if (!word_at(p, 1, "to") || p->count < 3) {
+        error(p, "\"connect\" needs a database, as in \"connect to sqlite app.db\".");
+        return;
+    }
+    if (word_at(p, 2, "postgres")) {
+        not_yet(p, "connect to postgres");
+        return;
+    }
+    if (!word_at(p, 2, "sqlite")) {
+        error(p, "\"connect to\" needs \"sqlite\" or \"postgres\" and then where the "
+                 "database is.");
+        return;
+    }
+    if (p->count == 3) {
+        error(p, "\"connect to sqlite\" needs the path of a database file.");
+        return;
+    }
+    uint32_t slot = 0;
+    ValueShape shape = value_shape(p->registry, p->line, p->tokens, 3, p->count, false, &slot);
+    SlotType type = TYPE_TEXT;
+    char shown[128];
+    if (shape == SHAPE_SLOT && !live_type(p, slot, &type)) {
+        return;
+    }
+    if (shape == SHAPE_LATER || shape == SHAPE_BLOCK_QUOTE) {
+        value_not_yet(p, 3);
+        return;
+    }
+    if (type != TYPE_TEXT) {
+        error(p, "a database's path is text, but %s is %s.",
+              slot_text(p, slot, shown, sizeof shown), type_name(type));
+        return;
+    }
+    size_t mark = p->buffer.length;
+    put_text(&p->buffer, "connect to sqlite ");
+    if (put_value(p, shape, slot, 3, p->count)) {
+        put_text(&p->buffer, "\n");
+    } else {
+        p->buffer.length = mark;
+    }
+}
+
+/* Writes the SQL of a query whose word `query` is tokens[at]: the rest of
+ * the line, each `$name` in it a value of the query. Returns false after
+ * reporting an error. */
+static bool put_query(Phase1 *p, size_t at, bool unsafe)
+{
+    size_t from = p->tokens[at].start + p->tokens[at].length;
+    size_t end = p->line_length;
+    while (from < end && (p->line[from] == ' ' || p->line[from] == '\t')) {
+        from++;
+    }
+    while (end > from && (p->line[end - 1] == ' ' || p->line[end - 1] == '\t' ||
+                          p->line[end - 1] == '\r')) {
+        end--;
+    }
+    if (from == end) {
+        error(p, "\"query\" needs its SQL after it, on the same line.");
+        return false;
+    }
+    put_text(&p->buffer, unsafe ? "unsafe query " : "query ");
+    return put_quoted_line(p, p->line, from, end, true);
+}
+
+static void statement_query(Phase1 *p, bool unsafe)
+{
+    size_t mark = p->buffer.length;
+    if (put_query(p, unsafe ? 1 : 0, unsafe)) {
         put_text(&p->buffer, "\n");
     } else {
         p->buffer.length = mark;
@@ -1744,6 +1877,22 @@ static bool write_line(Phase1 *p)
     case KW_OPEN:
         statement_open(p);
         return false;
+    case KW_CONNECT:
+        statement_connect(p);
+        return false;
+    case KW_DISCONNECT:
+        if (p->count != 1) {
+            error(p, "\"disconnect\" stands alone.");
+        } else {
+            put_text(&p->buffer, "disconnect\n");
+        }
+        return false;
+    case KW_QUERY:
+        statement_query(p, false);
+        return false;
+    case KW_UNSAFE_QUERY:
+        statement_query(p, true);
+        return false;
     case KW_RESPOND:
         return statement_respond(p);
     case KW_USE_ROUTE:
@@ -1851,6 +2000,7 @@ bool transpile_phase1_mapped(const char *file, const char *source, size_t length
                 continue;
             }
             p.line = text;
+            p.line_length = text_length;
             p.line_number = reader.number;
             p.buffer.source_line = reader.number;
             blocks_line(&blocks, reader.number, text, tokens.items, tokens.count);

@@ -1641,6 +1641,77 @@ static void compile_respond_status(CompilerContext *ctx, const FnbInstruction *i
          number_operand(ctx, instruction));
 }
 
+/* ---- Databases (specification.md 3.18) ---- */
+
+static void compile_connect_sqlite(CompilerContext *ctx, const FnbInstruction *instruction)
+{
+    uint64_t operand = fnb_operand(instruction, 0);
+    LLVMValueRef length = NULL, path;
+    if (instruction->flags & FNB_VALUE_SOURCE_MASK) {
+        path = source_text(ctx, source_of(instruction), operand, &length);
+    } else if (instruction->flags & FNB_VALUE_CONSTANT) {
+        path = constant_text(ctx, operand, &length);
+    } else {
+        path = text_data(ctx, slot_of(ctx, operand), &length);
+    }
+    CALL(ctx, "festkit_sqlite_connect", nothing(ctx), path, length, location(ctx));
+}
+
+static void compile_disconnect(CompilerContext *ctx, const FnbInstruction *instruction)
+{
+    (void)instruction;
+    call(ctx, "festkit_sqlite_disconnect", nothing(ctx), NULL, 0);
+}
+
+/* A query is handed to the kit a piece at a time: its SQL, and each value
+ * where it stands. */
+static void compile_query(CompilerContext *ctx, const FnbInstruction *instruction)
+{
+    bool unsafe = instruction->opcode == OP_UNSAFE_QUERY ||
+                  instruction->opcode == OP_UNSAFE_QUERY_ROWS;
+    bool rows = instruction->opcode == OP_QUERY_ROWS ||
+                instruction->opcode == OP_UNSAFE_QUERY_ROWS;
+    CALL(ctx, "festkit_sqlite_begin", nothing(ctx), LLVMConstInt(ctx->i1, unsafe, 0));
+    for (size_t i = rows ? 1 : 0; i + 1 < instruction->operand_count; i += 2) {
+        uint64_t kind = fnb_operand(instruction, i);
+        uint64_t value = fnb_operand(instruction, i + 1);
+        LLVMValueRef length = NULL, data;
+        switch (kind) {
+        case FNB_PART_CONSTANT:
+            data = constant_text(ctx, value, &length);
+            CALL(ctx, "festkit_sqlite_sql", nothing(ctx), data, length);
+            break;
+        case FNB_TEXT:
+            data = text_data(ctx, slot_of(ctx, value), &length);
+            CALL(ctx, "festkit_sqlite_text", nothing(ctx), data, length);
+            break;
+        case FNB_INTEGER:
+            CALL(ctx, "festkit_sqlite_integer", nothing(ctx),
+                 load(ctx, slot_of(ctx, value), FNB_INTEGER));
+            break;
+        case FNB_DECIMAL:
+            CALL(ctx, "festkit_sqlite_decimal", nothing(ctx),
+                 load(ctx, slot_of(ctx, value), FNB_DECIMAL));
+            break;
+        default:
+            CALL(ctx, "festkit_sqlite_boolean", nothing(ctx),
+                 load(ctx, slot_of(ctx, value), FNB_BOOLEAN));
+            break;
+        }
+    }
+    LLVMValueRef group = rows ? storage_of(ctx, slot_of(ctx, fnb_operand(instruction, 0)),
+                                           FNB_GROUP)
+                              : LLVMConstNull(ctx->ptr);
+    CALL(ctx, "festkit_sqlite_run", nothing(ctx), runtime_of(ctx), group, location(ctx));
+}
+
+static void compile_changed_rows(CompilerContext *ctx, const FnbInstruction *instruction)
+{
+    Slot *slot = slot_of(ctx, fnb_operand(instruction, 0));
+    LLVMValueRef rows = CALL(ctx, "festrt_changed_rows", ctx->i64, runtime_of(ctx));
+    LLVMBuildStore(ctx->builder, rows, storage_of(ctx, slot, FNB_INTEGER));
+}
+
 /* The file is read by libfestrt's pool while the handler is paused. */
 static void compile_respond_file(CompilerContext *ctx, const FnbInstruction *instruction)
 {
@@ -1986,7 +2057,7 @@ static void compile_end(CompilerContext *ctx, const FnbInstruction *instruction)
 }
 
 /* The dispatch table: indexed by opcode, as specification.md 6.1 asks. */
-#define TABLE_SIZE 0x0E48
+#define TABLE_SIZE 0x0F22
 
 static const InstructionHandler instruction_table[TABLE_SIZE] = {
     [OP_MEMORY_ASSIGN + FNB_TEXT] = compile_assign,
@@ -2091,6 +2162,13 @@ static const InstructionHandler instruction_table[TABLE_SIZE] = {
     [OP_RESPOND_BOOLEAN] = compile_respond,
     [OP_RESPOND_FILE] = compile_respond_file,
     [OP_RESPOND_STATUS] = compile_respond_status,
+    [OP_CONNECT_SQLITE] = compile_connect_sqlite,
+    [OP_DISCONNECT] = compile_disconnect,
+    [OP_QUERY] = compile_query,
+    [OP_QUERY_ROWS] = compile_query,
+    [OP_UNSAFE_QUERY] = compile_query,
+    [OP_UNSAFE_QUERY_ROWS] = compile_query,
+    [OP_CHANGED_ROWS] = compile_changed_rows,
 };
 
 /* Marks the failure functions as never returning, once they are declared. */

@@ -69,13 +69,15 @@ arithmetic, input, files, environment variables, `free`, `clear`, `if`,
 `wait for`, `lock` and `unlock`, and HTTP serving with `open port`,
 `on request`, `respond` and routes, on text, numbers, booleans,
 things with properties, and groups of any of them, read from JSON
-and written as JSON. HTTPS and databases are not built yet,
-and serving runs on Linux only so far. The language is defined in
+and written as JSON, and SQLite databases with `connect` and `query`.
+HTTPS, PostgreSQL and error handling are not built yet, and serving
+runs on Linux only so far. The language is defined in
 [specification.md](specification.md), and the build order is in
 [todo.md](todo.md).
 
-Building needs a C11 compiler and LLVM 18 or newer (on Debian or
-Ubuntu: `apt install llvm-18-dev`):
+Building needs a C11 compiler, LLVM 18 or newer and SQLite's static
+library (on Debian or Ubuntu: `apt install llvm-18-dev libsqlite3-dev`).
+Programs that Festina compiles need none of them to run:
 
 ```bash
 scripts/test.sh                        # builds, then runs every test

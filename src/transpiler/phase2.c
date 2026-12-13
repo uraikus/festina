@@ -83,9 +83,11 @@ typedef struct {
     bool out_of_memory;
     /* The line being read. */
     const char *line;
+    size_t line_length;
     const Token *tokens;
     size_t count;
     size_t line_number;
+    TokenList *scratch; /* for what a statement lexes within its line */
 } Phase2;
 
 struct Open {
@@ -650,6 +652,51 @@ static void flush_text(Phase2 *p, Text *text, Operands *parts)
     }
 }
 
+/* Reads line[i..length) into `text` and `parts`: constant text, with
+ * doubled braces standing for one, and the slots between single braces.
+ * `where` names what is being read, for the message. Returns false after
+ * reporting an error. */
+static bool read_parts_text(Phase2 *p, const char *line, size_t i, size_t length,
+                            TokenList *scratch, Text *text, Operands *parts, const char *where)
+{
+    while (i < length) {
+        char c = line[i];
+        if ((c == '{' || c == '}') && i + 1 < length && line[i + 1] == c) {
+            text_put(p, text, c);
+            i += 2;
+            continue;
+        }
+        if (c != '{' && c != '}') {
+            text_put(p, text, c);
+            i++;
+            continue;
+        }
+        const char *close = c == '{' ? memchr(line + i, '}', length - i) : NULL;
+        uint32_t slot = 0;
+        SlotType type = TYPE_NONE;
+        int got = 0;
+        if (close != NULL) {
+            const char *inside = line + i + 1;
+            size_t inside_length = (size_t)(close - inside);
+            if (lex_line(inside, inside_length, scratch) == LEX_OK) {
+                got = read_get(p, inside, scratch->items, 0, scratch->count, &slot, &type);
+            }
+        }
+        if (got == 0) {
+            error(p, "a brace in %s must be doubled, or hold \"get memory N as <type>\".",
+                  where);
+        }
+        if (got <= 0) {
+            return false;
+        }
+        flush_text(p, text, parts);
+        push(p, parts, code_of(type));
+        push(p, parts, slot);
+        i = (size_t)(close - line) + 1;
+    }
+    return true;
+}
+
 /* Reads a block quote's lines, up to its `end quote`, into parts: constant
  * text and the slots between braces (specification.md 3.4). Returns false
  * after reporting an error. The first-word pass has checked it is closed. */
@@ -681,42 +728,7 @@ static bool read_block_quote(Phase2 *p, LineReader *reader, TokenList *scratch, 
         while (i < indentation && i < length && (line[i] == ' ' || line[i] == '\t')) {
             i++;
         }
-        while (ok && i < length) {
-            char c = line[i];
-            if ((c == '{' || c == '}') && i + 1 < length && line[i + 1] == c) {
-                text_put(p, &text, c);
-                i += 2;
-                continue;
-            }
-            if (c != '{' && c != '}') {
-                text_put(p, &text, c);
-                i++;
-                continue;
-            }
-            const char *close = c == '{' ? memchr(line + i, '}', length - i) : NULL;
-            uint32_t slot = 0;
-            SlotType type = TYPE_NONE;
-            int got = 0;
-            if (close != NULL) {
-                const char *inside = line + i + 1;
-                size_t inside_length = (size_t)(close - inside);
-                if (lex_line(inside, inside_length, scratch) == LEX_OK) {
-                    got = read_get(p, inside, scratch->items, 0, scratch->count, &slot, &type);
-                }
-            }
-            if (got == 0) {
-                error(p, "a brace in a block quote must be doubled, or hold \"get memory N as "
-                         "<type>\".");
-            }
-            if (got <= 0) {
-                ok = false;
-                break;
-            }
-            flush_text(p, &text, parts);
-            push(p, parts, code_of(type));
-            push(p, parts, slot);
-            i = (size_t)(close - line) + 1;
-        }
+        ok = read_parts_text(p, line, i, length, scratch, &text, parts, "a block quote");
     }
     if (ok) {
         flush_text(p, &text, parts);
@@ -928,6 +940,100 @@ static bool statement_respond(Phase2 *p)
         return false;
     }
     return statement_show(p, 2, OP_RESPOND_FROM_PRINT);
+}
+
+/* ---- Databases (specification.md 3.18) ---- */
+
+/* `connect to sqlite <path>`: the path is text on one line. */
+static void statement_connect(Phase2 *p)
+{
+    if (!word_at(p, 1, "to") || p->count < 3) {
+        error(p, "\"connect\" needs a database, as in \"connect to sqlite app.db\".");
+        return;
+    }
+    if (word_at(p, 2, "postgres")) {
+        not_yet(p, "connect to postgres");
+        return;
+    }
+    if (!word_at(p, 2, "sqlite")) {
+        error(p, "\"connect to\" needs \"sqlite\" or \"postgres\" and then where the "
+                 "database is.");
+        return;
+    }
+    if (p->count == 3) {
+        error(p, "\"connect to sqlite\" needs the path of a database file.");
+        return;
+    }
+    Value value = read_value(p, 3, p->count, false);
+    switch (value.kind) {
+    case VALUE_ENV:
+        if (sourced_text(p, &value)) {
+            emit1(p, OP_CONNECT_SQLITE, source_flags(&value), env_name(p, &value));
+        }
+        break;
+    case VALUE_READ:
+        if (value.type != TYPE_TEXT) {
+            error(p, "a database's path is text, but memory %lu is %s.",
+                  (unsigned long)value.slot, type_name(value.type));
+        } else {
+            emit1(p, OP_CONNECT_SQLITE, 0, value.slot);
+        }
+        break;
+    case VALUE_LITERAL:
+        emit1(p, OP_CONNECT_SQLITE, FNB_VALUE_CONSTANT, literal_text(p, &value));
+        break;
+    case VALUE_BAD:
+        break;
+    default:
+        error(p, "a database's path is text on one line.");
+        break;
+    }
+}
+
+/* The SQL of a query whose word `query` is tokens[at]: the rest of the
+ * line, as parts. A slot between braces is a value of the query. `rows` is
+ * the group the rows go into, or 0. */
+static void emit_query(Phase2 *p, size_t at, bool unsafe, uint32_t rows)
+{
+    size_t from = p->tokens[at].start + p->tokens[at].length;
+    size_t end = p->line_length;
+    while (from < end && (p->line[from] == ' ' || p->line[from] == '\t')) {
+        from++;
+    }
+    while (end > from && (p->line[end - 1] == ' ' || p->line[end - 1] == '\t' ||
+                          p->line[end - 1] == '\r')) {
+        end--;
+    }
+    if (from == end) {
+        error(p, "\"query\" needs its SQL after it, on the same line.");
+        return;
+    }
+    Text text = {NULL, 0, 0};
+    Operands parts = {NULL, 0, 0};
+    if (rows != 0) {
+        push(p, &parts, rows);
+    }
+    bool ok = read_parts_text(p, p->line, from, end, p->scratch, &text, &parts, "a query");
+    if (ok) {
+        flush_text(p, &text, &parts);
+    }
+    for (size_t i = rows != 0 ? 1 : 0; ok && i + 1 < parts.count; i += 2) {
+        if (parts.items[i] != FNB_PART_CONSTANT &&
+            (parts.items[i] < FNB_TEXT || parts.items[i] > FNB_BOOLEAN)) {
+            error(p, "a query's values are text, numbers and booleans, and memory %lu is "
+                     "none of them.",
+                  (unsigned long)parts.items[i + 1]);
+            ok = false;
+        }
+    }
+    if (ok) {
+        emit(p,
+             (uint16_t)(unsafe ? (rows != 0 ? OP_UNSAFE_QUERY_ROWS : OP_UNSAFE_QUERY)
+                               : (rows != 0 ? OP_QUERY_ROWS : OP_QUERY)),
+             0, parts.items, parts.count);
+    }
+    free(text.data);
+    free(parts.items);
 }
 
 static void statement_set_the(Phase2 *p)
@@ -1165,6 +1271,24 @@ static bool statement_set(Phase2 *p, uint32_t *target)
     }
     SlotType type;
     if (!live_type(p, slot, &type)) {
+        return false;
+    }
+    if (!from && word_at(p, 4, "changed") && word_at(p, 5, "rows") && p->count == 6) {
+        /* set memory N to changed rows */
+        if (type != TYPE_INTEGER) {
+            error(p, "\"changed rows\" gives an integer, but memory %lu is %s.",
+                  (unsigned long)slot, type_name(type));
+        } else {
+            emit1(p, OP_CHANGED_ROWS, 0, slot);
+        }
+        return false;
+    }
+    bool unsafe = from && word_at(p, 4, "unsafe") && word_at(p, 5, "query");
+    if (unsafe || (from && word_at(p, 4, "query"))) {
+        /* set memory N from query <sql>: the rows, as a group of things */
+        if (group_of_things(p, slot) && not_looped_over(p, slot)) {
+            emit_query(p, unsafe ? 5 : 4, unsafe, slot);
+        }
         return false;
     }
     if (!from && word_at(p, 4, "count") && word_at(p, 5, "of")) {
@@ -2327,7 +2451,24 @@ static void compile_statement(Phase2 *p, LineReader *reader, TokenList *scratch)
     uint32_t target = 0;
     bool block_quote = false;
     p->quote_base = 0;
+    p->scratch = scratch;
     switch (match.keyword) {
+    case KW_CONNECT:
+        statement_connect(p);
+        break;
+    case KW_DISCONNECT:
+        if (p->count != 1) {
+            error(p, "\"disconnect\" stands alone.");
+        } else {
+            emit(p, OP_DISCONNECT, 0, NULL, 0);
+        }
+        break;
+    case KW_QUERY:
+        emit_query(p, 0, false, 0);
+        break;
+    case KW_UNSAFE_QUERY:
+        emit_query(p, 1, true, 0);
+        break;
     case KW_ASSIGN:
         statement_assign(p);
         break;
@@ -2554,6 +2695,7 @@ static bool run(const char *file, const char *festl, size_t length, const size_t
                 continue;
             }
             p.line = text;
+            p.line_length = text_length;
             p.line_number = reader.number;
             p.writer.current_line =
                 line_map != NULL && reader.number <= line_count ? line_map[reader.number - 1]

@@ -1,0 +1,2 @@
+print before
+query select 1

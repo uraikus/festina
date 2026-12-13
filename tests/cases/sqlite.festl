@@ -1,0 +1,32 @@
+assign memory 1 as text
+assign memory 2 as an integer
+assign memory 3 as a decimal
+assign memory 4 as a boolean
+assign memory 5 as a group of things
+assign memory 6 as an integer
+assign memory 7 as text
+connect to sqlite app.db
+connect to sqlite 'my data/app.db'
+connect to sqlite get memory 7 as text
+connect to sqlite get DATABASE from env
+query create table t (a, b)
+query insert into t values ({get memory 1 as text}, {get memory 2 as an integer}), ({get memory 3 as a decimal}, {get memory 4 as a boolean})
+query select '{{"a": 1}}', '$', {get memory 1 as text}{get memory 2 as an integer}
+unsafe query delete from {get memory 1 as text} where a = {get memory 2 as an integer}
+set memory 5 from query select * from t where a = {get memory 1 as text}
+set memory 5 from unsafe query select * from {get memory 1 as text}
+set memory 6 to changed rows
+if get memory 6 as an integer greater than 0 then query delete from t
+for each thing in memory 5 as memory 9 at memory 10 do query insert into t values ({get memory 2 as an integer}, 1)
+without blocking query update t set a = {get memory 2 as an integer}
+without blocking start
+    query delete from t
+    set memory 6 to changed rows
+end
+on request start
+    assign memory 8 as a group of things
+    set memory 8 from query select 1 where 'x' = the path
+    respond with get memory 8 as a group
+    free memory 8
+end
+disconnect

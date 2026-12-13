@@ -1,0 +1,4 @@
+connect to sqlite fail_query.db
+print before
+query select * from userz
+print after

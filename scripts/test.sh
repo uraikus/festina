@@ -55,16 +55,28 @@ export FESTINA_TEST_NAME=World FESTINA_TEST_PORT=8080 FESTINA_TEST_EMPTY= \
 export FESTINA_TEST_TWIN=upper festina_test_twin=lower
 unset FESTINA_TEST_MISSING
 
+# SQLite's library, which the sqlite kit holds (specification.md 3.18): the
+# static one, so that neither festina nor a compiled program needs it
+# installed where it runs.
+sqlite="$($CC -print-file-name=libsqlite3.a)"
+if [ ! -f "$sqlite" ]; then
+    echo "SQLite's static library, libsqlite3.a, is missing." >&2
+    echo "On Debian or Ubuntu: sudo apt-get install libsqlite3-dev" >&2
+    exit 1
+fi
+
 mkdir -p build
 # shellcheck disable=SC2086 # $flags is a list of flags
-$CC $flags src/transpiler/*.c src/runtime/*.c tests/*.c -o build/festina-tests -lm -pthread
+$CC $flags src/transpiler/*.c src/runtime/*.c tests/*.c -o build/festina-tests "$sqlite" \
+    -lm -ldl -pthread
 # shellcheck disable=SC2086
 $CC $flags $llvm_flags src/transpiler/*.c src/runtime/*.c src/compiler/*.c src/main.c \
-    -o build/festina $llvm_libs -lm -pthread
+    -o build/festina $llvm_libs "$sqlite" -lm -ldl -pthread
 # The runtime as a static library, which --compile links into executables.
 # It ships as users get it: optimized, and without the sanitizers.
 $CC -std=c11 -Wall -Wextra -Wpedantic -Werror -O2 -c src/runtime/festrt.c -o build/festrt.o
-rm -f build/libfestrt.a build/libfestkit_http.a build/libfestkit_json.a
+rm -f build/libfestrt.a build/libfestkit_http.a build/libfestkit_json.a \
+    build/libfestkit_sqlite.a
 ar rcs build/libfestrt.a build/festrt.o
 # Each kit is a static library of its own (specification.md 3.27).
 $CC -std=c11 -Wall -Wextra -Wpedantic -Werror -O2 -Isrc/runtime -c src/runtime/festkit_http.c \
@@ -73,6 +85,13 @@ ar rcs build/libfestkit_http.a build/festkit_http.o
 $CC -std=c11 -Wall -Wextra -Wpedantic -Werror -O2 -Isrc/runtime -c src/runtime/festkit_json.c \
     -o build/festkit_json.o
 ar rcs build/libfestkit_json.a build/festkit_json.o
+# The sqlite kit carries SQLite's own objects along with its own.
+$CC -std=c11 -Wall -Wextra -Wpedantic -Werror -O2 -Isrc/runtime -c src/runtime/festkit_sqlite.c \
+    -o build/festkit_sqlite.o
+rm -rf build/sqlite_objects
+mkdir -p build/sqlite_objects
+(cd build/sqlite_objects && ar x "$sqlite")
+ar rcs build/libfestkit_sqlite.a build/festkit_sqlite.o build/sqlite_objects/*.o
 ./build/festina-tests
 if ! ./build/festina doctor >build/doctor.txt; then
     cat build/doctor.txt

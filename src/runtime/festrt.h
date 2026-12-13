@@ -352,6 +352,11 @@ _Noreturn void festrt_fail(uint32_t location, const char *message);
 void festrt_set_starting(void *data, void (*ended)(void *data));
 void *festrt_context_data(const FestContext *context);
 
+/* How many rows the context's most recent query changed (3.18). A program
+ * with no contexts passes NULL, and has one count. */
+int64_t festrt_changed_rows(const FestContext *context);
+void festrt_set_changed_rows(FestContext *context, int64_t rows);
+
 /* Whether one more context may start now (see festrt_start_wait). */
 bool festrt_room_to_start(void);
 

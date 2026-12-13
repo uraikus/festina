@@ -31,7 +31,8 @@ typedef enum {
     FORM_SLOT_PROPERTY, /* a slot, then the property it is filled from */
     FORM_PLACE,         /* a thing's slot, a group of things, and a place in it */
     FORM_POSITION,      /* an integer slot, a group of things, and a thing's slot */
-    FORM_LOOP           /* the index of a WHILE or FOR_EACH instruction */
+    FORM_LOOP,          /* the index of a WHILE or FOR_EACH instruction */
+    FORM_TEXT_VALUE     /* text: a text slot, a constant, or a source */
 } OperandForm;
 
 typedef struct {
@@ -206,6 +207,14 @@ static const OpcodeInfo opcodes[] = {
     {OP_RESPOND_BOOLEAN, "RESPOND_BOOLEAN", FORM_SLOT, FNB_BOOLEAN, 0, 0, 0},
     {OP_RESPOND_FILE, "RESPOND_FILE", FORM_TEXT_CONSTANT, 0, 0, 0, 0},
     {OP_RESPOND_STATUS, "RESPOND_STATUS", FORM_NUMBER, 0, 0, CONSTANT | ENV, 0},
+
+    {OP_CONNECT_SQLITE, "CONNECT_SQLITE", FORM_TEXT_VALUE, 0, 0, CONSTANT | ENV, 0},
+    {OP_DISCONNECT, "DISCONNECT", FORM_NONE, 0, 0, 0, 0},
+    {OP_QUERY, "QUERY", FORM_PARTS, 0, 0, 0, 0},
+    {OP_QUERY_ROWS, "QUERY_ROWS", FORM_SLOT_PARTS, FNB_GROUP, 0, 0, 0},
+    {OP_UNSAFE_QUERY, "UNSAFE_QUERY", FORM_PARTS, 0, 0, 0, 0},
+    {OP_UNSAFE_QUERY_ROWS, "UNSAFE_QUERY_ROWS", FORM_SLOT_PARTS, FNB_GROUP, 0, 0, 0},
+    {OP_CHANGED_ROWS, "CHANGED_ROWS", FORM_SLOT, FNB_INTEGER, 0, 0, 0},
 };
 
 static const OpcodeInfo *info_of(uint16_t opcode)
@@ -235,7 +244,10 @@ void fnb_slot_uses(uint16_t opcode, uint16_t flags, const uint64_t *operands, si
     size_t parts = count;            /* where text parts begin */
     if (((flags & ENV) >> FNB_VALUE_SOURCE_SHIFT) == FNB_SOURCE_PROPERTY) {
         /* The value is a property, which reads the thing it belongs to. */
-        size_t at = info->form == FORM_SLOT || info->form == FORM_NUMBER ? 0 : 1;
+        size_t at = info->form == FORM_SLOT || info->form == FORM_NUMBER ||
+                            info->form == FORM_TEXT_VALUE
+                        ? 0
+                        : 1;
         if (at < count) {
             visit(context, (uint32_t)(operands[at] >> 32), FNB_USE_READ);
         }
@@ -249,8 +261,9 @@ void fnb_slot_uses(uint16_t opcode, uint16_t flags, const uint64_t *operands, si
         break;
     case FORM_SLOT:
         if (!named) {
-            bool reads_input = (opcode & 0xFF00) == OP_READ_INPUT;
-            visit(context, (uint32_t)operands[0], reads_input ? FNB_USE_WRITE : FNB_USE_READ);
+            /* READ_INPUT and CHANGED_ROWS give the slot its value. */
+            bool gives = (opcode & 0xFF00) == OP_READ_INPUT || opcode == OP_CHANGED_ROWS;
+            visit(context, (uint32_t)operands[0], gives ? FNB_USE_WRITE : FNB_USE_READ);
         }
         break;
     case FORM_SLOT_VALUE:
@@ -278,6 +291,7 @@ void fnb_slot_uses(uint16_t opcode, uint16_t flags, const uint64_t *operands, si
         visit(context, (uint32_t)operands[0], FNB_USE_WRITE);
         break;
     case FORM_NUMBER:
+    case FORM_TEXT_VALUE:
         if (!named && !(flags & CONSTANT)) {
             visit(context, (uint32_t)operands[0], FNB_USE_READ);
         }
@@ -1196,7 +1210,7 @@ static bool check_operands(Loader *l)
         flow_block(&l->flow);
         return true;
     }
-    if (opcode == OP_USE_ROUTE) {
+    if (opcode == OP_USE_ROUTE || opcode == OP_DISCONNECT) {
         return true;
     }
     if (opcode == OP_WAIT) {
@@ -1293,7 +1307,8 @@ static bool check_operands(Loader *l)
         if (flags & (CONSTANT | WIDEN)) {
             return FAIL(l, HERE "the instruction is damaged.", l->file, (unsigned long)l->index);
         }
-        if (l->info->form == FORM_SLOT || l->info->form == FORM_NUMBER) {
+        if (l->info->form == FORM_SLOT || l->info->form == FORM_NUMBER ||
+            l->info->form == FORM_TEXT_VALUE) {
             return source_operand(l, source, operand);
         }
         if (l->info->form == FORM_NAME_VALUE) {
@@ -1348,8 +1363,26 @@ static bool check_operands(Loader *l)
     case FORM_PARTS:
         return check_parts(l, &instruction, 0);
     case FORM_SLOT_PARTS:
-        return typed_slot(l, operand, l->info->target, &slot) &&
-               check_parts(l, &instruction, 1);
+        if (!typed_slot(l, operand, l->info->target, &slot)) {
+            return false;
+        }
+        if (l->info->target == FNB_GROUP) {
+            /* A query's rows go into a group of things, which no loop is
+             * going over. */
+            unsigned held = (flow_get(&l->flow, slot).tag >> FNB_GROUP_ITEM_SHIFT) & 0xF;
+            if (held != FNB_THING) {
+                return FAIL(l, HERE "memory %lu is a group of %s, but %s gives things.",
+                            l->file, (unsigned long)l->index, (unsigned long)slot,
+                            type_text(held), l->info->name);
+            }
+            if (!not_looped_over(l, slot)) {
+                return false;
+            }
+        }
+        return check_parts(l, &instruction, 1);
+    case FORM_TEXT_VALUE:
+        return (flags & CONSTANT) ? text_constant(l, operand)
+                                  : typed_slot(l, operand, FNB_TEXT, &slot);
     case FORM_SLOT_VALUE:
         if (!typed_slot(l, operand, l->info->target, &slot)) {
             return false;

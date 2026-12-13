@@ -582,11 +582,11 @@ else open port 8080
 
 `connect to sqlite <path>` opens an SQLite database file, and `connect to postgres <connection string>` connects to a PostgreSQL server. Either can take its target from the environment, as in `connect to sqlite get DATABASE_URL from env`. A program is connected to one database at a time.
 
-**Connections.** A second `connect` waits for any queries in progress, closes the current connection and opens the new one. A connection that fails stops the program like other run-time failures: `app.fest, line 1: can't connect to PostgreSQL at localhost: connection refused.` SQLite creates a missing database file, but never a missing folder. A query with no `connect` before it on every path is a compile error, by the same tracking as definite assignment; where that can't be known, it fails while running. The connection closes when the program ends, and `disconnect` closes it early.
+**Connections.** A second `connect` waits for any queries in progress, closes the current connection and opens the new one. A connection that fails stops the program like other run-time failures: `app.fest, line 1: can't connect to PostgreSQL at localhost: connection refused.` SQLite creates a missing database file, but never a missing folder, and its path follows the rules of 3.8; a file that is no database fails when it connects: `app.fest, line 1: can't open the SQLite database at notes.txt: file is not a database.` A query with no `connect` before it on every path is a compile error, by the same tracking as definite assignment; where that can't be known, it fails while running: `app.fest, line 2: no database is connected: "connect to sqlite" comes before a query.` The connection closes when the program ends, and `disconnect` closes it early.
 
 **Pools.** PostgreSQL keeps a pool of connections to the one database. Each context that queries borrows a connection and returns it, so requests can query in parallel. The pool holds 10 connections unless `connect to postgres <connection string> with <number> connections` says otherwise, and when all are busy, the next query waits on the event loop without holding up a thread. SQLite uses one connection, and queries take turns, since SQLite allows only one writer at a time.
 
-**Failures and changed rows.** A failed query stops the program like other run-time failures, passing on the database's own message: `app.fest, line 4: query failed: no such table: userz.` `changed rows` gives, as an integer, how many rows the most recent query in the current context changed, and works anywhere a number can go; each request or non-blocking block sees its own count. For the ID of a new row, use SQL's `returning` clause, which SQLite and PostgreSQL both support.
+**Failures and changed rows.** A failed query stops the program like other run-time failures, passing on the database's own message: `app.fest, line 4: query failed: no such table: userz.` `changed rows` gives, as an integer, how many rows the most recent query in the current context changed, and works anywhere a number can go; each request or non-blocking block sees its own count. A query that only reads leaves it at 0. For the ID of a new row, use SQL's `returning` clause, which SQLite and PostgreSQL both support.
 
 ```
 query update users set active = false where last_seen < '2025-01-01'
@@ -605,9 +605,13 @@ set $users from query select * from users
 set $first_user to index 1 of $users
 ```
 
-A query gives a group of things, one thing per row (3.19), and `index 1 of` picks the first. Inside `without blocking`, `query` uses its non-blocking form, so a slow query never holds up the rest of the program.
+A query gives a group of things, one thing per row (3.19), and `index 1 of` picks the first. The group it goes into is emptied first, so a loop can't be going over it.
 
-**Libraries and encryption.** SQLite's own library is in the SQLite kit, and PostgreSQL uses a client in the PostgreSQL kit (3.27), so programs still need nothing installed. The PostgreSQL client encrypts with the Mbed TLS library, in the TLS kit.
+**One statement.** A query runs one SQL statement. A `;` or an SQL comment may follow it, and a second statement fails while running: `query failed: a query runs one statement, and this SQL has more than one.`
+
+**Rows.** Each column becomes a property under the column's own name, so `select count(*) as total from users` gives a property the program can read as `total`, while a column with no such name, like `count(*)` itself, is kept and written as JSON but can't be read by name (3.19). A whole number becomes an integer, a number with a fraction a decimal, and text stays text. A column that is null is left out, as a null is when JSON is read (3.21), so the property reads as missing. SQLite has no booleans: `true` and `false` go in as 1 and 0 and come back as integers. A column of bytes that are no text fails: `query failed: column "photo" holds bytes that are no text, which can't be read yet.` Inside `without blocking`, `query` uses its non-blocking form, so a slow query never holds up the rest of the program.
+
+**Libraries and encryption.** SQLite's own library is in the SQLite kit, and PostgreSQL uses a client in the PostgreSQL kit (3.27), so programs still need nothing installed. The SQLite kit is built from SQLite's static library, `libsqlite3.a`, so building Festina needs that library and running a program does not. The PostgreSQL client encrypts with the Mbed TLS library, in the TLS kit.
 
 - **Remote servers.** A connection to a server off the local machine must be encrypted, and the server's certificate is checked against the system's trusted roots and the host name, as PostgreSQL's strictest setting, `sslmode=verify-full`, does. PostgreSQL's own client defaults to `prefer`, which quietly falls back to no encryption; Festina does not.
 - **Local servers.** For `localhost`, `127.0.0.1`, `::1` or a local socket, the connection is encrypted when the server offers it and plain otherwise, since the data never leaves the machine.
@@ -620,9 +624,11 @@ A remote connection without encryption, because the server doesn't offer it or t
 app.fest, line 2: db.example.com does not offer an encrypted connection; run with --allow-unencrypted-postgres to connect without one.
 ```
 
-**Values in queries.** Each `$name` in a query becomes a bound parameter. The transpiler replaces it with a placeholder (`?` for SQLite; `$1`, `$2` and so on for PostgreSQL) and sends the value separately, so the database never reads a value as SQL: a name such as `'; drop table users; --` is stored as plain text. A `$name` can only stand where SQL expects a value, not as a table or column name; anywhere else, the query fails when it runs. Integers, decimals, text and booleans reach the database as their matching types, and `$$` stands for one literal `$`.
+**Values in queries.** Each `$name` in a query becomes a bound parameter. The transpiler replaces it with a placeholder (`?` for SQLite; `$1`, `$2` and so on for PostgreSQL) and sends the value separately, so the database never reads a value as SQL: a name such as `'; drop table users; --` is stored as plain text. A `$name` can only stand where SQL expects a value, not as a table or column name; anywhere else, the query fails when it runs. Integers, decimals, text and booleans reach the database as their matching types, and `$$` stands for one literal `$`. A thing, a group or a file is no value for a query, which is a compile error: `a query's values are text, numbers and booleans, but $user is a thing.` A `$name` inside an SQL string is still a value of the query, so SQLite, which finds no place for it there, fails: `query failed: a value can only stand where SQL expects a value.`
 
-**Unsafe queries.** `unsafe query <sql>` pastes each `$name`'s value into the SQL exactly as it is, with no quoting or escaping, so a value can be a table or column name: `unsafe query delete from $table`. Because a value can then change what the query does, use it only with values the program controls. `unsafe query` works anywhere `query` does.
+**In .festl** a query keeps its SQL on the one line, with each value as a read between braces and a literal brace doubled, as a block quote has them (3.4): `query update users set name = {get memory 1 as text} where id = 1`. `changed rows` is read with `set memory 2 to changed rows`.
+
+**Unsafe queries.** `unsafe query <sql>` pastes each `$name`'s value into the SQL exactly as it is, with no quoting or escaping, so a value can be a table or column name: `unsafe query delete from $table`. Because a value can then change what the query does, use it only with values the program controls. `unsafe query` works anywhere `query` does. A number is pasted as `print` would show it, and a boolean as `true` or `false`.
 
 ### 3.19 Things and groups
 
@@ -1412,6 +1418,7 @@ This is the master list of FNB opcodes; the dispatch table and every example fol
 | Environment | 0x0B | ENV\_HAS 1 |
 | Concurrency | 0x0C | NONBLOCKING 1, WAIT 2, LOCK 3, UNLOCK 4 |
 | Network | 0x0D | OPEN\_PORT 0x01, ON\_REQUEST 0x02, SET\_STATUS 0x05, SET\_HEADER 0x06; RESPOND\_TEXT 0x11, RESPOND\_TEXT\_CONSTANT 0x12, RESPOND\_TEXT\_PARTS 0x13, RESPOND\_INTEGER 0x14, RESPOND\_DECIMAL 0x15 and RESPOND\_BOOLEAN 0x16, each 0x0910 above the PRINT opcode for the same value; RESPOND\_FILE 0x19, RESPOND\_STATUS 0x1A; ON\_ROUTE 0x03, USE\_ROUTE 0x04 |
+| Database | 0x0F | CONNECT\_SQLITE 0x01, DISCONNECT 0x03; QUERY 0x11, QUERY\_ROWS 0x12, UNSAFE\_QUERY 0x13, UNSAFE\_QUERY\_ROWS 0x14; CHANGED\_ROWS 0x21. 0x02 is kept for CONNECT\_POSTGRES |
 | Things and groups | 0x0E | GROUP\_ADD\_ plus the type of the value, numbered by type code: GROUP\_ADD\_TEXT is 0x0E01 and GROUP\_ADD\_BOOLEAN 0x0E04; GROUP\_ADD\_THING 0x06; GROUP\_REMOVE 0x11, GROUP\_COUNT 0x12, GROUP\_INDEX 0x13, GROUP\_EXTRACT 0x14, GROUP\_POSITION 0x15; SET\_PROPERTY\_ plus the type of the value, from SET\_PROPERTY\_TEXT 0x21 to SET\_PROPERTY\_BOOLEAN 0x24, then SET\_PROPERTY\_THING 0x26 and SET\_PROPERTY\_GROUP 0x27; GET\_PROPERTY\_THING 0x46 and GET\_PROPERTY\_GROUP 0x47; HAS\_PROPERTY 0x31 and IS\_EMPTY 0x32, inside an IF or WHILE |
 
 The other families, and the rest of this one, get their numbers when they are built.
@@ -1446,6 +1453,11 @@ The other families, and the rest of this one, get their numbers when they are bu
 | SET\_PROPERTY\_… | The property, as a property source writes one (5.3), then the value: a slot of the opcode's type; a constant, with the constant flag; or, for text, text from a source |
 | GET\_PROPERTY\_THING, GET\_PROPERTY\_GROUP | The slot of that type, then the property |
 | RESPOND\_THING, RESPOND\_GROUP | The slot; the PRINT twins, 0x0D17 and 0x0D18 |
+| CONNECT\_SQLITE | The path: a text slot; a text constant, with the constant flag; or text from a source |
+| DISCONNECT | None |
+| QUERY, UNSAFE\_QUERY | The SQL as text parts, as PRINT\_TEXT\_PARTS has them: a constant part is SQL, and a slot part is a value where it stands |
+| QUERY\_ROWS, UNSAFE\_QUERY\_ROWS | The slot of a group of things, which takes the rows, then the parts |
+| CHANGED\_ROWS | An integer slot, which takes the count |
 | GROUP\_ADD\_… | The group's slot, then the value: a slot of the opcode's type; a constant, with the constant flag; or, for text, text from the environment or the request |
 | GROUP\_REMOVE | The group's slot, then the place: an integer slot, or a constant with the constant flag |
 | GROUP\_COUNT | The integer slot that takes the count, then the group's slot |
@@ -1480,7 +1492,7 @@ A part's first operand is its kind: 0 for a text constant, or the type code of a
 
 **Waiting and locks.** WAIT names the NONBLOCKING instruction it waits for by its index, so labels still never reach FNB. LOCK and UNLOCK take a list of slots. A lock is `libfestrt`'s record that a slot is held (6.6), and slots that are never locked cost nothing.
 
-**Queries.** QUERY takes its SQL as a text constant with placeholders (UNSAFE\_QUERY pastes its values into the text instead), then its parameter slots in order, then an optional target slot. With the non-blocking flag set, SQLite queries run on the file thread pool, and PostgreSQL queries wait on the event loop.
+**Queries.** QUERY takes its SQL as text parts, so the file says where each value stands without marking the SQL: the runtime puts a placeholder where a slot part is and sends the slot's value beside the SQL, while UNSAFE\_QUERY pastes the value in. A query whose rows are kept is QUERY\_ROWS, with the group's slot first. With the non-blocking flag set, SQLite queries run on the file thread pool, and PostgreSQL queries wait on the event loop.
 
 **Things.** A thing stores each property as a name, a type tag and a value. GET\_PROPERTY checks the tag and, when the target slot's type differs, converts through the conversion table.
 
@@ -1625,6 +1637,12 @@ report.fest, line 12: can't convert 'abc' to an integer.
 | `position of` that doesn't fit its pattern, or has the wrong types | `"position of" needs a thing and a group, as in "position of $user in $users".`, `"position of" needs a thing, but $n is an integer.` or `"position of" gives an integer, but $t is text.` |
 | A group freed on the line of an `if` or a loop while a slot shows one of its things | `$u shows a thing of $g and is freed with it, which takes a line of its own: free the group inside "start" and "end".` |
 | A group changed inside a loop over it | `$names is being looped over, so it can't change here.` |
+| `connect` without a database, or `connect to sqlite` without a path or with a path that isn't text | `"connect" needs a database, as in "connect to sqlite app.db".`, `"connect to sqlite" needs the path of a database file.` or `a database's path is text, but $n is an integer.` |
+| `query` with nothing after it | `"query" needs its SQL after it, on the same line.` |
+| A thing, a group or a file as a query's value | `a query's values are text, numbers and booleans, but $user is a thing.` |
+| A query's rows set into a slot that is no group of things | `"a query" needs a group of things, but $n is an integer.` |
+| `changed rows` set into a slot that is no integer | `"changed rows" gives an integer, but $name is text.` |
+| `disconnect` with anything after it | `"disconnect" stands alone.` |
 | `stop loop` with no loop around it in its context, with more than one label, or with a label no loop around it carries | `"stop loop" has no loop around it.`, `"stop loop" takes one label at most.` or `no loop labeled "rows" is around this line.` |
 | `stop loop` where a slot isn't as the loop found it | `$line isn't as it was when the loop began. Free it or assign it before "stop loop".` |
 
@@ -1641,7 +1659,7 @@ In these messages a loop's own item and index are named `"this"` and `"this inde
 | A `get … as <type>` that names the wrong type | `memory 1 is an integer, but this line reads it as text.` |
 | A condition with more than 21845 comparisons | `this condition has too many comparisons.` |
 | A whole number past 64 bits, or a decimal past what a decimal holds | `"99999999999999999999" is too large for an integer.` or `… for a decimal.` |
-| A `{` or `}` in a block quote that is neither doubled nor part of `{get memory N as <type>}` | `a brace in a block quote must be doubled, or hold "get memory N as <type>".` |
+| A `{` or `}` in a block quote or a query that is neither doubled nor part of `{get memory N as <type>}` | `a brace in a block quote must be doubled, or hold "get memory N as <type>".`, or `a brace in a query …` |
 | A file too large for the format's 32-bit offsets, or text with more than 32767 parts | `this program is too large for one .fnb file.` |
 | A group freed while a slot that shows one of its things is assigned | `memory 2 shows a thing of memory 1, so free it before the group.` |
 | A property set or read without its type | `.festl sets a property with "set <name> of memory 1 as <type> to <value>", with text, an integer, a decimal, a boolean, a thing or a group as the type.` or `.festl reads a property with "get <name> of memory 1 as <type>", with text, an integer, a decimal, a boolean, a thing or a group as the type.` |
@@ -1686,6 +1704,7 @@ In these messages a loop's own item and index are named `"this"` and `"this inde
 | A FOR\_EACH whose item or index slot is assigned already, or whose two slots are one | `FOR_EACH needs two slots of its own for the item and the index.` |
 | A FOR\_EACH or GROUP\_ADD of a type the group doesn't hold | `memory 1 is a group of an integer, but FOR_EACH goes over another type.` or `memory 1 is a group of an integer, but GROUP_ADD_DECIMAL adds a decimal.` |
 | A group added to, removed from, freed or cleared inside a FOR\_EACH over it | `memory 1 is being looped over, and can't change here.` |
+| A QUERY\_ROWS whose group doesn't hold things | `memory 1 is a group of an integer, but QUERY_ROWS gives things.` |
 | A STOP\_LOOP that names no WHILE or FOR\_EACH open around it in its context | `STOP_LOOP names no loop around it.` |
 | A group freed or cleared while a slot that shows one of its things is assigned | `memory 1 shows a thing of memory 4, and is freed before it.` |
 | GROUP\_INDEX, GROUP\_EXTRACT or GROUP\_POSITION on a group that holds no things | `memory 5 is no group of things, which GROUP_INDEX needs.` |
@@ -1706,6 +1725,11 @@ In these messages a loop's own item and index are named `"this"` and `"this inde
 | A property of a property whose way holds no thing, or is missing when it is set | `"a" holds no thing, so it has no "b".` or `"a.b" can't be set: part of it is missing.` |
 | A property that holds a thing or a group, read as text or a number, or one that holds neither, read as a thing or a group | `"v" is a thing, so it can't be read as text or a number. Read it into a slot of its own type first.`, `"n" is an integer, not a thing.` or `"l" holds integers, but the group holds text.` |
 | A thing set to hold itself | `a thing can't hold itself.` |
+| A database file that can't be opened, or is no database | `can't open the SQLite database at /data/app.db: unable to open database file.`; the last part is SQLite's own message |
+| A query with no database connected | `no database is connected: "connect to sqlite" comes before a query.` |
+| A query the database refuses | `query failed: no such table: userz.`; the last part is the database's own message |
+| A query with more than one statement, with no SQL, or with a value where SQL takes none | `query failed: a query runs one statement, and this SQL has more than one.`, `query failed: there is no SQL to run.` or `query failed: a value can only stand where SQL expects a value.` |
+| A row with a column of bytes that are no text | `query failed: column "photo" holds bytes that are no text, which can't be read yet.` |
 | Things and groups inside one another more than 1,000 deep | `things and groups are nested too deeply.` |
 | Reading input when none remains | `there is no more input to read.` |
 | Every context waiting, with nothing left that could end a wait | `the program is waiting for something that can never happen.` |
@@ -2008,7 +2032,7 @@ Run it from source with `festina example.fest` or from FNB with `festina example
 | HTTPS | Built in with Mbed TLS: open port N with certificate \<path> and key \<path>, PEM files reloaded when they change; a reverse proxy still works |
 | Environment names | Ignore case; missing reads as empty text; env has \<name> tests for one |
 | Databases | One at a time: connect to sqlite \<path> or postgres \<connection string>; query runs SQL |
-| Database libraries | SQLite's library and a built-in PostgreSQL client, both in libfestrt; PostgreSQL encrypted with Mbed TLS; an unencrypted remote connection needs --allow-unencrypted-postgres |
+| Database libraries | SQLite's library, in the sqlite kit, which is built from the system's static library; a built-in PostgreSQL client in the postgres kit; PostgreSQL encrypted with Mbed TLS; an unencrypted remote connection needs --allow-unencrypted-postgres |
 | Values in SQL | Bound parameters, never pasted text |
 | Things and groups | a thing has named properties like a JavaScript object; a group holds values in order; a group owns its things |
 | Unsafe queries | unsafe query pastes values into SQL unchanged |
@@ -2024,6 +2048,8 @@ Run it from source with `festina example.fest` or from FNB with `festina example
 | Connections | A second connect switches; disconnect closes early; queries need a connection on every path |
 | Query concurrency | PostgreSQL pool of 10 connections by default; SQLite one connection, in turn |
 | Query results | Failures stop the program; changed rows per context; new IDs through returning |
+| Rows | A thing for each row, a property for each column under the column's name; a null column left out; SQLite's 1 and 0 for true and false |
+| Queries in FNB | The SQL as text parts, a slot part where a value stands, so a `?` in the SQL is never a value and reversing gives the line back |
 | Random values | get random text, uuid, uuid7, number and decimal anywhere a value can be read; from the system's secure source, with no weaker fallback and no seed |
 | Random text characters | The 62 letters and digits; 22 or more characters for anything that guards an account |
 | Random number range | Whole bounds include both ends; decimal bounds, or get random decimal, give a decimal from A up to but not including B |

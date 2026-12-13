@@ -6,16 +6,17 @@ Open work only. The reasoning behind every closed item is in [decisions.md](deci
 
 Each step is written specification first, tests second and implementation last.
 
-1. Databases, in parts. Built: groups of plain values, `for each` over them and `stop loop`; things and their properties; groups of things, with `index … of`, `extract`, `position of` and `for each thing`; reading and writing JSON, with things and groups inside things. Next: `connect` and `query` for SQLite; then PostgreSQL.
-2. Random values with `get random`, from the system's secure source.
-3. TLS with Mbed TLS: HTTP and HTTPS requests, HTTPS serving and encrypted PostgreSQL.
-4. Error handling with `attempt` and `on error`.
-5. Tasks with `define task` and `run`.
-6. Patterns with `define pattern` and `search for`.
-7. Splitting and joining text with `split … by` and `join … by`.
-8. Programs of several files with .fuse: `include`, `share memory`, `share tasks`, `use kit` and `auto kit`.
+1. Databases, in parts. Built: groups of plain values, `for each` over them and `stop loop`; things and their properties; groups of things, with `index … of`, `extract`, `position of` and `for each thing`; reading and writing JSON, with things and groups inside things; `connect`, `query`, `unsafe query` and `changed rows` for SQLite.
+2. Error handling with `attempt` and `on error`.
+3. PostgreSQL: `connect to postgres` and its pool.
+4. Random values with `get random`, from the system's secure source.
+5. TLS with Mbed TLS: HTTP and HTTPS requests, HTTPS serving and encrypted PostgreSQL.
+6. Tasks with `define task` and `run`.
+7. Patterns with `define pattern` and `search for`.
+8. Splitting and joining text with `split … by` and `join … by`.
+9. Programs of several files with .fuse: `include`, `share memory`, `share tasks`, `use kit` and `auto kit`.
 
-Kits (specification.md 3.27) come with what they hold: the http kit is built, and the json kit reads and writes things and groups; the sqlite and postgres kits and the rest of the json kit come with step 1 and the tls kit with step 3. `use kit` and `auto kit` come with step 8, and until then every program gets the kits its statements need.
+Kits (specification.md 3.27) come with what they hold: the http kit is built, the json kit reads and writes things and groups, and the sqlite kit connects and queries; the postgres kit comes with step 3 and the tls kit with step 5. `use kit` and `auto kit` come with step 9, and until then every program gets the kits its statements need.
 
 Milestone 1 covers text, numbers, assign, set and print. Milestone 2 adds comparisons, conditionals, loops, arithmetic and input. Milestone 3 runs both JIT and AOT, ahead of the benchmarks. Milestone 4 adds environment variables, non-blocking blocks and request handling. Milestone 5 adds SQLite and PostgreSQL databases, and random values. Milestone 6 adds Mbed TLS, for HTTP requests, HTTPS serving and encrypted PostgreSQL. Milestone 7 adds error handling with attempt and on error.
 
@@ -34,7 +35,15 @@ Open work in `src/compiler/` and `src/runtime/`:
 
 `src/runtime/festrt.c` holds groups, `src/runtime/festkit_json.c` writes them as JSON, and the loop rules are in `src/transpiler/phase2.c` and `fnb_load.c`. Open:
 
-- **A server stops on a request body that isn't JSON.** A failed conversion stops the program, and nothing can catch it until `attempt` is built. This is the first thing error handling should cover.
+- **Where SQLite's library comes from** is the owner's to choose (decisions.md #430): the system's `libsqlite3.a`, as now, or SQLite's source kept in the repository.
+- **`changed rows` only after `set … to`.** The specification lets it stand anywhere a number can, as in `print changed rows`.
+- **`index 1 of query …`** in one statement is not built: the rows go into a group first.
+- **A query with no `connect` before it fails while running.** The specification makes it a compile error where every path is known, by the tracking definite assignment uses.
+- **A query inside `without blocking` still runs in turn** on the program's own thread. The specification gives SQLite queries to the file pool.
+- **A query line with an unclosed single quote is refused** before it is known to be a query.
+- **A column of bytes that are no text stops the program;** there is no type for bytes.
+- **Without tests.** A database another program holds locked for more than five seconds, and a database file that can be read but not written.
+- **A server stops on a request body that isn't JSON,** and on a query that fails. A failed conversion stops the program, and nothing can catch it until `attempt` is built. This is the first thing error handling should cover.
 - **A group inside a thing is reached by copying it out.** `for each` and `index … of` work on a slot, so `set $tags from tags of $user` comes first, and changes to the copy go back with `set tags of $user from $tags`. Groups of groups can be read, kept and written, but not assigned or looped over.
 - **A property that holds a thing or a group can't be printed,** only read into a slot of its own type. A property set from a property is refused.
 - **`$user has city of address`** is refused: `has` takes one name.

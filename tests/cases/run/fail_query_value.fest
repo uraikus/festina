@@ -1,0 +1,5 @@
+assign $name as text
+set $name to Ann
+connect to sqlite fail_query_value.db
+print before
+query select '$name'

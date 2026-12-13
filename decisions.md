@@ -1226,6 +1226,48 @@ Asked for: "Continue on", after #428 named reading and writing JSON as the next 
 
 **Found by the checks.** A file whose bytes were changed could set a property to text with a line break, which the loader accepts and .festl can't spell; the reverser now says so instead of writing a file that doesn't compile.
 
+430. SQLITE: CONNECT, QUERY AND CHANGED ROWS
+
+Asked for: "Go ahead And we can put attempt on error ahead of postgres", after #429 named `connect` and `query` for SQLite as the next part.
+
+**Built.**
+
+- `connect to sqlite <path>` opens a database file, creating it when it is missing, and `disconnect` closes it. The path is text on the line, a text slot, or a source such as `get DATABASE from env`.
+- `query <sql>` runs one statement. Each `$name` in it is a value sent beside the SQL, so the database never reads it as SQL, and `$$` is one `$`.
+- `set $users from query <sql>` fills a group of things, one thing for each row. A slot with no type yet becomes that group.
+- `unsafe query <sql>` pastes each value into the SQL instead, for a table's or a column's name.
+- `set $n to changed rows` gives how many rows the context's last query changed.
+
+**Where SQLite's library comes from.** The plan was to keep SQLite's source in the repository, as its single-file form. That file is made by SQLite's own build, from its source tree, and this session was not allowed to run a build script it had downloaded; sqlite.org, which publishes the file ready-made, is outside what this session can reach. So the sqlite kit is built from the system's static library instead, `libsqlite3.a`, which `scripts/test.sh` finds through the compiler and CI installs as `libsqlite3-dev`. The kit's library holds SQLite's objects along with its own, so `festina` and every compiled program still run with nothing installed; what changed is that building Festina needs one more package, as it needs LLVM. The version is then the system's (3.45.1 on Ubuntu 24.04) and its fixes arrive with the system's. Keeping the source in the repository instead pins one version on every machine, at the cost of a file of about nine megabytes and of updating it by hand. The owner chooses; moving between the two changes `scripts/test.sh` and nothing else.
+
+**The order of the build.** The owner moved error handling ahead of PostgreSQL, since a server that stops on a bad request body or a failed query needs `attempt` before it needs a second database. todo.md has the new order.
+
+**How it sits in FNB.** The specification had QUERY take its SQL as one text constant with placeholders, then the slots. I stored the SQL as text parts instead, the form PRINT\_TEXT\_PARTS already has: a constant part is SQL and a slot part is a value where it stands. The file then says where each value goes without marking the SQL, so a `?` that is part of the SQL is never taken for a value, reversing gives the line back exactly, and UNSAFE\_QUERY is the same instruction with the values pasted in. Rows that are kept make it QUERY\_ROWS, with the group first, where the specification had an optional last operand that the instruction's length would have had to explain.
+
+**Readings I took, for the owner to confirm.**
+
+- A column becomes a property under its own name. `count(*)` is no property name, so it is kept and printed but can't be read; `select count(*) as total` can.
+- A null column is left out of the thing, as a JSON null is, so `$row has note` asks whether it had a value.
+- SQLite has no booleans. `true` goes in as 1 and comes back as the integer 1.
+- A column of bytes that are no text stops the program. There is no type for bytes yet.
+- A query that only reads sets `changed rows` to 0, where SQLite's own count would keep the last change's.
+- One statement to a query. A `;` or a comment after it is allowed, since people write them, and a second statement fails while running.
+- A `$name` inside an SQL string is still a value, as the specification says every `$name` is, so SQLite finds no place for it and the query fails while running. The message says a value can only stand where SQL expects one.
+- In an unsafe query a boolean is pasted as `true` or `false` and a number as `print` shows it.
+- A second `connect` closes the first connection. `disconnect` with no connection does nothing.
+- A file that is no database fails at `connect`, not at the first query: SQLite reads a file only when it must, so the kit asks it one question on connecting.
+- The kit waits up to five seconds for a database another program has locked, then fails with SQLite's message.
+
+**Left for later**, each in todo.md:
+
+- `changed rows` only after `set … to`. The specification lets it stand anywhere a number can, as in `print changed rows`.
+- `index 1 of query …` in one statement. The rows go into a group first.
+- A query with no `connect` before it fails while running. The specification makes it a compile error where every path is known.
+- Inside `without blocking`, a query still runs in turn on the program's own thread, so a slow query holds up the rest. The specification gives it to the file pool.
+- A line with an unclosed single quote is refused before it is known to be a query, so SQL can't hold an odd number of them outside the usual `''`.
+
+**Found by the checks.** An SQL comment after the statement was taken for a second statement; the kit now asks SQLite whether anything runnable follows. Bytes changed in a compiled file could give SQL with a quote that one line of .festl can't hold; the reverser now refuses it with a message.
+
 ## Questions settled while the specification was drafted
 
 Every question raised during drafting, by topic, with where its answer lives in specification.md.

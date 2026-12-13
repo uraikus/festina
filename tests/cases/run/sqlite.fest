@@ -1,0 +1,87 @@
+comment An SQLite database: connecting, queries with values, rows as things.
+assign $name as text
+assign $score as a decimal
+assign $active as a boolean
+assign $limit as an integer
+assign $count as an integer
+assign $users as a group of things
+assign $first as a thing
+connect to sqlite sqlite_case.db
+query drop table if exists users
+query create table users (id integer primary key, name text, score real, active integer, note text)
+set $count to changed rows
+print $count
+
+set $name to O'Brien
+set $score to 2.5
+set $active to true
+query insert into users (name, score, active) values ($name, $score, $active)
+set $name to x'); drop table users; --
+set $score to 10
+set $active to false
+query insert into users (name, score, active, note) values ($name, $score, $active, 'costs $$5 {each}')
+query insert into users (name, score, active) values ('Zoë', 7.25, 1), ('Li', 0.5, 1); -- two at once
+set $count to changed rows
+print $count
+
+set $users from query select * from users order by id
+print $users
+set $count to changed rows
+print $count
+for each thing in $users do print this name
+
+set $limit to 5
+set $users from query select name, score from users where score > $limit order by score desc
+print $users
+set $first from index 1 of $users
+print name of $first
+if $first has note then print has a note
+else print no note
+
+query update users set active = 0 where score < $limit
+set $count to changed rows
+print $count
+query delete from users where name = 'nobody'
+set $count to changed rows
+print $count
+
+set $users from query select count(*) as total, count(*), sum(score) as points from users
+print $users
+set $first from index 1 of $users
+set $count to total of $first
+print $count
+free $first
+
+set $users from query select name from users where id > 100
+if $users is empty then print no rows
+
+comment A new row's id comes back with "returning".
+set $users from query insert into users (name) values ('New') returning id, name
+print $users
+set $count to changed rows
+print $count
+free $users
+
+assign $rows
+assign $table as text
+set $table to users
+set $limit to 2
+set $rows from unsafe query select id from $table where id <= $limit and active = false
+print $rows
+unsafe query delete from $table where id = $limit
+set $count to changed rows
+print $count
+
+assign $path as text
+set $path to sqlite_case_two.db
+connect to sqlite $path
+query create table if not exists seen (n integer)
+query delete from seen
+query insert into seen values (1), (2), (3)
+set $rows from query select n from seen where n <> 2
+print $rows
+disconnect
+disconnect
+connect to sqlite sqlite_case.db
+set $rows from query select count(*) as left from users
+print $rows

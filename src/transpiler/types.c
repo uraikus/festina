@@ -670,7 +670,23 @@ static void statement_set(State *s, size_t at)
         error(s, s->line_number, "\"set\" needs a value after \"%s\".", from ? "from" : "to");
         return;
     }
+    bool unsafe = from && word_at(s, connector + 1, "unsafe") &&
+                  word_at(s, connector + 2, "query");
+    if (unsafe || (from && word_at(s, connector + 1, "query"))) {
+        /* A query gives a group of things, and a slot with no type yet
+         * becomes one (3.19). */
+        size_t rows;
+        if (live_definition(s, slot, &rows) && s->definitions[rows].kind == TYPE_NONE) {
+            s->definitions[rows].kind = TYPE_GROUP;
+            s->definitions[rows].item = TYPE_THING;
+        }
+        return;
+    }
     Value value = classify(s, connector + 1, s->count, from);
+    if (!from && connector + 3 == s->count && word_at(s, connector + 1, "changed") &&
+        word_at(s, connector + 2, "rows")) {
+        value = (Value){VALUE_LITERAL, TYPE_INTEGER, 0}; /* `changed rows` is a count */
+    }
     size_t destination;
     if (!live_definition(s, slot, &destination)) {
         return;

@@ -1,0 +1,8 @@
+assign $n as an integer
+set $n to 1
+without blocking start
+    print $n
+end
+without blocking start
+    set $n to changed rows
+end

@@ -1,0 +1,33 @@
+comment Every form of the database statements.
+assign $name as text
+assign $age as an integer
+assign $ratio as a decimal
+assign $ok as a boolean
+assign $rows
+assign $count
+assign $path as text
+connect to sqlite app.db
+connect to sqlite 'my data/app.db'
+connect to sqlite $path
+connect to sqlite get DATABASE from env
+query create table t (a, b)
+query   insert into t values ($name, $age), ($ratio, $ok)   
+query select '{"a": 1}', '$$', $name$age
+unsafe query delete from $name where a = $age
+set $rows from query select * from t where a = $name
+set $rows from unsafe query select * from $name
+set $count to changed rows
+if $count greater than 0 then query delete from t
+for each thing in $rows do query insert into t values ($age, 1)
+without blocking query update t set a = $age
+without blocking start
+    query delete from t
+    set $count to changed rows
+end
+on request start
+    assign $found as a group of things
+    set $found from query select 1 where 'x' = the path
+    respond with $found
+    free $found
+end
+disconnect

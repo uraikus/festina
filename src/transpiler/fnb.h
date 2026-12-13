@@ -158,7 +158,14 @@ typedef enum {
     OP_RESPOND_THING = 0x0D17,
     OP_RESPOND_GROUP = 0x0D18,
     OP_RESPOND_FILE = 0x0D19,
-    OP_RESPOND_STATUS = 0x0D1A
+    OP_RESPOND_STATUS = 0x0D1A,
+    OP_CONNECT_SQLITE = 0x0F01, /* its operand is the path, as text */
+    OP_DISCONNECT = 0x0F03,
+    OP_QUERY = 0x0F11,             /* the SQL as text parts; a slot part is a value */
+    OP_QUERY_ROWS = 0x0F12,        /* a group of things, then the parts */
+    OP_UNSAFE_QUERY = 0x0F13,      /* the same, with each value pasted into the SQL */
+    OP_UNSAFE_QUERY_ROWS = 0x0F14,
+    OP_CHANGED_ROWS = 0x0F21 /* an integer slot, which takes the count */
 } Opcode;
 
 /* What turns a PRINT opcode into the RESPOND opcode for the same value. */
