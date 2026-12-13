@@ -70,6 +70,20 @@ uint64_t fnb_text(FnbWriter *writer, const char *text, size_t length)
     return packed;
 }
 
+uint64_t fnb_property(FnbWriter *writer, uint32_t slot, const char *name, size_t length)
+{
+    if (length == 0 || length > 255 ||
+        !reserve(writer, &writer->constants, writer->constant_bytes, &writer->constant_capacity,
+                 length + 1)) {
+        return 0;
+    }
+    uint64_t offset = writer->constant_bytes;
+    writer->constants[offset] = (uint8_t)length;
+    memcpy(writer->constants + offset + 1, name, length);
+    writer->constant_bytes += length + 1;
+    return ((uint64_t)slot << 32) | offset;
+}
+
 void fnb_emit(FnbWriter *writer, uint16_t opcode, uint16_t flags, const uint64_t *operands,
               size_t count)
 {

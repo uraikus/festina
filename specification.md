@@ -647,7 +647,7 @@ free $people
 print name of $first
 ```
 
-**Properties.** `name of $user` reads a property anywhere a value can go, and `set name of $user to Bob` or `set name of $user from $n` sets one; because the word after `set` is not `$` or `memory`, it names a property. Property names are one word and ignore case.
+**Properties.** `name of $user` reads a property anywhere a value can go, and `set name of $user to Bob` or `set name of $user from $n` sets one; because the word after `set` is not `$` or `memory`, it names a property. Property names are one word and ignore case. A name is made of letters, digits, `_` and `-`, starts with a letter or `_`, and is 255 bytes at most. It can't be one of the words a condition or a read is built from: `and`, `equals`, `does`, `greater`, `less`, `has`, `of`, `as`, `to`, `from` and `memory`. A thing keeps a name as it was first written, which is how it prints.
 
 ```
 print name of $user
@@ -655,7 +655,18 @@ if name of $user equals 'Bob' then print Found
 set name of $user to Robert
 ```
 
-Each property carries its own type, like a JavaScript object, which makes properties the one place Festina checks a type while running. Reading one into a typed slot goes through the conversion table and fails while running if it cannot convert, so a slot that receives a property needs a declared type. A missing property reads as empty, and the condition `$user has name` tests for one.
+Each property carries its own type, like a JavaScript object, which makes properties the one place Festina checks a type while running. A property takes the type of what it is given: `set age of $user to 42` makes an integer, `to 2.5` a decimal, `to true` a boolean and any other literal text, so `to '42'` is text; `from $slot` takes the slot's type. Setting a property again replaces it, type and all. A property holds text, a number or a boolean, or a thing or a group (see Nesting).
+
+Reading one into a typed slot goes through the conversion table and fails while running if it cannot convert, so a slot that receives a property needs a declared type. A property of the slot's own type is taken as it is; an integer and a decimal convert as numbers do; anything else converts as its text would, so the text `42` goes into an integer slot and `Bob` fails with `can't convert 'Bob' to an integer.` Where no type is asked for, as in `print` or in a group of text, a property is read as text. A missing property reads as empty, and the condition `$user has name` tests for one; `$user is empty` holds when the thing has no properties at all.
+
+In a condition, a property is read as the type of what it is compared with, and two properties compare as text. Against a number the property's own type counts: two integers compare exactly, and anything else as decimals, so `height of $user less than 2` holds for 1.85. Text is read as the number it spells, and text that spells none fails while running, as does a missing property, which is empty text.
+
+```
+if age of $user greater than 40 and admin of $user equals true then print Old admin
+if $user has email then print email of $user
+```
+
+A property named `count` is read like any other; `count of` a group is the group's count, and the slot's type tells them apart.
 
 **Nesting.** A property can hold a thing or a group, and a group can hold things or groups, so data read from JSON keeps its shape: `city of address of $user` reads a property of a property (3.21).
 
@@ -1173,12 +1184,12 @@ Every opcode belongs to one of three categories, set by where it may appear in a
 | index \<number> of \<value> | One opcode, GROUP\_INDEX |
 | unsafe query \<sql> | One opcode, UNSAFE\_QUERY, with a non-blocking form |
 | \<thing or group> is empty | A condition; IS\_EMPTY inside an IF or WHILE |
-| \<name> of \<thing> | One opcode, GET\_PROPERTY, checking the property's type while running |
-| set \<name> of \<thing> to \<literal>, or from \<value> | One opcode, SET\_PROPERTY |
+| \<name> of \<thing> | A value source of the instruction that uses it (5.6), read as the type that instruction works on and checked while running |
+| set \<name> of \<thing> to \<literal>, or from \<value> | One opcode, SET\_PROPERTY, typed by the value |
 | \<thing> has \<name> | A condition; HAS\_PROPERTY inside an IF or WHILE |
 | extract index \<number> of \<group> to \<slot> | One opcode, GROUP\_EXTRACT |
 | for each \<type> in \<group> do \<statement> | One opcode, FOR\_EACH, closed by END; the statement may be start |
-| this, this \<property>, this index | Reads of the two slots the loop gives its item and its index (5.6); GET\_PROPERTY on the item for a property |
+| this, this \<property>, this index | Reads of the two slots the loop gives its item and its index (5.6); a property of the item for `this <property>` |
 | stop loop, stop loop \<label> | One opcode, STOP\_LOOP, naming the loop |
 | add \<value> to \<group> | One opcode, GROUP\_ADD, typed by the value |
 | remove index \<number> of \<group> | One opcode, GROUP\_REMOVE |
@@ -1305,7 +1316,7 @@ typedef struct {
 - A text constant packs its offset into the constant-data section in the low 32 bits and its length in bytes in the high 32 bits. Constant text is UTF-8 with no terminator.
 - An integer constant is a 64-bit two's-complement number, a decimal constant is an IEEE 754 double, and a boolean constant is 0 or 1.
 - In the instruction flags, bit 0 says the instruction's value operand is a constant rather than a slot ID, and bit 1 says the value is an integer slot to be widened to a decimal.
-- Bits 4 to 7 of the flags say where a text value comes from when it is neither: 0 for a slot or a constant, and 1 for an environment variable, whose name is the operand, as a text constant. 2 to 10 are the properties of the request being answered (3.16): 2 the method, 3 the path, 4 the query, 5 a parameter, 6 a header, 7 the protocol, 8 the body, 9 the address and 10 the port; the operand is the name for a parameter or a header, a text constant that is one plain word, and 0 for the rest. MEMORY\_SET\_TEXT, the CONVERT opcodes that read text, PRINT\_TEXT, RESPOND\_TEXT, SET\_HEADER and the opcodes that take a whole number take one; so `get port from env` and `the path` are places a value comes from, not instructions of their own. The other sources of 3.18 to 3.25 get their numbers when they are built.
+- Bits 4 to 7 of the flags say where a text value comes from when it is neither: 0 for a slot or a constant, and 1 for an environment variable, whose name is the operand, as a text constant. 2 to 10 are the properties of the request being answered (3.16): 2 the method, 3 the path, 4 the query, 5 a parameter, 6 a header, 7 the protocol, 8 the body, 9 the address and 10 the port; the operand is the name for a parameter or a header, a text constant that is one plain word, and 0 for the rest. MEMORY\_SET\_TEXT, the CONVERT opcodes that read text, PRINT\_TEXT, RESPOND\_TEXT, SET\_HEADER and the opcodes that take a whole number take one; so `get port from env` and `the path` are places a value comes from, not instructions of their own. 11 is a property of a thing (3.19). Its operand holds the thing's slot in its high 32 bits and, in its low 32 bits, where the property's name is in the constants section: one byte of length, then the name. Unlike the other sources, a property is not always text: it is read as the type the instruction works on. So a CONVERT opcode from text to an integer, a decimal or a boolean, with this source, reads the property as that type (3.19), and a comparison of any type may have a property on either side. The other sources of 3.18 to 3.25 get their numbers when they are built.
 
 ### 5.4 Conditions
 
@@ -1323,7 +1334,7 @@ A comparison of an integer with a decimal uses the decimal opcode. An integer sl
 
 In a condition, bits 20 to 23 of the comparison operand say where the left value comes from and bits 24 to 27 the right, numbered as in an instruction's flags (5.6): 1 is an environment variable, whose name is that side's operand, and 2 to 10 a property of the request.
 
-`input remains` is a condition with no values: its comparison operand holds INPUT\_REMAINS, and its two value operands are zero. `env has <name>` holds ENV\_HAS, with the name as its left operand, a text constant, and zero as its right.
+`input remains` is a condition with no values: its comparison operand holds INPUT\_REMAINS, and its two value operands are zero. `env has <name>` holds ENV\_HAS, with the name as its left operand, a text constant, and zero as its right. `<thing> has <name>` holds HAS\_PROPERTY, with the property as its left operand, in the form a property source has (5.3), and `<thing or group> is empty` holds IS\_EMPTY, with the slot as its left operand; both have zero as their right. A comparison of integers or decimals with a property on one side asks the runtime for the property's order against the number, which compares two integers exactly and anything else as decimals.
 
 ### 5.5 Verification
 
@@ -1338,7 +1349,8 @@ The loader checks every .fnb file in one pass before generating any code. A file
 - That every path through an ON\_REQUEST block responds exactly once or reaches USE\_ROUTE once, that every path through an ON\_ROUTE block responds exactly once, and that no two ON\_ROUTE paths have the same shape.
 - That each typed opcode matches its slot's assigned type.
 - That every text constant lies inside the constant-data section and is valid UTF-8, every boolean constant is 0 or 1, every decimal constant is finite, and every text part has a known kind.
-- That each condition of an IF or WHILE holds a comparison opcode, INPUT\_REMAINS or ENV\_HAS, sets only the bits of 5.4, and compares values of the opcode's type.
+- That each condition of an IF or WHILE holds a comparison opcode, INPUT\_REMAINS, ENV\_HAS, HAS\_PROPERTY or IS\_EMPTY, sets only the bits of 5.4, and compares values of the opcode's type.
+- That a property operand names a slot that holds a thing, and a name that lies inside the constants section and is a word a property can have (3.19).
 - That IF, WHILE, FOR\_EACH, NONBLOCKING, ON\_REQUEST, ON\_ROUTE, ATTEMPT, ON\_ERROR, ELSE and END nest correctly, with at most one ELSE per IF, none in a WHILE, and no RESPOND or USE\_ROUTE inside an ATTEMPT.
 
 ### 5.6 Typed opcodes
@@ -1385,7 +1397,7 @@ This is the master list of FNB opcodes; the dispatch table and every example fol
 | Environment | 0x0B | ENV\_HAS 1 |
 | Concurrency | 0x0C | NONBLOCKING 1, WAIT 2, LOCK 3, UNLOCK 4 |
 | Network | 0x0D | OPEN\_PORT 0x01, ON\_REQUEST 0x02, SET\_STATUS 0x05, SET\_HEADER 0x06; RESPOND\_TEXT 0x11, RESPOND\_TEXT\_CONSTANT 0x12, RESPOND\_TEXT\_PARTS 0x13, RESPOND\_INTEGER 0x14, RESPOND\_DECIMAL 0x15 and RESPOND\_BOOLEAN 0x16, each 0x0910 above the PRINT opcode for the same value; RESPOND\_FILE 0x19, RESPOND\_STATUS 0x1A; ON\_ROUTE 0x03, USE\_ROUTE 0x04 |
-| Things and groups | 0x0E | GROUP\_ADD\_ plus the type of the value, numbered by type code: GROUP\_ADD\_TEXT is 0x0E01 and GROUP\_ADD\_BOOLEAN 0x0E04; GROUP\_REMOVE 0x11, GROUP\_COUNT 0x12 |
+| Things and groups | 0x0E | GROUP\_ADD\_ plus the type of the value, numbered by type code: GROUP\_ADD\_TEXT is 0x0E01 and GROUP\_ADD\_BOOLEAN 0x0E04; GROUP\_REMOVE 0x11, GROUP\_COUNT 0x12; SET\_PROPERTY\_ plus the type of the value, from SET\_PROPERTY\_TEXT 0x21 to SET\_PROPERTY\_BOOLEAN 0x24; HAS\_PROPERTY 0x31 and IS\_EMPTY 0x32, inside an IF or WHILE |
 
 The other families, and the rest of this one, get their numbers when they are built.
 
@@ -1415,6 +1427,8 @@ The other families, and the rest of this one, get their numbers when they are bu
 | ELSE, END | None |
 | MEMORY\_ASSIGN\_GROUP | The slot; flag bits 8 to 11 hold the type code of what the group holds |
 | PRINT\_GROUP | The group's slot |
+| PRINT\_THING | The thing's slot |
+| SET\_PROPERTY\_… | The property, as a property source writes one (5.3), then the value: a slot of the opcode's type; a constant, with the constant flag; or, for text, text from a source |
 | GROUP\_ADD\_… | The group's slot, then the value: a slot of the opcode's type; a constant, with the constant flag; or, for text, text from the environment or the request |
 | GROUP\_REMOVE | The group's slot, then the place: an integer slot, or a constant with the constant flag |
 | GROUP\_COUNT | The integer slot that takes the count, then the group's slot |
@@ -1426,6 +1440,8 @@ A part's first operand is its kind: 0 for a text constant, or the type code of a
 **Literals.** Phase 2 reads each literal as its target's type (3.5). Quotes are removed, and `''` becomes one apostrophe, only when the whole value is one quoted text; any other value is kept as written. A whole number must fit 64 bits, and a decimal must be finite. `print` with a literal always prints it as text.
 
 **Blocks.** `start` and block labels exist only in source. In FNB, IF holds its condition, an optional ELSE separates the two branches, and END closes every IF; WHILE holds its condition the same way, and its END jumps back to test it again. One-line and block forms encode the same way, and the compiler opens and closes LLVM basic blocks with a simple stack as it meets these opcodes. `else if` is an ELSE that holds an IF, so a chain ends with one END for each IF.
+
+**Properties.** In .festl a property is set with its type written out, `set name of memory 1 as text to Bob` or `set age of memory 1 as an integer to get memory 2 as an integer`, and read as `get name of memory 1 as text`, where the type is the one the read is wanted as. The conditions are `memory 1 has name` and `memory 1 is empty`.
 
 **Loops over groups.** FNB has no `this`: FOR\_EACH names two slots, which it assigns for as long as its body runs, one of the group's item type for the item and an integer for its index. Both must be unassigned where the loop starts, and are unassigned again after its END. Phase 1 numbers them after every other slot of the file: the first `for each` in the source gets the next two IDs for its item and its index, the second the two after, and so on. In .festl the loop is written with them, as `for each text in memory 1 as memory 4 at memory 5 do`, and reads of `this` and `this index` are reads of those slots. STOP\_LOOP names its loop by the index of the instruction that opened it, so labels never reach FNB; .festl writes `stop loop` for the innermost loop and `stop loop 2`, `stop loop 3` and so on for the loop that many loops out. The loader checks that the loop is open around the STOP\_LOOP in the same context, that every slot but the items of the loops being left is as the loop found it, and that no instruction inside a FOR\_EACH adds to, removes from, frees or clears its group.
 
@@ -1564,6 +1580,12 @@ report.fest, line 12: can't convert 'abc' to an integer.
 | A value that starts with a word of the language that begins a kind of value not built yet | `"get" starts a kind of value that can't be transpiled yet. If it is meant as text, put the text in single quotes.` |
 | `input remains` with more beside it | `"input remains" takes nothing else.` |
 | A boolean compared by size | `booleans can only be compared with "equals" or "does not equal".` |
+| A property of a slot that is no thing | `$t is text, and only a thing has properties.` |
+| A name a property can't have | `a property's name is one word of letters, digits, "_" and "-", and not a word that conditions use, such as "and".` |
+| `set` with neither a slot nor a property after it, or a property with no `to` or `from` | `"set" needs a slot or a property, as in "set $name to Bob" or "set name of $user to Bob".` or `"set" needs "to" or "from" after the property.` |
+| A property read into a file, a thing or a group | `a property is read into text, a number or a boolean, but $f is a file.` |
+| A property compared with a thing, a group or a file | `can't compare a property with a thing.` |
+| `has` or `is empty` after a slot that is no thing | `$t is text, and only a thing has properties.` or `$t is text, and only a thing or a group can be empty.` |
 | A group assigned without what it holds | `say what the group holds, as in "a group of text": a group that takes its type from its first item can't be transpiled yet.` |
 | `add` with a value the group doesn't hold | `$names is a group of text, so it can't take an integer.` |
 | `set` with a group as its target | `a group takes its items one at a time, with "add".` |
@@ -1591,6 +1613,9 @@ In these messages a loop's own item and index are named `"this"` and `"this inde
 | A whole number past 64 bits, or a decimal past what a decimal holds | `"99999999999999999999" is too large for an integer.` or `… for a decimal.` |
 | A `{` or `}` in a block quote that is neither doubled nor part of `{get memory N as <type>}` | `a brace in a block quote must be doubled, or hold "get memory N as <type>".` |
 | A file too large for the format's 32-bit offsets, or text with more than 32767 parts | `this program is too large for one .fnb file.` |
+| A property set or read without its type | `.festl sets a property with "set <name> of memory 1 as <type> to <value>", with text, an integer, a decimal or a boolean as the type.` or `.festl reads a property with "get <name> of memory 1 as <type>", with text, an integer, a decimal or a boolean as the type.` |
+| A property set with a value of another type than the line names | `this line sets the property as an integer, but received text.` |
+| A property read as another type than the slot it goes into, or as anything but text where only text can stand | `memory 2 is an integer, but this line reads the property as text.` or `a property is read as text here: write "as text".` |
 | A group assigned without what it holds | `.festl says what a group holds, as in "a group of text".` |
 | A `for each` that doesn't name its group and its two slots | `.festl writes "for each <type> in memory 1 as memory 2 at memory 3 do", with text, integer, decimal or boolean as the type.` |
 | A `for each` whose item or index slot is assigned already, or is the group, or whose two slots are one | `"for each" needs two slots of its own, not assigned, for the item and its index.` |
@@ -1631,6 +1656,8 @@ In these messages a loop's own item and index are named `"this"` and `"this inde
 | A FOR\_EACH or GROUP\_ADD of a type the group doesn't hold | `memory 1 is a group of an integer, but FOR_EACH goes over another type.` or `memory 1 is a group of an integer, but GROUP_ADD_DECIMAL adds a decimal.` |
 | A group added to, removed from, freed or cleared inside a FOR\_EACH over it | `memory 1 is being looped over, and can't change here.` |
 | A STOP\_LOOP that names no WHILE or FOR\_EACH open around it in its context | `STOP_LOOP names no loop around it.` |
+| A property operand whose slot holds no thing, or an IS\_EMPTY whose slot holds neither a thing nor a group | `memory 2 is an integer, but PRINT_TEXT needs a thing.` or `memory 3 is text, but IS_EMPTY needs a thing or a group.` |
+| A property operand whose name is not a word a property can have | `the instruction is damaged.` |
 
 **Run-time failures.** These stop the program (7), each after `program.fest, line N: `, or after `program.fnb, instruction N: ` when the file carries no source lines:
 
@@ -1707,6 +1734,8 @@ InstructionHandler instruction_table[] = {
 Each handler receives a context holding the LLVM context, module and IR builder; memory metadata; type information; constant-data references; the current function and basic block; a stack of open blocks (IF, ELSE, WHILE, FOR\_EACH, NONBLOCKING, ON\_REQUEST, ON\_ROUTE, ATTEMPT and ON\_ERROR), so each ELSE and END finds its match; and the error state.
 
 ### 6.3 Memory slots
+
+**Things.** A thing's slot holds a pointer to the thing, which `libfestrt` allocates: its properties in the order they were first set, each with its name, its type code and its value. Things are counted, so one that two holders share lives until both let go of it. A property is found by going through the names, ignoring case. A thing still assigned where its function ends is released there.
 
 **Groups.** A group's slot holds a record of its items, how many there are, how many it has room for and the type code of what it holds. The items sit side by side in one allocation that `libfestrt` doubles as it fills: 8 bytes for each integer or decimal, 1 for each boolean, and a text record for each text, which owns its own bytes. A FOR\_EACH asks `libfestrt` for the next item each time round, giving it the type the loop was compiled for; a group that holds another type by then gives it nothing, so a loop never reads an item as the wrong shape. The loop's text item is released where the loop ends, including where a STOP\_LOOP leaves it. A group still assigned where its function ends is released there.
 
@@ -1947,6 +1976,8 @@ Run it from source with `festina example.fest` or from FNB with `festina example
 | Properties | \<name> of \<thing>; each carries its own type, checked while running; missing reads as empty |
 | Extract | extract index \<number> of \<group> to \<slot> |
 | Looping over groups | for each \<type> in \<group>; this for the current item; stop loop \<label> |
+| Properties | \<name> of \<thing>; each carries its own type; read as the type wanted, converting while running; \<thing> has \<name>; \<thing> is empty |
+| A property in FNB | A value source: the thing's slot and the name's place in one operand; SET\_PROPERTY typed by the value |
 | Groups of plain values | a group of text, integers, decimals or booleans; add … to, remove index … of, count of; printed as a JSON array |
 | A loop's item in FNB | Two slots of the loop's own, numbered after every other slot; no opcode for `this` |
 | Extract behavior | Removes the thing; later items move up |

@@ -387,7 +387,6 @@ static void line_errors(void)
 
 static void not_built_yet(void)
 {
-    fails("assign memory 1 as a thing\n", 1, "\"a thing\" can't be compiled yet.");
     fails("connect to sqlite app.db\n", 1, "\"connect\" can't be compiled yet.");
 }
 

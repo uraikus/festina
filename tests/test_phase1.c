@@ -374,7 +374,7 @@ static void condition_errors(void)
           "a condition is missing.");
     fails("assign $n as a number\nif greater than $n then print 1\n", 2,
           "\"greater than\" needs a value on each side.");
-    fails("assign $t as a thing\nif $t has name then print 1\n", 2,
+    fails("assign $t as text\nif $t failed then print 1\n", 2,
           "this condition can't be transpiled yet.");
     fails("if env has then print 1\n", 1, "\"env has\" needs one name.");
     fails("if env has 'a b' then print 1\n", 1, "\"env has\" needs one name.");

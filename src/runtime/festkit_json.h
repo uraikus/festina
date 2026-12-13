@@ -9,7 +9,15 @@
 /* Writes the group as a compact JSON array, at the end of `text`. */
 void festkit_json_group(const FestGroup *group, FestText *text);
 
+/* Writes the thing as a compact JSON object, its properties in the order
+ * they were first set; a thing that isn't there is `{}`. */
+void festkit_json_thing(const FestThing *thing, FestText *text);
+
 /* ---- What compiled code calls ---- */
+
+/* `print <thing>`: the object, on one line. */
+void festkit_json_print_thing(const FestThing *thing);
+
 
 /* `print <group>`: the array, on one line. */
 void festkit_json_print_group(const FestGroup *group);

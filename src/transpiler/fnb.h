@@ -43,7 +43,12 @@ typedef enum {
 #define FNB_SOURCE_BODY 8
 #define FNB_SOURCE_ADDRESS 9
 #define FNB_SOURCE_PORT 10
-#define FNB_SOURCE_LAST 10
+/* A property of a thing. The operand holds the thing's slot in its high
+ * half and, in its low half, where the property's name is in the
+ * constants: one byte of length, then the name. The value is read as the
+ * type the instruction works on. */
+#define FNB_SOURCE_PROPERTY 11
+#define FNB_SOURCE_LAST 11
 #define FNB_VALUE_SOURCE_SHIFT 4
 #define FNB_VALUE_SOURCE_MASK 0x00F0
 #define FNB_VALUE_FROM_ENV (FNB_SOURCE_ENV << FNB_VALUE_SOURCE_SHIFT)
@@ -131,6 +136,9 @@ typedef enum {
     OP_GROUP_ADD = 0x0E00, /* plus the item's type code, text to boolean */
     OP_GROUP_REMOVE = 0x0E11,
     OP_GROUP_COUNT = 0x0E12,
+    OP_SET_PROPERTY = 0x0E20, /* plus the value's type code, text to boolean */
+    OP_HAS_PROPERTY = 0x0E31, /* a condition whose left operand is a property (5.4) */
+    OP_IS_EMPTY = 0x0E32,     /* a condition whose left operand is a thing's or a group's slot */
     OP_OPEN_PORT = 0x0D01,
     OP_ON_REQUEST = 0x0D02, /* opens the request block, which END closes */
     OP_ON_ROUTE = 0x0D03,   /* opens a route's block; its operand is the route's path */
@@ -178,6 +186,10 @@ void fnb_use_slot(FnbWriter *writer, uint32_t slot);
 
 /* Stores constant text and returns it packed: offset low, length high. */
 uint64_t fnb_text(FnbWriter *writer, const char *text, size_t length);
+
+/* Stores a property's name and returns the operand that names it on the
+ * thing in `slot` (see FNB_SOURCE_PROPERTY). The name is 1 to 255 bytes. */
+uint64_t fnb_property(FnbWriter *writer, uint32_t slot, const char *name, size_t length);
 
 /* Adds one instruction with its operands. */
 void fnb_emit(FnbWriter *writer, uint16_t opcode, uint16_t flags, const uint64_t *operands,
@@ -227,6 +239,13 @@ uint64_t fnb_operand(const FnbInstruction *instruction, size_t index);
 
 /* The text a packed text constant names; it has no terminator. */
 const char *fnb_constant_text(const FnbProgram *program, uint64_t packed, size_t *length);
+/* Whether a property can have this name: one word of letters, digits, `_`
+ * and `-` that starts with a letter or `_`, and is none of the words a
+ * condition or a read is built from. Bytes past ASCII count as letters. */
+bool fnb_property_word(const char *name, size_t length);
+/* The name a property operand carries, once the loader has checked it;
+ * the thing's slot is the operand's high half. */
+const char *fnb_property_name(const FnbProgram *program, uint64_t operand, size_t *length);
 
 /* An opcode's name, such as "MEMORY_SET_INTEGER", or NULL for none. */
 const char *fnb_opcode_name(uint16_t opcode);

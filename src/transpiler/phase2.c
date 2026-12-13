@@ -222,6 +222,8 @@ static unsigned code_of(SlotType type)
         return FNB_BOOLEAN;
     case TYPE_FILE:
         return FNB_FILE;
+    case TYPE_THING:
+        return FNB_THING;
     case TYPE_GROUP:
         return FNB_GROUP;
     default:
@@ -307,6 +309,17 @@ static int read_get(Phase2 *p, const char *line, const Token *tokens, size_t fro
     return 1;
 }
 
+/* Whether tokens[at] can name a property; reports it when not. */
+static bool property_word(Phase2 *p, size_t at)
+{
+    if (fnb_property_word(p->line + p->tokens[at].start, p->tokens[at].length)) {
+        return true;
+    }
+    error(p, "a property's name is one word of letters, digits, \"_\" and \"-\", and not a "
+             "word that conditions use, such as \"and\".");
+    return false;
+}
+
 /* Reads the value in tokens[from..to), which holds at least one token. */
 static Value read_value(Phase2 *p, size_t from, size_t to, bool after_from)
 {
@@ -317,6 +330,40 @@ static Value read_value(Phase2 *p, size_t from, size_t to, bool after_from)
     int got = read_get(p, p->line, p->tokens, from, to, &value.slot, &value.type);
     if (got != 0) {
         value.kind = got > 0 ? VALUE_READ : VALUE_BAD;
+        return value;
+    }
+    /* get <name> of memory N as <type>: a property, read as that type. */
+    size_t thing_at;
+    if (n >= 5 && word_at(p, from, "get") &&
+        is_property_read(p->line, p->tokens, from + 1, to, &thing_at) &&
+        slot_in(p->line, p->tokens, to, thing_at, &value.slot)) {
+        SlotType thing, wanted = TYPE_NONE;
+        if (word_at(p, thing_at + 2, "as")) {
+            wanted = type_from_words(p->line, p->tokens, thing_at + 3, to);
+        }
+        if (wanted != TYPE_TEXT && wanted != TYPE_INTEGER && wanted != TYPE_DECIMAL &&
+            wanted != TYPE_BOOLEAN) {
+            error(p, ".festl reads a property with \"get <name> of memory %lu as <type>\", "
+                     "with text, an integer, a decimal or a boolean as the type.",
+                  (unsigned long)value.slot);
+            return value;
+        }
+        if (!live_type(p, value.slot, &thing)) {
+            return value;
+        }
+        if (thing != TYPE_THING) {
+            error(p, "memory %lu is %s, and only a thing has properties.",
+                  (unsigned long)value.slot, type_name(thing));
+            return value;
+        }
+        if (!property_word(p, from + 1)) {
+            return value;
+        }
+        value.kind = VALUE_ENV;
+        value.type = wanted;
+        value.source = FNB_SOURCE_PROPERTY;
+        value.named = true;
+        value.from = from + 1;
         return value;
     }
     if (n == 2 && slot_in(p->line, p->tokens, to, from, &value.slot)) {
@@ -365,7 +412,20 @@ static uint64_t env_name(Phase2 *p, const Value *value)
         return 0;
     }
     const Token *name = &p->tokens[value->from];
+    if (value->source == FNB_SOURCE_PROPERTY) {
+        return fnb_property(&p->writer, value->slot, p->line + name->start, name->length);
+    }
     return fnb_text(&p->writer, p->line + name->start, name->length);
+}
+
+/* Where only text can stand, a property is read as text. */
+static bool sourced_text(Phase2 *p, const Value *value)
+{
+    if (value->kind == VALUE_ENV && value->type != TYPE_TEXT) {
+        error(p, "a property is read as text here: write \"as text\".");
+        return false;
+    }
+    return true;
 }
 
 /* The flags that say where such a value comes from. */
@@ -765,7 +825,8 @@ static void emit_number(Phase2 *p, unsigned opcode, size_t from, int64_t least, 
     }
     Value value = read_value(p, from, p->count, false);
     uint64_t bits = 0;
-    if (value.kind == VALUE_ENV) {
+    if (!sourced_text(p, &value)) {
+    } else if (value.kind == VALUE_ENV) {
         emit1(p, opcode, source_flags(&value), env_name(p, &value));
     } else if (value.kind == VALUE_READ && value.type == TYPE_INTEGER) {
         emit1(p, opcode, 0, value.slot);
@@ -849,7 +910,9 @@ static void statement_set_the(Phase2 *p)
     Value value = read_value(p, 5, p->count, false);
     switch (value.kind) {
     case VALUE_ENV:
-        emit2(p, OP_SET_HEADER, source_flags(&value), header, env_name(p, &value));
+        if (sourced_text(p, &value)) {
+            emit2(p, OP_SET_HEADER, source_flags(&value), header, env_name(p, &value));
+        }
         break;
     case VALUE_READ:
         if (value.type != TYPE_TEXT) {
@@ -870,14 +933,106 @@ static void statement_set_the(Phase2 *p)
     }
 }
 
+/* set <name> of memory N as <type> to <value>: the property takes a value
+ * of the type the line names. */
+static void set_property(Phase2 *p)
+{
+    uint32_t thing;
+    SlotType held;
+    size_t connector = 5;
+    while (connector < p->count && !word_at(p, connector, "to") &&
+           !word_at(p, connector, "from")) {
+        connector++;
+    }
+    SlotType type = TYPE_NONE;
+    if (slot_at(p, 3, &thing) && word_at(p, 5, "as") && connector < p->count) {
+        type = type_from_words(p->line, p->tokens, 6, connector);
+    }
+    if (type != TYPE_TEXT && type != TYPE_INTEGER && type != TYPE_DECIMAL &&
+        type != TYPE_BOOLEAN) {
+        error(p, ".festl sets a property with \"set <name> of memory 1 as <type> to <value>\", "
+                 "with text, an integer, a decimal or a boolean as the type.");
+        return;
+    }
+    if (connector + 1 >= p->count) {
+        error(p, "\"set\" needs a value after \"%s\".",
+              word_at(p, connector, "from") ? "from" : "to");
+        return;
+    }
+    if (!live_type(p, thing, &held)) {
+        return;
+    }
+    if (held != TYPE_THING) {
+        error(p, "memory %lu is %s, and only a thing has properties.", (unsigned long)thing,
+              type_name(held));
+        return;
+    }
+    if (!property_word(p, 1)) {
+        return;
+    }
+    Value value = read_value(p, connector + 1, p->count, false);
+    uint64_t constant;
+    unsigned opcode = OP_SET_PROPERTY + code_of(type);
+    const char *given = NULL;
+    switch (value.kind) {
+    case VALUE_READ:
+        if (value.type != type) {
+            given = type_name(value.type);
+            break;
+        }
+        emit2(p, opcode, 0, fnb_property(&p->writer, thing, p->line + p->tokens[1].start,
+                                         p->tokens[1].length),
+              value.slot);
+        return;
+    case VALUE_ENV:
+        if (value.source == FNB_SOURCE_PROPERTY) {
+            not_yet(p, "a property set from a property");
+            return;
+        }
+        if (type != TYPE_TEXT) {
+            given = "text";
+            break;
+        }
+        emit2(p, opcode, source_flags(&value),
+              fnb_property(&p->writer, thing, p->line + p->tokens[1].start, p->tokens[1].length),
+              env_name(p, &value));
+        return;
+    case VALUE_LITERAL:
+        if (type != TYPE_TEXT && shape_type(value.shape) != type &&
+            !(type == TYPE_DECIMAL && value.shape == LITERAL_INTEGER)) {
+            given = value.shape == LITERAL_INTEGER   ? "an integer"
+                    : value.shape == LITERAL_DECIMAL ? "a decimal"
+                                                     : shape_name(value.shape);
+            break;
+        }
+        if (literal_constant(p, &value, thing, type, &constant)) {
+            emit2(p, opcode, FNB_VALUE_CONSTANT,
+                  fnb_property(&p->writer, thing, p->line + p->tokens[1].start,
+                               p->tokens[1].length),
+                  constant);
+        }
+        return;
+    case VALUE_BAD:
+        return;
+    default:
+        error(p, "a property takes a value on one line.");
+        return;
+    }
+    error(p, "this line sets the property as %s, but received %s.", type_name(type), given);
+}
+
 static bool statement_set(Phase2 *p, uint32_t *target)
 {
     uint32_t slot;
     if (!slot_at(p, 1, &slot)) {
+        size_t thing_at;
         if (word_at(p, 1, "the")) {
             statement_set_the(p);
+        } else if (is_property_read(p->line, p->tokens, 1, p->count, &thing_at)) {
+            set_property(p);
         } else {
-            not_yet(p, "set"); /* `set name of …` */
+            error(p, "\"set\" needs a slot, a property of a thing, or \"the\" and a part of "
+                     "the response.");
         }
         return false;
     }
@@ -936,6 +1091,19 @@ static bool statement_set(Phase2 *p, uint32_t *target)
         }
         break;
     case VALUE_ENV:
+        if (value.source == FNB_SOURCE_PROPERTY) {
+            /* A property is read as the slot's own type. */
+            if (value.type != type) {
+                error(p, "memory %lu is %s, but this line reads the property as %s.",
+                      (unsigned long)slot, type_name(type), type_name(value.type));
+            } else if (type == TYPE_TEXT) {
+                emit2(p, OP_MEMORY_SET_TEXT, source_flags(&value), slot, env_name(p, &value));
+            } else {
+                emit2(p, OP_CONVERT_PAIR(code_of(TYPE_TEXT), code_of(type)),
+                      source_flags(&value), slot, env_name(p, &value));
+            }
+            break;
+        }
         /* A variable is text: `to` needs a text slot, and `from` converts. */
         if (type == TYPE_TEXT) {
             emit2(p, OP_MEMORY_SET_TEXT, source_flags(&value), slot, env_name(p, &value));
@@ -1011,11 +1179,13 @@ static bool statement_show(Phase2 *p, size_t at, unsigned base)
                   (unsigned long)value.slot);
             break;
         }
-        if (value.type == TYPE_GROUP) {
+        if (value.type == TYPE_GROUP || value.type == TYPE_THING) {
             if (base != 0) {
-                not_yet(p, "respond with a group");
+                not_yet(p, value.type == TYPE_GROUP ? "respond with a group"
+                                                    : "respond with a thing");
             } else {
-                emit1(p, OP_PRINT_GROUP, 0, value.slot);
+                emit1(p, value.type == TYPE_GROUP ? OP_PRINT_GROUP : OP_PRINT_THING, 0,
+                      value.slot);
             }
             break;
         }
@@ -1027,7 +1197,9 @@ static bool statement_show(Phase2 *p, size_t at, unsigned base)
               0, value.slot);
         break;
     case VALUE_ENV:
-        emit1(p, base + OP_PRINT_TEXT, source_flags(&value), env_name(p, &value));
+        if (sourced_text(p, &value)) {
+            emit1(p, base + OP_PRINT_TEXT, source_flags(&value), env_name(p, &value));
+        }
         break;
     case VALUE_LITERAL:
         if (word_at(p, at, "from")) {
@@ -1065,7 +1237,7 @@ static void group_add(Phase2 *p, uint32_t group, size_t from, size_t to)
     case VALUE_ENV:
         if (item != TYPE_TEXT) {
             given = "text";
-        } else {
+        } else if (sourced_text(p, &value)) {
             emit2(p, opcode, source_flags(&value), group, env_name(p, &value));
         }
         break;
@@ -1641,6 +1813,43 @@ static void emit_condition(Phase2 *p, unsigned opcode, size_t from, size_t to)
         case CONDITION_INPUT_REMAINS:
             valueless = true;
             break;
+        case CONDITION_THING_HAS:
+        case CONDITION_THING_EMPTY: {
+            /* memory N has <name>, memory N is empty: the opcode, the
+             * property or the thing's slot, and zero (5.4). */
+            uint32_t thing;
+            SlotType held;
+            bool has = term.right_from < to && word_at(p, term.left_to, "has");
+            if (term.left_to - term.left_from != 2 || !slot_at(p, term.left_from, &thing)) {
+                error(p, has ? "\"has\" needs a thing before it, such as memory 1."
+                             : "\"is empty\" needs a thing or a group before it, such as "
+                               "memory 1.");
+                ok = false;
+            } else if (!live_type(p, thing, &held)) {
+                ok = false;
+            } else if (held != TYPE_THING && (has || held != TYPE_GROUP)) {
+                error(p, "memory %lu is %s, and only a thing %s.", (unsigned long)thing,
+                      type_name(held), has ? "has properties" : "or a group can be empty");
+                ok = false;
+            } else if (has && !property_word(p, term.right_from)) {
+                ok = false;
+            } else if (++terms > FNB_MAX_CONDITIONS) {
+                error(p, "this condition has too many comparisons.");
+                ok = false;
+            } else {
+                const Token *name = &p->tokens[term.right_from < to ? term.right_from : 0];
+                ok = push(p, &operands, has ? OP_HAS_PROPERTY : OP_IS_EMPTY) &&
+                     push(p, &operands,
+                          has ? fnb_property(&p->writer, thing, p->line + name->start,
+                                             name->length)
+                              : thing) &&
+                     push(p, &operands, 0);
+            }
+            if (ok) {
+                continue;
+            }
+            break;
+        }
         case CONDITION_OK:
             break;
         }

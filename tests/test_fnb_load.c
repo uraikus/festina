@@ -187,9 +187,9 @@ static void instructions(void)
 
     /* Types the build has no handler for yet. */
     begin();
-    EMIT(OP_MEMORY_ASSIGN + FNB_THING, 0, 1);
+    EMIT(OP_MEMORY_ASSIGN + 9, 0, 1);
     finish(1);
-    rejected("app.fnb, instruction 0: unknown opcode 0x0106.");
+    rejected("app.fnb, instruction 0: unknown opcode 0x0109.");
     begin();
     EMIT(OP_CONVERT_PAIR(FNB_BOOLEAN, FNB_INTEGER), 0, 1, 2);
     finish(2);
@@ -730,8 +730,8 @@ static void environment(void)
                   (uint64_t)900 << 32, 0);
     ENV_CONDITION(condition, OP_COMPARE_AS(FNB_EQUALS, FNB_INTEGER) | left_env, name, 2);
     ENV_CONDITION(condition, equals_text | left_env | FNB_LEFT_CONSTANT, name, 1);
-    ENV_CONDITION(condition, equals_text | (UINT64_C(11) << FNB_LEFT_SOURCE_SHIFT), name, 1);
-    ENV_CONDITION(condition, equals_text | (UINT64_C(11) << FNB_RIGHT_SOURCE_SHIFT), 1, name);
+    ENV_CONDITION(condition, equals_text | (UINT64_C(12) << FNB_LEFT_SOURCE_SHIFT), name, 1);
+    ENV_CONDITION(condition, equals_text | (UINT64_C(12) << FNB_RIGHT_SOURCE_SHIFT), 1, name);
     ENV_CONDITION(condition, equals_text | (UINT64_C(1) << 28), 1, 1);
     ENV_CONDITION("app.fnb, instruction 2: its text lies outside the file.",
                   equals_text | right_env, 1, (uint64_t)900 << 32);

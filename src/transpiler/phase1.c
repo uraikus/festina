@@ -40,6 +40,8 @@ typedef struct {
     struct Open *open;
     size_t open_count, open_capacity;
     uint32_t loops_seen; /* how many `for each` loops the file has had */
+    SlotType wanted;     /* the type a property is read as where it stands; text
+                            unless the statement says otherwise */
     /* The line being read. */
     const char *line;
     const Token *tokens;
@@ -224,8 +226,58 @@ static bool put_literal(Phase1 *p, size_t from, size_t to)
 }
 
 /* Writes a value that is a whole slot or a literal. */
+/* Whether tokens[at] can name a property; reports it when not. */
+static bool property_word(Phase1 *p, size_t at)
+{
+    if (fnb_property_word(p->line + p->tokens[at].start, p->tokens[at].length)) {
+        return true;
+    }
+    error(p, "a property's name is one word of letters, digits, \"_\" and \"-\", and not a "
+             "word that conditions use, such as \"and\".");
+    return false;
+}
+
+/* A read of the property tokens[from] names on the thing in `slot`, as
+ * `type`: get <name> of memory N as <type>. */
+static bool put_property(Phase1 *p, uint32_t slot, size_t from, SlotType type)
+{
+    SlotType held;
+    char name[128];
+    if (!live_type(p, slot, &held)) {
+        return false;
+    }
+    if (held == TYPE_GROUP && word_at(p, from, "count")) {
+        error(p, "\"count of\" can't be transpiled yet anywhere but after \"set … to\".");
+        return false;
+    }
+    if (held != TYPE_THING) {
+        error(p, "%s is %s, and only a thing has properties.",
+              slot_text(p, slot, name, sizeof name), type_name(held));
+        return false;
+    }
+    if (!property_word(p, from)) {
+        return false;
+    }
+    put_text(&p->buffer, "get ");
+    put(&p->buffer, p->line + p->tokens[from].start, p->tokens[from].length);
+    put_text(&p->buffer, " of ");
+    put_slot(&p->buffer, slot);
+    put_text(&p->buffer, " as ");
+    put_text(&p->buffer, type_name(type));
+    return true;
+}
+
+static bool is_plain(SlotType type)
+{
+    return type == TYPE_TEXT || type == TYPE_INTEGER || type == TYPE_DECIMAL ||
+           type == TYPE_BOOLEAN;
+}
+
 static bool put_value(Phase1 *p, ValueShape shape, uint32_t slot, size_t from, size_t to)
 {
+    if (shape == SHAPE_PROPERTY) {
+        return put_property(p, slot, from, p->wanted);
+    }
     if (shape == SHAPE_SLOT) {
         SlotType type;
         if (!live_type(p, slot, &type)) {
@@ -378,6 +430,102 @@ static void statement_assign(Phase1 *p)
 /* Returns true when the statement opened a block quote. */
 static void statement_set_the(Phase1 *p);
 
+/* set <name> of <thing> to <value>, or from <value>: the property takes
+ * the value's own type (3.19). .festl names that type:
+ * set <name> of memory N as <type> to <value>. */
+static void statement_set_property(Phase1 *p)
+{
+    uint32_t thing = 0, source = 0;
+    size_t thing_at, used = 0;
+    SlotType held, type = TYPE_TEXT;
+    char name[128];
+    if (!is_property_read(p->line, p->tokens, 1, p->count, &thing_at) ||
+        !slot_at(p, thing_at, &thing, &used)) {
+        error(p, "\"set\" needs a slot or a property, as in \"set $name to Bob\" or \"set "
+                 "name of $user to Bob\".");
+        return;
+    }
+    size_t connector = thing_at + used;
+    bool from = word_at(p, connector, "from");
+    if (!from && !word_at(p, connector, "to")) {
+        error(p, "\"set\" needs \"to\" or \"from\" after the property.");
+        return;
+    }
+    if (connector + 1 >= p->count) {
+        error(p, "\"set\" needs a value after \"%s\".", from ? "from" : "to");
+        return;
+    }
+    if (!live_type(p, thing, &held)) {
+        return;
+    }
+    if (held != TYPE_THING) {
+        error(p, "%s is %s, and only a thing has properties.",
+              slot_text(p, thing, name, sizeof name), type_name(held));
+        return;
+    }
+    if (!property_word(p, 1)) {
+        return;
+    }
+    ValueShape shape = value_shape(p->registry, p->line, p->tokens, connector + 1, p->count,
+                                   from, &source);
+    switch (shape) {
+    case SHAPE_SLOT:
+        if (!live_type(p, source, &type)) {
+            return;
+        }
+        if (!is_plain(type)) {
+            if (type == TYPE_THING || type == TYPE_GROUP) {
+                not_yet(p, "a thing or a group as a property");
+            } else {
+                error(p, "a property holds text, a number or a boolean, but %s is %s.",
+                      slot_text(p, source, name, sizeof name), type_name(type));
+            }
+            return;
+        }
+        break;
+    case SHAPE_INTEGER:
+        type = TYPE_INTEGER;
+        break;
+    case SHAPE_DECIMAL:
+        type = TYPE_DECIMAL;
+        break;
+    case SHAPE_BOOLEAN:
+        type = TYPE_BOOLEAN;
+        break;
+    case SHAPE_TEXT:
+    case SHAPE_ENV:
+        break;
+    case SHAPE_PROPERTY:
+        not_yet(p, "a property set from a property");
+        return;
+    case SHAPE_LATER:
+        value_not_yet(p, connector + 1);
+        return;
+    default:
+        error(p, "a property takes a value on one line: text, a number, a boolean or a slot.");
+        return;
+    }
+    size_t mark = p->buffer.length;
+    put_text(&p->buffer, "set ");
+    put(&p->buffer, p->line + p->tokens[1].start, p->tokens[1].length);
+    put_text(&p->buffer, " of ");
+    put_slot(&p->buffer, thing);
+    put_text(&p->buffer, " as ");
+    put_text(&p->buffer, type_name(type));
+    put_text(&p->buffer, " to ");
+    bool ok = true;
+    if (shape == SHAPE_BOOLEAN) {
+        put_text(&p->buffer, word_at(p, connector + 1, "true") ? "true" : "false");
+    } else {
+        ok = put_value(p, shape, source, connector + 1, p->count);
+    }
+    if (ok) {
+        put_text(&p->buffer, "\n");
+    } else {
+        p->buffer.length = mark;
+    }
+}
+
 static bool statement_set(Phase1 *p)
 {
     uint32_t slot, source = 0;
@@ -386,7 +534,7 @@ static bool statement_set(Phase1 *p)
         if (word_at(p, 1, "the")) {
             statement_set_the(p);
         } else {
-            not_yet(p, "set"); /* `set name of …` */
+            statement_set_property(p);
         }
         return false;
     }
@@ -396,8 +544,17 @@ static bool statement_set(Phase1 *p)
     if (!live_type(p, slot, &type)) {
         return false;
     }
-    if (!from && word_at(p, connector + 1, "count") && word_at(p, connector + 2, "of")) {
-        /* set <integer slot> to count of <group> (3.19) */
+    uint32_t counted = 0;
+    size_t counted_used = 0;
+    const SlotDefinition *counted_type =
+        slot_at(p, connector + 3, &counted, &counted_used)
+            ? types_live(p->types, counted, p->line_number)
+            : NULL;
+    bool of_thing = counted_type != NULL && counted_type->type == TYPE_THING;
+    if (!from && !of_thing && word_at(p, connector + 1, "count") &&
+        word_at(p, connector + 2, "of")) {
+        /* set <integer slot> to count of <group> (3.19); of a thing, `count`
+         * is a property like any other */
         uint32_t group;
         size_t group_used;
         SlotType group_type;
@@ -434,6 +591,26 @@ static bool statement_set(Phase1 *p)
     }
     if (shape == SHAPE_INPUT && type == TYPE_FILE) {
         error(p, "input can't go into a file slot. Read it into text first.");
+        return false;
+    }
+    if (shape == SHAPE_PROPERTY) {
+        /* A property is read as the slot's type, and converted when the
+         * program runs (3.19). */
+        char name[128];
+        if (!is_plain(type)) {
+            error(p, "a property is read into text, a number or a boolean, but %s is %s.",
+                  slot_text(p, slot, name, sizeof name), type_name(type));
+            return false;
+        }
+        size_t start = p->buffer.length;
+        put_text(&p->buffer, "set ");
+        put_slot(&p->buffer, slot);
+        put_text(&p->buffer, from ? " from " : " to ");
+        if (put_property(p, source, connector + 1, type)) {
+            put_text(&p->buffer, "\n");
+        } else {
+            p->buffer.length = start;
+        }
         return false;
     }
     if (shape == SHAPE_FILE_PATH && connector + 2 >= p->count) {
@@ -500,6 +677,12 @@ static bool statement_show(Phase1 *p, const char *words, size_t at)
     }
     if (shape == SHAPE_SLOT) {
         const SlotDefinition *definition = types_live(p->types, slot, p->line_number);
+        if (at != 1 && definition != NULL &&
+            (definition->type == TYPE_THING || definition->type == TYPE_GROUP)) {
+            not_yet(p, definition->type == TYPE_THING ? "respond with a thing"
+                                                      : "respond with a group");
+            return false;
+        }
         if (definition != NULL && definition->type == TYPE_FILE) {
             char name[128];
             error(p,
@@ -684,6 +867,14 @@ static void statement_group_add(Phase1 *p, uint32_t group, ValueShape shape, uin
         given_name = "a boolean";
         break;
     case SHAPE_TEXT:
+        given = TYPE_TEXT;
+        break;
+    case SHAPE_PROPERTY:
+        /* A property goes into a group of text as its text. */
+        if (item != TYPE_TEXT) {
+            not_yet(p, "a property added to a group of numbers or booleans");
+            return;
+        }
         given = TYPE_TEXT;
         break;
     default:
@@ -1147,11 +1338,58 @@ static bool put_compared(Phase1 *p, size_t from, size_t to, SlotType *type)
     case SHAPE_ENV:
         *type = TYPE_TEXT;
         return put_literal(p, from, to);
+    case SHAPE_PROPERTY:
+        /* Read as the type of what it is compared with. */
+        *type = p->wanted;
+        return put_property(p, slot, from, p->wanted);
     default:
         error(p, "this value can't be transpiled yet.");
         return false;
     }
     put(&p->buffer, p->line + p->tokens[from].start, p->tokens[from].length);
+    return true;
+}
+
+/* Whether tokens[from..to) read a property. */
+static bool reads_property(Phase1 *p, size_t from, size_t to)
+{
+    uint32_t slot = 0;
+    return from < to &&
+           value_shape(p->registry, p->line, p->tokens, from, to, false, &slot) == SHAPE_PROPERTY;
+}
+
+/* `<thing> has <name>` and `<thing> is empty` (3.19). */
+static bool put_thing_condition(Phase1 *p, const ConditionTerm *term, bool has)
+{
+    uint32_t thing = 0;
+    size_t used = 0;
+    SlotType held;
+    char name[128];
+    if (!slot_at(p, term->left_from, &thing, &used) || term->left_from + used != term->left_to) {
+        error(p, has ? "\"has\" needs a thing before it, as in \"$user has name\"."
+                     : "\"is empty\" needs a thing or a group before it, as in \"$user is "
+                       "empty\".");
+        return false;
+    }
+    if (!live_type(p, thing, &held)) {
+        return false;
+    }
+    if (held != TYPE_THING && (has || held != TYPE_GROUP)) {
+        error(p, "%s is %s, and only a thing %s.", slot_text(p, thing, name, sizeof name),
+              type_name(held), has ? "has properties" : "or a group can be empty");
+        return false;
+    }
+    if (has && !property_word(p, term->right_from)) {
+        return false;
+    }
+    put_slot(&p->buffer, thing);
+    if (has) {
+        put_text(&p->buffer, " has ");
+        put(&p->buffer, p->line + p->tokens[term->right_from].start,
+            p->tokens[term->right_from].length);
+    } else {
+        put_text(&p->buffer, " is empty");
+    }
     return true;
 }
 
@@ -1188,15 +1426,47 @@ static void put_condition(Phase1 *p, size_t from, size_t to)
         case CONDITION_INPUT_REMAINS:
             put_text(&p->buffer, "input remains");
             break;
+        case CONDITION_THING_HAS:
+        case CONDITION_THING_EMPTY:
+            if (!put_thing_condition(p, &term, term.right_from < to)) {
+                return;
+            }
+            break;
         case CONDITION_OK: {
             SlotType left, right;
-            if (!put_compared(p, term.left_from, term.left_to, &left)) {
+            /* A property has no type until the program runs, so it is read
+             * as the type of the other side; two properties compare as
+             * text. */
+            bool left_property = reads_property(p, term.left_from, term.left_to);
+            bool right_property = reads_property(p, term.right_from, term.right_to);
+            SlotType left_wanted = TYPE_TEXT, right_wanted = TYPE_TEXT;
+            if (left_property != right_property) {
+                size_t mark = p->buffer.length;
+                SlotType other;
+                if (!put_compared(p, left_property ? term.right_from : term.left_from,
+                                  left_property ? term.right_to : term.left_to, &other)) {
+                    return;
+                }
+                p->buffer.length = mark;
+                if (!is_plain(other)) {
+                    error(p, "can't compare a property with %s.", type_name(other));
+                    return;
+                }
+                left_wanted = right_wanted = other;
+            }
+            p->wanted = left_wanted;
+            bool ok = put_compared(p, term.left_from, term.left_to, &left);
+            p->wanted = TYPE_TEXT;
+            if (!ok) {
                 return;
             }
             put_text(&p->buffer, " ");
             put_text(&p->buffer, keyword_text(term.comparison));
             put_text(&p->buffer, " ");
-            if (!put_compared(p, term.right_from, term.right_to, &right)) {
+            p->wanted = right_wanted;
+            ok = put_compared(p, term.right_from, term.right_to, &right);
+            p->wanted = TYPE_TEXT;
+            if (!ok) {
                 return;
             }
             switch (check_comparison(left, right, term.comparison)) {
@@ -1313,6 +1583,7 @@ bool transpile_phase1_mapped(const char *file, const char *source, size_t length
 
     Phase1 p;
     memset(&p, 0, sizeof p);
+    p.wanted = TYPE_TEXT;
     p.file = file;
     p.registry = &registry;
     p.types = &types;

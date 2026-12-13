@@ -24,6 +24,30 @@ typedef struct {
     uint32_t reserved;
 } FestGroup;
 
+/* One property of a thing: a name and a value that carries its own type
+ * (specification.md 3.19). */
+typedef struct {
+    char *name;
+    uint32_t length;
+    uint32_t type; /* 1 text, 2 integer, 3 decimal, 4 boolean */
+    union {
+        FestText text;
+        int64_t integer;
+        double decimal;
+        bool boolean;
+    } value;
+} FestProperty;
+
+/* A thing: properties in the order they were first set. A slot holds a
+ * pointer to one, and nothing when it has none. Things are counted, so
+ * one that a group and a slot both hold lives until both let go. */
+typedef struct {
+    uint64_t references;
+    FestProperty *properties;
+    uint64_t count;
+    uint64_t capacity;
+} FestThing;
+
 /* ---- Setup ---- */
 
 /* Names the program for failure messages. With `lines` true a location is
@@ -141,6 +165,43 @@ bool festrt_group_next(const FestGroup *group, int64_t *index, void *item, uint3
 void festrt_group_free(FestGroup *group);
 /* Zeroes what the group held, then frees it. */
 void festrt_group_clear(FestGroup *group);
+
+/* ---- Things ---- */
+
+/* Gives the slot a new thing with no properties. */
+void festrt_thing_assign(FestThing **slot);
+/* Lets go of the slot's thing; `clear` zeroes its values first when no
+ * other holder is left. */
+void festrt_thing_free(FestThing **slot);
+void festrt_thing_clear(FestThing **slot);
+/* Sets a property, replacing one of the same name; names ignore case.
+ * `bits` is an integer, the 8 bytes of a decimal, or 0 or 1. */
+void festrt_thing_set_text(FestThing *thing, const char *name, uint64_t name_length,
+                           const char *data, uint64_t length);
+void festrt_thing_set_bits(FestThing *thing, const char *name, uint64_t name_length,
+                           uint32_t type, uint64_t bits);
+/* Reads a property as a type. One of that type is given as it is, and an
+ * integer and a decimal convert as numbers do; any other goes through
+ * its text, and fails as text would. A missing property is empty text. */
+void festrt_thing_get_text(const FestThing *thing, const char *name, uint64_t name_length,
+                           FestText *into);
+int64_t festrt_thing_get_integer(const FestThing *thing, const char *name,
+                                 uint64_t name_length, uint32_t location);
+double festrt_thing_get_decimal(const FestThing *thing, const char *name, uint64_t name_length,
+                                uint32_t location);
+bool festrt_thing_get_boolean(const FestThing *thing, const char *name, uint64_t name_length,
+                              uint32_t location);
+/* Compares a property with a number: -1 when the property is less, 0 when
+ * they are equal, 1 when it is greater, and 2 when one of them is not a
+ * number that has an order. `bits` is an integer, or a decimal's 8 bytes
+ * when `decimal` is set. Two integers compare exactly, and anything else
+ * as decimals; text is read as the number it spells, and fails as a
+ * conversion would when it spells none. */
+int32_t festrt_thing_compare_number(const FestThing *thing, const char *name,
+                                    uint64_t name_length, uint64_t bits, bool decimal,
+                                    uint32_t location);
+bool festrt_thing_has(const FestThing *thing, const char *name, uint64_t name_length);
+bool festrt_thing_empty(const FestThing *thing);
 
 void festrt_print_text(const char *data, uint64_t length);
 void festrt_print_integer(int64_t value);

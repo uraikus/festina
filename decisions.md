@@ -1119,6 +1119,43 @@ That step is too large to build and check in one piece, so it is split, and this
 
 **A mistake of mine along the way.** My first run case was named `loops.fest`, and a case of that name already existed; I had overwritten it before I noticed, and restored it from git. Nothing was lost. The harness for damaged files also held a whole program's output in memory, so a damaged file that printed without end used the machine's memory up; that was the harness, not Festina, and it now throws the output away.
 
+427. THINGS AND THEIR PROPERTIES
+
+Asked for: "Continue on", after #426 named things as the next part of the databases step.
+
+Things are built on their own here. Groups of things, with `index … of`, `extract`, `position of`, `for each thing` and the rule about who owns a thing, are the part after this one; then reading JSON, SQLite and PostgreSQL.
+
+**Built.**
+
+- `assign $user as a thing`, `set name of $user to Bob` and `from $slot`, and `name of $user` as a value in `print`, `set`, conditions and `add … to` a group of text.
+- The conditions `$user has name` and `$user is empty`; `is empty` works on a group too.
+- `print $user`, which writes a JSON object through the json kit, and `free` and `clear`.
+
+**A property is a place a value comes from.** FNB already had value sources: an environment variable and the parts of a request. A property is source 11. So reading one needed no new opcode, and every instruction that takes a sourced value takes a property. The one difference is that the other sources are text and a property is read as the type the instruction works on. Its operand holds the thing's slot and where the name is in the constants. A text constant's operand has no room left for a slot, so a property's name is stored with one byte of length in front of it.
+
+**Readings I took, for the owner to confirm.**
+
+- A property takes the type of the literal it is given: `42` an integer, `2.5` a decimal, `true` a boolean, anything else text; quotes make text of any of them.
+- Read into a slot, a property of the slot's type is taken as it is, an integer and a decimal convert as numbers do, and everything else converts as its text would. So a boolean never becomes a number, and the text `42` becomes the integer 42.
+- In a condition, a property is read as the type of the other side, and two properties compare as text. Against a number the runtime compares by the property's own type, so 1.85 is less than 2; reading it as an integer first, which is what the other side's type alone would say, made it 1.
+- A missing property is empty text everywhere. Compared with a number or read into a number slot it therefore fails while running, with `can't convert '' to a decimal.` The specification's "a missing property reads as empty" allows nothing gentler without a rule of its own, and `has` is there to ask first.
+- A property's name is letters, digits, `_` and `-`, starting with a letter or `_`, and not one of eleven words that conditions and reads are built from, such as `and`. Without that, a .fnb file could carry a name that reverses into a different .festl program. Names from JSON and from database columns can break this rule, so the parts that read those will need a way to write such a name; that is noted in todo.md.
+- A thing keeps a property's name as it was first written and matches it ignoring ASCII case.
+- `count of $user` is the property named `count` when `$user` is a thing.
+- Comparing a property with text that spells no number reports `can't convert 'word' to a decimal.` even when the other side is an integer.
+
+**Left for the next parts,** each refused with a message: a thing or a group as a property, `city of address of $user`, a property set from a property, a property in arithmetic or added to a group of numbers, and `respond with` a thing.
+
+**Opcode names.** The specification already named the two conditions HAS\_PROPERTY and IS\_EMPTY, and those are the names used. GET\_PROPERTY is gone from it, since a read is a source and not an opcode.
+
+**Things are counted.** A slot holds a pointer to its thing, and the thing counts its holders. Nothing shares one yet. Groups of things will, and with a count a thing that a group and a slot both hold can't be freed under either, whatever a damaged file does.
+
+**Checked.** 8,824 unit checks and 100 cases pass with gcc 13 under the sanitizers and with clang 18, and the analyzer is clean on the files changed. The run cases go from .fest, from .fnb and as native executables, and each .fnb reverses to .festl that compiles back to the same bytes. The native thing program gives the same output under valgrind, with no error and no leak, and nothing under helgrind. 22 faults were planted in the new code one at a time and the tests caught all 22. 6,756 copies of the thing program's .fnb file with one bit changed went through the loader, a run and the reverse transpiler: no crash, no sanitizer report, none ran on without end, and every copy the loader accepted reversed and compiled again.
+
+**A mistake of mine along the way.** When `is empty` was widened to groups, the loader read a variable it had not set for the other condition, `has`. The sanitizer build did not flag it; the plain gcc build, which I run only to make the binary for the damaged-file check, refused to compile it. It was fixed before anything was committed. Had I skipped that check it would have gone in.
+
+**Not covered.** A thing too large for memory. A name of exactly 255 bytes.
+
 ## Questions settled while the specification was drafted
 
 Every question raised during drafting, by topic, with where its answer lives in specification.md.

@@ -26,6 +26,7 @@ typedef enum {
                            from the environment or the request */
     FORM_NAME_VALUE,    /* a name as a text constant, then a text value */
     FORM_FOR_EACH,      /* a group, then the slots the loop gives the item and its index */
+    FORM_PROPERTY,      /* a property of a thing, then the value it takes */
     FORM_LOOP           /* the index of a WHILE or FOR_EACH instruction */
 } OperandForm;
 
@@ -151,6 +152,17 @@ static const OpcodeInfo opcodes[] = {
     {OP_GROUP_REMOVE, "GROUP_REMOVE", FORM_SLOT_VALUE, FNB_GROUP, FNB_INTEGER, CONSTANT, 0},
     {OP_GROUP_COUNT, "GROUP_COUNT", FORM_SLOT_VALUE, FNB_INTEGER, FNB_GROUP, 0, 0},
 
+    {OP_MEMORY_ASSIGN + FNB_THING, "MEMORY_ASSIGN_THING", FORM_ASSIGN, FNB_THING, 0, 0, 0},
+    {OP_PRINT_THING, "PRINT_THING", FORM_SLOT, FNB_THING, 0, 0, 0},
+    {OP_SET_PROPERTY + FNB_TEXT, "SET_PROPERTY_TEXT", FORM_PROPERTY, FNB_THING, FNB_TEXT,
+     CONSTANT | ENV, 0},
+    {OP_SET_PROPERTY + FNB_INTEGER, "SET_PROPERTY_INTEGER", FORM_PROPERTY, FNB_THING,
+     FNB_INTEGER, CONSTANT, 0},
+    {OP_SET_PROPERTY + FNB_DECIMAL, "SET_PROPERTY_DECIMAL", FORM_PROPERTY, FNB_THING,
+     FNB_DECIMAL, CONSTANT, 0},
+    {OP_SET_PROPERTY + FNB_BOOLEAN, "SET_PROPERTY_BOOLEAN", FORM_PROPERTY, FNB_THING,
+     FNB_BOOLEAN, CONSTANT, 0},
+
     {OP_NONBLOCKING, "NONBLOCKING", FORM_NONE, 0, 0, 0, 0},
     {OP_WAIT, "WAIT", FORM_WAIT, 0, 0, 0, 0},
     {OP_LOCK, "LOCK", FORM_SLOTS, 0, 0, 0, 0},
@@ -197,6 +209,13 @@ void fnb_slot_uses(uint16_t opcode, uint16_t flags, const uint64_t *operands, si
     }
     bool named = (flags & ENV) != 0; /* the value is an environment variable's name */
     size_t parts = count;            /* where text parts begin */
+    if (((flags & ENV) >> FNB_VALUE_SOURCE_SHIFT) == FNB_SOURCE_PROPERTY) {
+        /* The value is a property, which reads the thing it belongs to. */
+        size_t at = info->form == FORM_SLOT || info->form == FORM_NUMBER ? 0 : 1;
+        if (at < count) {
+            visit(context, (uint32_t)(operands[at] >> 32), FNB_USE_READ);
+        }
+    }
     switch (info->form) {
     case FORM_ASSIGN:
         visit(context, (uint32_t)operands[0], FNB_USE_ASSIGN);
@@ -239,6 +258,12 @@ void fnb_slot_uses(uint16_t opcode, uint16_t flags, const uint64_t *operands, si
             visit(context, (uint32_t)operands[0], FNB_USE_READ);
         }
         break;
+    case FORM_PROPERTY:
+        visit(context, (uint32_t)(operands[0] >> 32), FNB_USE_WRITE);
+        if (count > 1 && !named && !(flags & CONSTANT)) {
+            visit(context, (uint32_t)operands[1], FNB_USE_READ);
+        }
+        break;
     case FORM_FOR_EACH:
         if (count == 3) {
             visit(context, (uint32_t)operands[0], FNB_USE_READ);
@@ -257,12 +282,23 @@ void fnb_slot_uses(uint16_t opcode, uint16_t flags, const uint64_t *operands, si
             if (comparison == OP_INPUT_REMAINS || comparison == OP_ENV_HAS) {
                 continue;
             }
-            if (!(comparison & FNB_LEFT_CONSTANT) &&
-                ((comparison >> FNB_LEFT_SOURCE_SHIFT) & 0xF) == 0) {
+            if (comparison == OP_HAS_PROPERTY || comparison == OP_IS_EMPTY) {
+                visit(context,
+                      (uint32_t)(comparison == OP_HAS_PROPERTY ? operands[i + 1] >> 32
+                                                            : operands[i + 1]),
+                      FNB_USE_READ);
+                continue;
+            }
+            unsigned left_source = (unsigned)((comparison >> FNB_LEFT_SOURCE_SHIFT) & 0xF);
+            unsigned right_source = (unsigned)((comparison >> FNB_RIGHT_SOURCE_SHIFT) & 0xF);
+            if (left_source == FNB_SOURCE_PROPERTY) {
+                visit(context, (uint32_t)(operands[i + 1] >> 32), FNB_USE_READ);
+            } else if (!(comparison & FNB_LEFT_CONSTANT) && left_source == 0) {
                 visit(context, (uint32_t)operands[i + 1], FNB_USE_READ);
             }
-            if (!(comparison & FNB_RIGHT_CONSTANT) &&
-                ((comparison >> FNB_RIGHT_SOURCE_SHIFT) & 0xF) == 0) {
+            if (right_source == FNB_SOURCE_PROPERTY) {
+                visit(context, (uint32_t)(operands[i + 2] >> 32), FNB_USE_READ);
+            } else if (!(comparison & FNB_RIGHT_CONSTANT) && right_source == 0) {
                 visit(context, (uint32_t)operands[i + 2], FNB_USE_READ);
             }
         }
@@ -277,6 +313,12 @@ void fnb_slot_uses(uint16_t opcode, uint16_t flags, const uint64_t *operands, si
     }
 }
 
+/* Whether a value source is a property of the request being answered. */
+static bool from_request(unsigned source)
+{
+    return source > FNB_SOURCE_ENV && source != FNB_SOURCE_PROPERTY;
+}
+
 bool fnb_reads_request(uint16_t opcode, uint16_t flags, const uint64_t *operands, size_t count)
 {
     const OpcodeInfo *info = info_of(opcode);
@@ -284,13 +326,14 @@ bool fnb_reads_request(uint16_t opcode, uint16_t flags, const uint64_t *operands
         return false;
     }
     if (info->form != FORM_CONDITIONS) {
-        return ((flags & ENV) >> FNB_VALUE_SOURCE_SHIFT) > FNB_SOURCE_ENV;
+        return from_request((flags & ENV) >> FNB_VALUE_SOURCE_SHIFT);
     }
     for (size_t i = 0; i + 2 < count; i += FNB_CONDITION_OPERANDS) {
         uint64_t comparison = operands[i];
         if (comparison != OP_INPUT_REMAINS && comparison != OP_ENV_HAS &&
-            (((comparison >> FNB_LEFT_SOURCE_SHIFT) & 0xF) > FNB_SOURCE_ENV ||
-             ((comparison >> FNB_RIGHT_SOURCE_SHIFT) & 0xF) > FNB_SOURCE_ENV)) {
+            comparison != OP_HAS_PROPERTY && comparison != OP_IS_EMPTY &&
+            (from_request((unsigned)((comparison >> FNB_LEFT_SOURCE_SHIFT) & 0xF)) ||
+             from_request((unsigned)((comparison >> FNB_RIGHT_SOURCE_SHIFT) & 0xF)))) {
             return true;
         }
     }
@@ -310,6 +353,33 @@ bool fnb_request_name(const char *name, size_t length)
         }
     }
     return length > 0;
+}
+
+bool fnb_property_word(const char *name, size_t length)
+{
+    static const char *const taken[] = {"and", "equals", "does", "greater", "less",
+                                        "memory", "of", "has", "as", "to", "from"};
+    if (length == 0 || length > 255) {
+        return false;
+    }
+    for (size_t i = 0; i < length; i++) {
+        unsigned char c = (unsigned char)name[i];
+        bool letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c >= 0x80;
+        if (!letter && (i == 0 || !((c >= '0' && c <= '9') || c == '-'))) {
+            return false;
+        }
+    }
+    for (size_t i = 0; i < sizeof taken / sizeof taken[0]; i++) {
+        size_t at = 0;
+        while (at < length && taken[i][at] != '\0' &&
+               (name[at] | 0x20) == taken[i][at]) {
+            at++;
+        }
+        if (at == length && taken[i][at] == '\0') {
+            return false;
+        }
+    }
+    return true;
 }
 
 static uint64_t little(const uint8_t *at, size_t bytes)
@@ -338,6 +408,13 @@ uint64_t fnb_operand(const FnbInstruction *instruction, size_t index)
     return little(instruction->operands + index * FNB_OPERAND_SIZE, FNB_OPERAND_SIZE);
 }
 
+const char *fnb_property_name(const FnbProgram *program, uint64_t operand, size_t *length)
+{
+    const uint8_t *at = program->bytes + program->constants + (size_t)(operand & 0xFFFFFFFFu);
+    *length = at[0];
+    return (const char *)at + 1;
+}
+
 const char *fnb_constant_text(const FnbProgram *program, uint64_t packed, size_t *length)
 {
     *length = (size_t)(packed >> 32);
@@ -357,6 +434,8 @@ static const char *type_text(unsigned type)
         return "a boolean";
     case FNB_FILE:
         return "a file";
+    case FNB_THING:
+        return "a thing";
     case FNB_GROUP:
         return "a group";
     default:
@@ -479,6 +558,19 @@ static bool not_looped_over(Loader *l, uint32_t slot)
     return true;
 }
 
+/* GROUP_ADD and GROUP_REMOVE: what is added is what the group holds, and
+ * no loop is going over the group. */
+static bool group_takes(Loader *l, uint32_t slot)
+{
+    unsigned held = (flow_get(&l->flow, slot).tag >> FNB_GROUP_ITEM_SHIFT) & 0xF;
+    if (l->info->opcode != OP_GROUP_REMOVE && held != l->info->value) {
+        return FAIL(l, HERE "memory %lu is a group of %s, but %s adds %s.", l->file,
+                    (unsigned long)l->index, (unsigned long)slot, type_text(held), l->info->name,
+                    type_text(l->info->value));
+    }
+    return not_looped_over(l, slot);
+}
+
 /* Whether the slot is one an open FOR_EACH gave its item or its index. */
 static bool loop_slot(void *context, uint32_t slot)
 {
@@ -555,10 +647,37 @@ static bool text_constant(Loader *l, uint64_t packed)
     return true;
 }
 
+/* A property operand: a thing's slot, and a name of 1 to 255 bytes that
+ * lies inside the constants. */
+static bool property_operand(Loader *l, uint64_t operand)
+{
+    uint32_t slot;
+    if (!typed_slot(l, operand >> 32, FNB_THING, &slot)) {
+        return false;
+    }
+    uint64_t offset = operand & 0xFFFFFFFFu;
+    const uint8_t *constants = l->program->bytes + l->program->constants;
+    if (offset >= l->program->constant_bytes || constants[offset] == 0 ||
+        offset + 1 + constants[offset] > l->program->constant_bytes) {
+        return FAIL(l, HERE "its text lies outside the file.", l->file,
+                    (unsigned long)l->index);
+    }
+    if (!valid_utf8(constants + offset + 1, constants[offset])) {
+        return FAIL(l, HERE "its text isn't valid UTF-8.", l->file, (unsigned long)l->index);
+    }
+    if (!fnb_property_word((const char *)constants + offset + 1, constants[offset])) {
+        return FAIL(l, HERE "the instruction is damaged.", l->file, (unsigned long)l->index);
+    }
+    return true;
+}
+
 /* The operand of a value that comes from `source`: a name where the
  * source has one, and nothing otherwise. */
 static bool source_operand(Loader *l, unsigned source, uint64_t operand)
 {
+    if (source == FNB_SOURCE_PROPERTY) {
+        return property_operand(l, operand);
+    }
     if (source == FNB_SOURCE_ENV) {
         return text_constant(l, operand);
     }
@@ -628,6 +747,25 @@ static bool check_conditions(Loader *l, const FnbInstruction *instruction)
         uint64_t left = fnb_operand(instruction, i + 1);
         uint64_t right = fnb_operand(instruction, i + 2);
         /* The two conditions that compare nothing. */
+        if (comparison == OP_HAS_PROPERTY || comparison == OP_IS_EMPTY) {
+            uint32_t thing = 0;
+            if (right != 0) {
+                return FAIL(l, HERE "its condition is damaged.", l->file,
+                            (unsigned long)l->index);
+            }
+            if (!(comparison == OP_HAS_PROPERTY ? property_operand(l, left)
+                                                : typed_slot(l, left, 0, &thing))) {
+                return false;
+            }
+            unsigned held =
+                comparison == OP_IS_EMPTY ? flow_get(&l->flow, thing).tag & 0xFF : FNB_THING;
+            if (held != FNB_THING && held != FNB_GROUP) {
+                return FAIL(l, HERE "memory %lu is %s, but IS_EMPTY needs a thing or a group.",
+                            l->file, (unsigned long)l->index, (unsigned long)thing,
+                            type_text(held));
+            }
+            continue;
+        }
         if (comparison == OP_INPUT_REMAINS || comparison == OP_ENV_HAS) {
             if (right != 0 || (comparison == OP_INPUT_REMAINS && left != 0)) {
                 return FAIL(l, HERE "its condition is damaged.", l->file,
@@ -646,10 +784,13 @@ static bool check_conditions(Loader *l, const FnbInstruction *instruction)
         bool right_widen = (comparison & FNB_RIGHT_WIDEN) != 0;
         unsigned left_source = (unsigned)((comparison >> FNB_LEFT_SOURCE_SHIFT) & 0xF);
         unsigned right_source = (unsigned)((comparison >> FNB_RIGHT_SOURCE_SHIFT) & 0xF);
-        /* A side that comes from the environment is text, and is neither a
-         * constant nor widened. */
+        /* A side that comes from the environment or the request is text,
+         * and is neither a constant nor widened. A property is read as
+         * the type the comparison is made in. */
         if (left_source > FNB_SOURCE_LAST || right_source > FNB_SOURCE_LAST ||
-            ((left_source || right_source) && type != FNB_TEXT) ||
+            (((left_source && left_source != FNB_SOURCE_PROPERTY) ||
+              (right_source && right_source != FNB_SOURCE_PROPERTY)) &&
+             type != FNB_TEXT) ||
             (left_source && (left_constant || left_widen)) ||
             (right_source && (right_constant || right_widen))) {
             return FAIL(l, HERE "its condition is damaged.", l->file, (unsigned long)l->index);
@@ -883,6 +1024,9 @@ static bool check_operands(Loader *l)
     case FORM_FOR_EACH:
         counted = count == 3;
         break;
+    case FORM_PROPERTY:
+        counted = count == 2;
+        break;
     default:
         counted = count == 1;
         break;
@@ -1042,6 +1186,19 @@ static bool check_operands(Loader *l)
     uint64_t operand = fnb_operand(&instruction, 0);
     uint32_t slot;
     FlowState state;
+    if (l->info->form == FORM_PROPERTY) {
+        /* The property, then what it takes: a slot or a constant of the
+         * opcode's type, or text from a source. */
+        uint64_t value = fnb_operand(&instruction, 1);
+        if ((flags & ENV) && (flags & CONSTANT)) {
+            return FAIL(l, HERE "the instruction is damaged.", l->file, (unsigned long)l->index);
+        }
+        return property_operand(l, operand) &&
+               ((flags & ENV)        ? source_operand(l, (unsigned)(flags & ENV) >>
+                                                             FNB_VALUE_SOURCE_SHIFT, value)
+                : (flags & CONSTANT) ? constant(l, value, l->info->value)
+                                     : typed_slot(l, value, l->info->value, &slot));
+    }
     if (flags & ENV) {
         /* The value is an environment variable: its name stands where the
          * slot or constant would, and it is neither of those. */
@@ -1057,6 +1214,7 @@ static bool check_operands(Loader *l)
                    source_operand(l, source, fnb_operand(&instruction, 1));
         }
         return typed_slot(l, operand, l->info->target, &slot) &&
+               ((opcode & 0xFF00) != OP_GROUP_ADD || group_takes(l, slot)) &&
                source_operand(l, source, fnb_operand(&instruction, 1));
     }
     switch (l->info->form) {
@@ -1108,18 +1266,9 @@ static bool check_operands(Loader *l)
         if (!typed_slot(l, operand, l->info->target, &slot)) {
             return false;
         }
-        if ((opcode & 0xFF00) == OP_GROUP_ADD && opcode != OP_GROUP_COUNT) {
-            /* What is added is what the group holds, and no loop is going
-             * over the group. */
-            unsigned held = (flow_get(&l->flow, slot).tag >> FNB_GROUP_ITEM_SHIFT) & 0xF;
-            if (opcode != OP_GROUP_REMOVE && held != l->info->value) {
-                return FAIL(l, HERE "memory %lu is a group of %s, but %s adds %s.", l->file,
-                            (unsigned long)l->index, (unsigned long)slot, type_text(held),
-                            l->info->name, type_text(l->info->value));
-            }
-            if (!not_looped_over(l, slot)) {
-                return false;
-            }
+        if ((opcode & 0xFF00) == OP_GROUP_ADD && opcode != OP_GROUP_COUNT &&
+            !group_takes(l, slot)) {
+            return false;
         }
         if (flags & CONSTANT) {
             return constant(l, fnb_operand(&instruction, 1), l->info->value);

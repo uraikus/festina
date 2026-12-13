@@ -32,6 +32,12 @@ All notable changes to Festina are tracked here. Dates are in
 
 ### Added
 
+- **Things and their properties** (decisions.md #427). `assign $user
+  as a thing`, `set name of $user to Bob`, and `name of $user` as a
+  value in `print`, `set` and conditions. Each property carries its
+  own type and converts while running. `$user has name` and
+  `$user is empty` are conditions, and `print $user` writes a JSON
+  object.
 - **Groups of plain values, `for each` and `stop loop`** (decisions.md
   #426). `assign $names as a group of text` (or integers, decimals or
   booleans), `add … to`, `remove index … of`, `set … to count of`, and

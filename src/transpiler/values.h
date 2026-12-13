@@ -23,6 +23,8 @@ typedef enum {
     SHAPE_FILE_PATH,   /* `file <path>`, after `from`; the path may be missing */
     SHAPE_ENV,         /* text read from outside the program: `get <name> from env`,
                           or a property of the request, such as `the path` */
+    SHAPE_PROPERTY,    /* `<name> of <slot>`: a property; the slot is the thing and
+                          tokens[from] the name */
     SHAPE_LATER        /* a form that later build steps add */
 } ValueShape;
 
@@ -60,13 +62,22 @@ typedef enum {
     CONDITION_ENV_HAS,       /* `env has <name>`; the name is tokens[left_from] */
     CONDITION_ENV_HAS_SHAPE, /* `env has` without exactly one name */
     CONDITION_INPUT_REMAINS, /* `input remains` */
-    CONDITION_INPUT_SHAPE    /* `input remains` with more beside it */
+    CONDITION_INPUT_SHAPE,   /* `input remains` with more beside it */
+    CONDITION_THING_HAS,     /* `<thing> has <name>`: the thing is tokens[left_from..left_to)
+                                and the name tokens[right_from] */
+    CONDITION_THING_EMPTY    /* `<thing> is empty`: the thing is tokens[left_from..left_to) */
 } ConditionResult;
 
 /* Reads the comparison that starts at tokens[*at], inside a condition that
  * ends at tokens[to], and moves *at past it and the `and` that follows. */
 ConditionResult next_condition(const char *line, const Token *tokens, size_t *at, size_t to,
                                ConditionTerm *term);
+
+/* True when tokens[from..to) read a property, as `<name> of <slot>` does
+ * in .fest: one word that is no slot, `of`, and then at least one token.
+ * `*slot_from` is where the slot starts. */
+bool is_property_read(const char *line, const Token *tokens, size_t from, size_t to,
+                      size_t *slot_from);
 
 /* True when tokens[from..to) are `get <name> from env`, with a one-word name. */
 bool is_env_read(const char *line, const Token *tokens, size_t from, size_t to);

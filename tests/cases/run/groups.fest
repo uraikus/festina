@@ -1,6 +1,7 @@
 comment Groups of plain values: adding, counting, removing, printing and looping.
 assign $names as a group of text
 print $names
+if $names is empty then print none yet
 add Bob to $names
 add 'Ann "the" one' to $names
 add 42 to $names
@@ -11,6 +12,7 @@ assign $count as an integer
 set $count to count of $names
 print $count
 print $names
+if $names is empty then print never
 for each text in $names do start
     print this index
     print this

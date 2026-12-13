@@ -1,0 +1,14 @@
+assign $user as a thing
+Set Name of $user to Bob Smith
+set age of $user to 42
+set ratio of $user to 2.5
+set ok of $user to false
+set home of $user to get HOME from env
+assign $n as an integer
+set $n from age of $user
+set age of $user from $n
+print name of $user
+print $user
+if $user has name and name of $user equals 'Bob' and age of $user less than $n then print yes
+while $user is empty do print never
+clear $user

@@ -404,6 +404,7 @@ static Value classify(State *s, size_t from, size_t to, bool after_from)
     case SHAPE_ENV:
         value.kind = VALUE_ENV;
         break;
+    case SHAPE_PROPERTY: /* its type is known only when the program runs */
     case SHAPE_LATER:
         break;
     }

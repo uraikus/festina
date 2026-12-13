@@ -6,7 +6,7 @@ Open work only. The reasoning behind every closed item is in [decisions.md](deci
 
 Each step is written specification first, tests second and implementation last.
 
-1. Databases, in parts. Built: groups of plain values, `for each` over them and `stop loop`. Next: things, with `index … of`, `extract`, properties and groups of things; then reading and writing JSON; then `connect` and `query` for SQLite; then PostgreSQL.
+1. Databases, in parts. Built: groups of plain values, `for each` over them and `stop loop`; things and their properties. Next: groups of things, with `index … of`, `extract`, `position of` and `for each thing`; then reading and writing JSON; then `connect` and `query` for SQLite; then PostgreSQL.
 2. Random values with `get random`, from the system's secure source.
 3. TLS with Mbed TLS: HTTP and HTTPS requests, HTTPS serving and encrypted PostgreSQL.
 4. Error handling with `attempt` and `on error`.
@@ -15,7 +15,7 @@ Each step is written specification first, tests second and implementation last.
 7. Splitting and joining text with `split … by` and `join … by`.
 8. Programs of several files with .fuse: `include`, `share memory`, `share tasks`, `use kit` and `auto kit`.
 
-Kits (specification.md 3.27) come with what they hold: the http kit is built, and the json kit so far writes a group of plain values; the sqlite and postgres kits and the rest of the json kit come with step 1 and the tls kit with step 3. `use kit` and `auto kit` come with step 8, and until then every program gets the kits its statements need.
+Kits (specification.md 3.27) come with what they hold: the http kit is built, and the json kit so far writes a thing and a group of plain values; the sqlite and postgres kits and the rest of the json kit come with step 1 and the tls kit with step 3. `use kit` and `auto kit` come with step 8, and until then every program gets the kits its statements need.
 
 Milestone 1 covers text, numbers, assign, set and print. Milestone 2 adds comparisons, conditionals, loops, arithmetic and input. Milestone 3 runs both JIT and AOT, ahead of the benchmarks. Milestone 4 adds environment variables, non-blocking blocks and request handling. Milestone 5 adds SQLite and PostgreSQL databases, and random values. Milestone 6 adds Mbed TLS, for HTTP requests, HTTPS serving and encrypted PostgreSQL. Milestone 7 adds error handling with attempt and on error.
 
@@ -34,10 +34,14 @@ Open work in `src/compiler/` and `src/runtime/`:
 
 `src/runtime/festrt.c` holds groups, `src/runtime/festkit_json.c` writes them as JSON, and the loop rules are in `src/transpiler/phase2.c` and `fnb_load.c`. Open:
 
+- **Things hold plain values only.** A thing or a group as a property, `city of address of $user`, and a property set from a property are refused until groups of things are built.
+- **A property stands in four places:** `print`, `set`, conditions and `add … to` a group of text. Arithmetic with one, and adding one to a group of numbers, are refused.
+- **Property names are plain words.** JSON keys and database columns can hold spaces, dots and the words conditions use, such as `and`; reading those needs a way to write such a name, in .fest, in .festl and in FNB.
+- **A missing property compared with a number fails while running,** because it is empty text. `has` asks first. A gentler rule would be a change to the specification.
 - **A group must say what it holds.** `assign $g as a group`, which takes its type from its first item, is refused until things are built.
 - **`count of` only after `set … to`.** The specification lets it stand anywhere a number can, such as in a condition.
 - **`index … of`, `extract` and `position of`** come with things. Until then a plain value is read out of a group only by a loop.
-- **`respond with` a group, and writing one to a file,** wait for the rest of the json kit.
+- **`respond with` a thing or a group, and writing one to a file,** wait for the rest of the json kit.
 - **A non-blocking block can't read `this` freely.** The loop sets `this` each time round, so a block that reads it shares it with the loop and needs a lock the loop itself can't take. Until that has an answer, copy what the block needs into the block's own slot under a lock, or loop inside the block.
 - **Text that isn't UTF-8** goes into the JSON as it is, so the output isn't valid JSON then; this waits on the one rule for such text (Backend, above).
 - **Without tests.** A loop's item text is released where a `stop loop` leaves the loop and where the loop ends; only a hand-written .festl that assigns the same slot again could tell, and the cases are all .fest. A group so large that its memory can't be had.

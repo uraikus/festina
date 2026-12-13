@@ -40,6 +40,57 @@ static void put_string(FestText *text, const char *data, uint64_t length)
     put(text, "\"", 1);
 }
 
+/* A number as JSON writes it; one that isn't finite has no JSON form. */
+static void put_decimal(FestText *text, double value)
+{
+    char number[64];
+    if (isfinite(value)) {
+        put(text, number, festrt_format_decimal(value, number));
+    } else {
+        put(text, "null", 4);
+    }
+}
+
+void festkit_json_thing(const FestThing *thing, FestText *text)
+{
+    put(text, "{", 1);
+    for (uint64_t i = 0; thing != NULL && i < thing->count; i++) {
+        const FestProperty *property = &thing->properties[i];
+        char number[64];
+        if (i > 0) {
+            put(text, ",", 1);
+        }
+        put_string(text, property->name, property->length);
+        put(text, ":", 1);
+        switch (property->type) {
+        case 1:
+            put_string(text, property->value.text.data, property->value.text.length);
+            break;
+        case 2:
+            put(text, number,
+                (size_t)snprintf(number, sizeof number, "%lld",
+                                 (long long)property->value.integer));
+            break;
+        case 3:
+            put_decimal(text, property->value.decimal);
+            break;
+        default:
+            put(text, property->value.boolean ? "true" : "false",
+                property->value.boolean ? 4 : 5);
+            break;
+        }
+    }
+    put(text, "}", 1);
+}
+
+void festkit_json_print_thing(const FestThing *thing)
+{
+    FestText text = {NULL, 0, 0};
+    festkit_json_thing(thing, &text);
+    festrt_print_text(text.data, text.length);
+    festrt_text_free(&text);
+}
+
 void festkit_json_group(const FestGroup *group, FestText *text)
 {
     put(text, "[", 1);
@@ -58,12 +109,7 @@ void festkit_json_group(const FestGroup *group, FestText *text)
         } else if (group->item == 3) {
             double value;
             memcpy(&value, (const char *)group->items + i * 8, sizeof value);
-            /* JSON has no way to write a number that isn't finite. */
-            if (isfinite(value)) {
-                put(text, number, festrt_format_decimal(value, number));
-            } else {
-                put(text, "null", 4);
-            }
+            put_decimal(text, value);
         } else {
             bool value = ((const unsigned char *)group->items)[i] != 0;
             put(text, value ? "true" : "false", value ? 4 : 5);

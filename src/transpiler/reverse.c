@@ -115,6 +115,8 @@ static const char *type_words(unsigned type)
         return "a boolean";
     case FNB_FILE:
         return "a file";
+    case FNB_THING:
+        return "a thing";
     case FNB_GROUP:
         return "a group";
     default:
@@ -378,8 +380,26 @@ static void put_env_read(Reverser *r, uint64_t packed)
 
 /* A value read from outside the program: an environment variable, or a
  * property of the request (3.16). */
-static void put_source_read(Reverser *r, unsigned source, uint64_t packed)
+/* A property operand: `<name> of memory N`. */
+static void put_property(Reverser *r, uint64_t operand)
 {
+    size_t length;
+    const char *name = fnb_property_name(r->program, operand, &length);
+    put(&r->output, name, length); /* the loader has checked it is one plain word */
+    put_text(&r->output, " of ");
+    put_slot(r, operand >> 32);
+}
+
+/* A value read from a source; `type` is what a property is read as. */
+static void put_source_read(Reverser *r, unsigned source, uint64_t packed, unsigned type)
+{
+    if (source == FNB_SOURCE_PROPERTY) {
+        put_text(&r->output, "get ");
+        put_property(r, packed);
+        put_text(&r->output, " as ");
+        put_text(&r->output, type_words(type));
+        return;
+    }
     static const char *const words[] = {
         [FNB_SOURCE_METHOD] = "the method",     [FNB_SOURCE_PATH] = "the path",
         [FNB_SOURCE_QUERY] = "the query",       [FNB_SOURCE_PROTOCOL] = "the protocol",
@@ -463,6 +483,20 @@ static void put_condition(Reverser *r, const FnbInstruction *instruction)
             put_env_name(r, fnb_operand(instruction, i + 1));
             continue;
         }
+        if (comparison == OP_HAS_PROPERTY) {
+            size_t length;
+            uint64_t property = fnb_operand(instruction, i + 1);
+            const char *name = fnb_property_name(r->program, property, &length);
+            put_slot(r, property >> 32);
+            put_text(&r->output, " has ");
+            put(&r->output, name, length);
+            continue;
+        }
+        if (comparison == OP_IS_EMPTY) {
+            put_slot(r, fnb_operand(instruction, i + 1));
+            put_text(&r->output, " is empty");
+            continue;
+        }
         for (int side = 0; side < 2; side++) {
             uint64_t value = fnb_operand(instruction, i + 1 + (size_t)side);
             bool constant = (comparison & (side == 0 ? FNB_LEFT_CONSTANT : FNB_RIGHT_CONSTANT)) != 0;
@@ -470,7 +504,7 @@ static void put_condition(Reverser *r, const FnbInstruction *instruction)
             unsigned source = (unsigned)(
                 (comparison >> (side == 0 ? FNB_LEFT_SOURCE_SHIFT : FNB_RIGHT_SOURCE_SHIFT)) & 0xF);
             if (source != 0) {
-                put_source_read(r, source, value);
+                put_source_read(r, source, value, type);
             } else if (constant) {
                 put_constant(r, value, type, false); /* text in a condition is quoted */
             } else {
@@ -491,7 +525,7 @@ static void put_value(Reverser *r, const FnbInstruction *instruction, unsigned t
 {
     uint64_t value = fnb_operand(instruction, 1);
     if (source_of(instruction) != 0) {
-        put_source_read(r, source_of(instruction), value);
+        put_source_read(r, source_of(instruction), value, type);
     } else if (instruction->flags & FNB_VALUE_CONSTANT) {
         put_constant(r, value, type, may_be_plain);
     } else {
@@ -540,9 +574,23 @@ static void put_statement(Reverser *r, const FnbInstruction *instruction)
         }
         return;
     }
-    if (opcode == OP_PRINT_GROUP) {
+    if (opcode == OP_PRINT_GROUP || opcode == OP_PRINT_THING) {
         put_text(&r->output, "print ");
-        put_read(r, first, FNB_GROUP);
+        put_read(r, first, opcode == OP_PRINT_GROUP ? FNB_GROUP : FNB_THING);
+        return;
+    }
+    if (opcode >= OP_SET_PROPERTY + FNB_TEXT && opcode <= OP_SET_PROPERTY + FNB_BOOLEAN) {
+        unsigned type = (unsigned)(opcode - OP_SET_PROPERTY);
+        put_text(&r->output, "set ");
+        put_property(r, first);
+        put_text(&r->output, " as ");
+        put_text(&r->output, type_words(type));
+        put_text(&r->output, " to ");
+        if (type == FNB_TEXT && (instruction->flags & FNB_VALUE_CONSTANT)) {
+            put_text_value(r, instruction, fnb_operand(instruction, 1));
+        } else {
+            put_value(r, instruction, type, false);
+        }
         return;
     }
     if (opcode == OP_GROUP_COUNT) {
@@ -605,7 +653,10 @@ static void put_statement(Reverser *r, const FnbInstruction *instruction)
         /* A conversion is a set with `from`; quoted text stays text when
          * it is read again, whatever it spells. */
         put_set(r, instruction, " from ");
-        put_value(r, instruction, low >> 4, false);
+        /* A property is read as the type of the slot it goes into. */
+        put_value(r, instruction,
+                  source_of(instruction) == FNB_SOURCE_PROPERTY ? (low & 0xF) : (low >> 4),
+                  false);
         return;
     case OP_OPEN_PORT >> 8:
         if (opcode == OP_OPEN_PORT) {
@@ -653,7 +704,7 @@ static void put_statement(Reverser *r, const FnbInstruction *instruction)
         } else if (opcode == OP_PRINT_TEXT_PARTS) {
             put_block_quote(r, instruction, 0, NULL);
         } else if (source_of(instruction) != 0) {
-            put_source_read(r, source_of(instruction), first);
+            put_source_read(r, source_of(instruction), first, FNB_TEXT);
         } else {
             put_read(r, first,
                      opcode == OP_PRINT_INTEGER   ? FNB_INTEGER
@@ -722,7 +773,7 @@ static void put_number(Reverser *r, const FnbInstruction *instruction)
 {
     uint64_t value = fnb_operand(instruction, 0);
     if (source_of(instruction) != 0) {
-        put_source_read(r, source_of(instruction), value);
+        put_source_read(r, source_of(instruction), value, FNB_TEXT);
     } else if (instruction->flags & FNB_VALUE_CONSTANT) {
         put_integer(r, value);
     } else {

@@ -155,6 +155,8 @@ static LLVMTypeRef type_of(const CompilerContext *ctx, unsigned type)
         return ctx->i1;
     case FNB_FILE:
         return ctx->file;
+    case FNB_THING:
+        return ctx->ptr; /* a pointer to libfestrt's FestThing, or nothing */
     case FNB_GROUP:
         return ctx->group;
     default:
@@ -176,7 +178,7 @@ static LLVMValueRef new_storage(CompilerContext *ctx, unsigned type)
     Function *f = current(ctx);
     LLVMTypeRef held = type_of(ctx, type);
     LLVMValueRef storage = LLVMBuildAlloca(ctx->allocas, held, "slot");
-    if (type == FNB_TEXT || type == FNB_FILE || type == FNB_GROUP) {
+    if (type == FNB_TEXT || type == FNB_FILE || type == FNB_GROUP || type == FNB_THING) {
         LLVMBuildStore(ctx->allocas, LLVMConstNull(held), storage);
         if (f->owned_count == f->owned_capacity) {
             size_t capacity = f->owned_capacity ? f->owned_capacity * 2 : 16;
@@ -413,6 +415,42 @@ static LLVMValueRef build_parts(CompilerContext *ctx, const FnbInstruction *inst
     return text;
 }
 
+/* ---- Properties (specification.md 3.19) ---- */
+
+/* The thing a property operand names: the pointer its slot holds. */
+static LLVMValueRef thing_of(CompilerContext *ctx, uint64_t operand)
+{
+    Slot *slot = slot_of(ctx, operand >> 32);
+    return LLVMBuildLoad2(ctx->builder, ctx->ptr, storage_of(ctx, slot, FNB_THING), "");
+}
+
+/* The name a property operand carries, as constant bytes. */
+static LLVMValueRef property_name(CompilerContext *ctx, uint64_t operand, LLVMValueRef *length)
+{
+    size_t size;
+    const char *name = fnb_property_name(ctx->program, operand, &size);
+    *length = integer(ctx, size);
+    LLVMValueRef value = LLVMConstStringInContext(ctx->context, name, (unsigned)size, 1);
+    LLVMValueRef global = LLVMAddGlobal(ctx->module, LLVMTypeOf(value), "name");
+    LLVMSetInitializer(global, value);
+    LLVMSetGlobalConstant(global, 1);
+    LLVMSetLinkage(global, LLVMPrivateLinkage);
+    LLVMSetUnnamedAddress(global, LLVMGlobalUnnamedAddr);
+    return global;
+}
+
+/* A property read as a number or a boolean. */
+static LLVMValueRef property_as(CompilerContext *ctx, uint64_t operand, unsigned type)
+{
+    LLVMValueRef length = NULL;
+    LLVMValueRef name = property_name(ctx, operand, &length);
+    return CALL(ctx,
+                type == FNB_INTEGER   ? "festrt_thing_get_integer"
+                : type == FNB_DECIMAL ? "festrt_thing_get_decimal"
+                                      : "festrt_thing_get_boolean",
+                type_of(ctx, type), thing_of(ctx, operand), name, length, location(ctx));
+}
+
 static LLVMValueRef source_text(CompilerContext *ctx, unsigned source, uint64_t name,
                                 LLVMValueRef *length)
 {
@@ -437,6 +475,20 @@ static LLVMValueRef source_text(CompilerContext *ctx, unsigned source, uint64_t 
                 return LLVMBuildLoad2(ctx->builder, ctx->ptr, data_at, "");
             }
         }
+    }
+    if (source == FNB_SOURCE_PROPERTY) {
+        LLVMValueRef text = temporary_text(ctx);
+        LLVMValueRef property_length = NULL;
+        LLVMValueRef property = property_name(ctx, name, &property_length);
+        CALL(ctx, "festrt_thing_get_text", nothing(ctx), thing_of(ctx, name), property,
+             property_length, text);
+        if (ctx->temporary_count < sizeof ctx->temporaries / sizeof ctx->temporaries[0]) {
+            ctx->temporaries[ctx->temporary_count++] = text;
+        }
+        LLVMValueRef data_at = LLVMBuildStructGEP2(ctx->builder, ctx->text, text, 0, "");
+        LLVMValueRef length_at = LLVMBuildStructGEP2(ctx->builder, ctx->text, text, 1, "");
+        *length = LLVMBuildLoad2(ctx->builder, ctx->i64, length_at, "");
+        return LLVMBuildLoad2(ctx->builder, ctx->ptr, data_at, "");
     }
     LLVMValueRef name_length = integer(ctx, 0);
     LLVMValueRef name_data = LLVMConstNull(ctx->ptr);
@@ -626,6 +678,7 @@ static void end_function(CompilerContext *ctx)
     for (size_t i = 0; i < f->owned_count; i++) {
         CALL(ctx,
              f->owned[i].type == FNB_TEXT    ? "festrt_text_free"
+             : f->owned[i].type == FNB_THING ? "festrt_thing_free"
              : f->owned[i].type == FNB_GROUP ? "festrt_group_free"
                                              : "festrt_file_free",
              nothing(ctx), f->owned[i].storage);
@@ -677,6 +730,8 @@ static void compile_assign(CompilerContext *ctx, const FnbInstruction *instructi
     slot->type = type;
     if (type == FNB_TEXT) {
         storage_of(ctx, slot, type); /* empty already: a slot not assigned holds no text */
+    } else if (type == FNB_THING) {
+        CALL(ctx, "festrt_thing_assign", nothing(ctx), storage_of(ctx, slot, type));
     } else if (type == FNB_GROUP) {
         /* A group says what it holds (3.19). */
         CALL(ctx, "festrt_group_assign", nothing(ctx), storage_of(ctx, slot, type),
@@ -835,6 +890,13 @@ static void compile_convert(CompilerContext *ctx, const FnbInstruction *instruct
              storage_of(ctx, slot, FNB_TEXT), location(ctx));
         return;
     }
+    if (source_of(instruction) == FNB_SOURCE_PROPERTY && target != FNB_FILE &&
+        target != FNB_TEXT) {
+        /* A property knows its own type, so it converts from that and not
+         * from its text. */
+        store(ctx, slot, target, property_as(ctx, fnb_operand(instruction, 1), target));
+        return;
+    }
     LLVMValueRef value = value_operand(ctx, instruction, source, &length);
     if (target == FNB_FILE) {
         CALL(ctx, "festrt_file_set_path", nothing(ctx), storage_of(ctx, slot, FNB_FILE), value,
@@ -920,6 +982,9 @@ static void compile_free(CompilerContext *ctx, const FnbInstruction *instruction
     if (slot->storage[FNB_GROUP] != NULL) {
         CALL(ctx, "festrt_group_free", nothing(ctx), slot->storage[FNB_GROUP]);
     }
+    if (slot->storage[FNB_THING] != NULL) {
+        CALL(ctx, "festrt_thing_free", nothing(ctx), slot->storage[FNB_THING]);
+    }
 }
 
 static void compile_clear(CompilerContext *ctx, const FnbInstruction *instruction)
@@ -939,6 +1004,8 @@ static void compile_clear(CompilerContext *ctx, const FnbInstruction *instructio
         }
         if (type == FNB_TEXT) {
             CALL(ctx, "festrt_text_clear", nothing(ctx), slot->storage[type]);
+        } else if (type == FNB_THING) {
+            CALL(ctx, "festrt_thing_clear", nothing(ctx), slot->storage[type]);
         } else if (type == FNB_GROUP) {
             CALL(ctx, "festrt_group_clear", nothing(ctx), slot->storage[type]);
         } else if (type == FNB_FILE) {
@@ -1044,6 +1111,9 @@ static LLVMValueRef compared(CompilerContext *ctx, unsigned type, uint64_t opera
                              LLVMValueRef *length)
 {
     double decimal;
+    if (source == FNB_SOURCE_PROPERTY && type != FNB_TEXT) {
+        return property_as(ctx, operand, type);
+    }
     if (source != 0) {
         return source_text(ctx, source, operand, length);
     }
@@ -1087,7 +1157,58 @@ static void compile_conditions(CompilerContext *ctx, const FnbInstruction *instr
         LLVMValueRef left_length = NULL, right_length = NULL;
         LLVMValueRef left = NULL, right = NULL;
         LLVMValueRef holds;
-        if (comparison != OP_INPUT_REMAINS && comparison != OP_ENV_HAS) {
+        unsigned left_source = (unsigned)((comparison >> FNB_LEFT_SOURCE_SHIFT) & 0xF);
+        unsigned right_source = (unsigned)((comparison >> FNB_RIGHT_SOURCE_SHIFT) & 0xF);
+        bool valued = comparison != OP_INPUT_REMAINS && comparison != OP_ENV_HAS &&
+                      comparison != OP_HAS_PROPERTY && comparison != OP_IS_EMPTY;
+        if (valued && (type == FNB_INTEGER || type == FNB_DECIMAL) &&
+            (left_source == FNB_SOURCE_PROPERTY) != (right_source == FNB_SOURCE_PROPERTY)) {
+            /* A property beside a number: it carries its own type, so the
+             * runtime compares them, exactly when both are integers and as
+             * decimals otherwise. The answer is the property's order
+             * against the number, or 2 when there is none. */
+            bool property_left = left_source == FNB_SOURCE_PROPERTY;
+            uint64_t property = fnb_operand(instruction, i + (property_left ? 1 : 2));
+            LLVMValueRef ignored = NULL, name_length = NULL;
+            LLVMValueRef number =
+                compared(ctx, type, fnb_operand(instruction, i + (property_left ? 2 : 1)),
+                         (comparison & (property_left ? FNB_RIGHT_CONSTANT : FNB_LEFT_CONSTANT)) !=
+                             0,
+                         (comparison & (property_left ? FNB_RIGHT_WIDEN : FNB_LEFT_WIDEN)) != 0,
+                         0, &ignored);
+            if (type == FNB_DECIMAL) {
+                number = LLVMBuildBitCast(ctx->builder, number, ctx->i64, "");
+            }
+            LLVMValueRef name = property_name(ctx, property, &name_length);
+            LLVMValueRef order =
+                CALL(ctx, "festrt_thing_compare_number", ctx->i32, thing_of(ctx, property), name,
+                     name_length, number, LLVMConstInt(ctx->i1, type == FNB_DECIMAL, 0),
+                     location(ctx));
+            /* Which orders make the comparison hold, with the property on
+             * the left: equals, does not equal, greater, less, at least,
+             * at most. On the right, greater and less change places. */
+            static const int swapped[] = {0, 1, 3, 2, 5, 4};
+            unsigned asked = property_left ? which : (unsigned)swapped[which < 6 ? which : 0];
+            LLVMValueRef zero = LLVMConstInt(ctx->i32, 0, 0);
+            LLVMValueRef one = LLVMConstInt(ctx->i32, 1, 0);
+            LLVMValueRef below = LLVMConstInt(ctx->i32, (unsigned long long)-1, 1);
+            LLVMValueRef is_equal = LLVMBuildICmp(ctx->builder, LLVMIntEQ, order, zero, "");
+            LLVMValueRef is_more = LLVMBuildICmp(ctx->builder, LLVMIntEQ, order, one, "");
+            LLVMValueRef is_less = LLVMBuildICmp(ctx->builder, LLVMIntEQ, order, below, "");
+            holds = asked == 0   ? is_equal
+                    : asked == 1 ? LLVMBuildNot(ctx->builder, is_equal, "")
+                    : asked == 2 ? is_more
+                    : asked == 3 ? is_less
+                    : asked == 4 ? LLVMBuildOr(ctx->builder, is_equal, is_more, "")
+                                 : LLVMBuildOr(ctx->builder, is_equal, is_less, "");
+            release_temporaries(ctx);
+            LLVMBasicBlockRef next =
+                LLVMAppendBasicBlockInContext(ctx->context, ctx->function, "holds");
+            LLVMBuildCondBr(ctx->builder, holds, next, other);
+            LLVMPositionBuilderAtEnd(ctx->builder, next);
+            continue;
+        }
+        if (valued) {
             left = compared(ctx, type, fnb_operand(instruction, i + 1),
                             (comparison & FNB_LEFT_CONSTANT) != 0,
                             (comparison & FNB_LEFT_WIDEN) != 0,
@@ -1098,7 +1219,25 @@ static void compile_conditions(CompilerContext *ctx, const FnbInstruction *instr
                              (unsigned)((comparison >> FNB_RIGHT_SOURCE_SHIFT) & 0xF),
                              &right_length);
         }
-        if (comparison == OP_INPUT_REMAINS) {
+        if (comparison == OP_HAS_PROPERTY) {
+            uint64_t property = fnb_operand(instruction, i + 1);
+            LLVMValueRef name_length = NULL;
+            LLVMValueRef name = property_name(ctx, property, &name_length);
+            holds = CALL(ctx, "festrt_thing_has", ctx->i1, thing_of(ctx, property), name,
+                         name_length);
+        } else if (comparison == OP_IS_EMPTY) {
+            /* A thing with no properties, or a group with no items. */
+            Slot *slot = slot_of(ctx, fnb_operand(instruction, i + 1));
+            if (slot->type == FNB_GROUP) {
+                holds = LLVMBuildICmp(ctx->builder, LLVMIntEQ,
+                                      CALL(ctx, "festrt_group_count", ctx->i64,
+                                           storage_of(ctx, slot, FNB_GROUP)),
+                                      integer(ctx, 0), "");
+            } else {
+                holds = CALL(ctx, "festrt_thing_empty", ctx->i1,
+                             thing_of(ctx, fnb_operand(instruction, i + 1) << 32));
+            }
+        } else if (comparison == OP_INPUT_REMAINS) {
             holds = call(ctx, "festrt_input_remains", ctx->i1, NULL, 0);
         } else if (comparison == OP_ENV_HAS) {
             LLVMValueRef name_length = NULL;
@@ -1266,6 +1405,35 @@ static void compile_group_count(CompilerContext *ctx, const FnbInstruction *inst
     Slot *group = slot_of(ctx, fnb_operand(instruction, 1));
     store(ctx, slot_of(ctx, fnb_operand(instruction, 0)), FNB_INTEGER,
           CALL(ctx, "festrt_group_count", ctx->i64, storage_of(ctx, group, FNB_GROUP)));
+}
+
+static void compile_print_thing(CompilerContext *ctx, const FnbInstruction *instruction)
+{
+    CALL(ctx, "festkit_json_print_thing", nothing(ctx),
+         thing_of(ctx, fnb_operand(instruction, 0) << 32));
+}
+
+/* SET_PROPERTY_…: the property, then a value of the opcode's type. */
+static void compile_set_property(CompilerContext *ctx, const FnbInstruction *instruction)
+{
+    uint64_t property = fnb_operand(instruction, 0);
+    unsigned type = (unsigned)(instruction->opcode - OP_SET_PROPERTY);
+    LLVMValueRef name_length = NULL, length = NULL;
+    LLVMValueRef name = property_name(ctx, property, &name_length);
+    LLVMValueRef value = value_operand(ctx, instruction, type, &length);
+    LLVMValueRef thing = thing_of(ctx, property);
+    if (type == FNB_TEXT) {
+        CALL(ctx, "festrt_thing_set_text", nothing(ctx), thing, name, name_length, value, length);
+        release_temporaries(ctx);
+        return;
+    }
+    if (type == FNB_DECIMAL) {
+        value = LLVMBuildBitCast(ctx->builder, value, ctx->i64, "");
+    } else if (type == FNB_BOOLEAN) {
+        value = LLVMBuildZExt(ctx->builder, value, ctx->i64, "");
+    }
+    CALL(ctx, "festrt_thing_set_bits", nothing(ctx), thing, name, name_length,
+         LLVMConstInt(ctx->i32, type, 0), value);
 }
 
 static void compile_print_group(CompilerContext *ctx, const FnbInstruction *instruction)
@@ -1717,7 +1885,7 @@ static void compile_end(CompilerContext *ctx, const FnbInstruction *instruction)
 }
 
 /* The dispatch table: indexed by opcode, as specification.md 6.1 asks. */
-#define TABLE_SIZE 0x0E13
+#define TABLE_SIZE 0x0E25
 
 static const InstructionHandler instruction_table[TABLE_SIZE] = {
     [OP_MEMORY_ASSIGN + FNB_TEXT] = compile_assign,
@@ -1726,6 +1894,12 @@ static const InstructionHandler instruction_table[TABLE_SIZE] = {
     [OP_MEMORY_ASSIGN + FNB_BOOLEAN] = compile_assign,
     [OP_MEMORY_ASSIGN + FNB_FILE] = compile_assign,
     [OP_MEMORY_ASSIGN + FNB_GROUP] = compile_assign,
+    [OP_MEMORY_ASSIGN + FNB_THING] = compile_assign,
+    [OP_PRINT_THING] = compile_print_thing,
+    [OP_SET_PROPERTY + FNB_TEXT] = compile_set_property,
+    [OP_SET_PROPERTY + FNB_INTEGER] = compile_set_property,
+    [OP_SET_PROPERTY + FNB_DECIMAL] = compile_set_property,
+    [OP_SET_PROPERTY + FNB_BOOLEAN] = compile_set_property,
     [OP_FOR_EACH] = compile_for_each,
     [OP_STOP_LOOP] = compile_stop_loop,
     [OP_GROUP_ADD + FNB_TEXT] = compile_group_add,

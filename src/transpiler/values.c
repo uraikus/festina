@@ -82,6 +82,14 @@ ValueShape value_shape(const VariableRegistry *registry, const char *line, const
         return SHAPE_ENV;
     }
 
+    /* `<name> of <slot>` is a property, whatever the name; `count of` a
+     * group is told apart by the slot's type, where types are known. */
+    size_t thing_at, thing_used;
+    if (is_property_read(line, tokens, from, to, &thing_at) &&
+        read_slot(registry, line, tokens, to, thing_at, slot, &thing_used) &&
+        thing_at + thing_used == to) {
+        return SHAPE_PROPERTY;
+    }
     KeywordMatch match;
     if (registry_match(line, tokens, to, from, &match)) {
         switch (match.keyword) {
@@ -138,6 +146,17 @@ const char *item_type_word(SlotType type)
            : type == TYPE_DECIMAL ? "decimal"
            : type == TYPE_BOOLEAN ? "boolean"
                                   : "text";
+}
+
+bool is_property_read(const char *line, const Token *tokens, size_t from, size_t to,
+                      size_t *slot_from)
+{
+    if (to < from + 3 || tokens[from].kind != TOKEN_WORD || token_is(line, &tokens[from], "memory") ||
+        !token_is(line, &tokens[from + 1], "of")) {
+        return false;
+    }
+    *slot_from = from + 2;
+    return true;
 }
 
 bool is_env_read(const char *line, const Token *tokens, size_t from, size_t to)
@@ -232,6 +251,21 @@ ConditionResult next_condition(const char *line, const Token *tokens, size_t *at
                        ? CONDITION_ONE_SIDED
                        : CONDITION_OK;
         }
+    }
+    /* The two conditions about a thing (3.19). */
+    if (end - start >= 3 && token_is(line, &tokens[end - 2], "has") &&
+        tokens[end - 1].kind == TOKEN_WORD) {
+        term->left_from = start;
+        term->left_to = end - 2;
+        term->right_from = end - 1;
+        return CONDITION_THING_HAS;
+    }
+    if (end - start >= 3 && token_is(line, &tokens[end - 2], "is") &&
+        token_is(line, &tokens[end - 1], "empty")) {
+        term->left_from = start;
+        term->left_to = end - 2;
+        term->right_from = end;
+        return CONDITION_THING_EMPTY;
     }
     for (size_t i = start; i < end; i++) {
         if (token_is(line, &tokens[i], "has") || token_is(line, &tokens[i], "empty") ||

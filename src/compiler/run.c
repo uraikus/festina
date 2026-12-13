@@ -55,7 +55,12 @@
     F(festkit_http_file_finish) F(festkit_http_piece_count) F(festkit_http_piece)        \
     F(festrt_group_assign) F(festrt_group_add_text) F(festrt_group_add_bits)             \
     F(festrt_group_count) F(festrt_group_remove) F(festrt_group_next)                    \
-    F(festrt_group_free) F(festrt_group_clear) F(festkit_json_print_group)
+    F(festrt_group_free) F(festrt_group_clear) F(festkit_json_print_group)               \
+    F(festrt_thing_assign) F(festrt_thing_free) F(festrt_thing_clear)                    \
+    F(festrt_thing_set_text) F(festrt_thing_set_bits) F(festrt_thing_get_text)           \
+    F(festrt_thing_get_integer) F(festrt_thing_get_decimal) F(festrt_thing_get_boolean)  \
+    F(festrt_thing_has) F(festrt_thing_empty) F(festkit_json_print_thing)               \
+    F(festrt_thing_compare_number)
 
 static char *copy_text(const char *text)
 {
@@ -446,7 +451,7 @@ bool compile_executable(const FnbProgram *program, const size_t *lines, const ch
     for (size_t i = 0; i < program->instruction_count; i++) {
         unsigned opcode = fnb_instruction(program, i).opcode;
         needed[0] = needed[0] || (opcode >> 8) == (OP_OPEN_PORT >> 8);
-        needed[1] = needed[1] || opcode == OP_PRINT_GROUP;
+        needed[1] = needed[1] || opcode == OP_PRINT_GROUP || opcode == OP_PRINT_THING;
     }
     char *kits[KIT_COUNT];
     size_t kit_count = 0;

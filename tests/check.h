@@ -47,5 +47,6 @@ void test_blocks(void);
 void test_contexts(void);
 void test_http(void);
 void test_groups(void);
+void test_things(void);
 
 #endif

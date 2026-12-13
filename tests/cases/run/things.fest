@@ -1,0 +1,82 @@
+comment A thing holds named properties, each with its own type.
+assign $user as a thing
+if $user is empty then print empty
+print $user
+set name of $user to Bob Smith
+set Age of $user to 42
+set height of $user to 1.85
+set admin of $user to true
+set code of $user to '007'
+set count of $user to 3
+print $user
+
+comment Names ignore case, and setting a property again replaces it.
+assign $n as text
+set $n to Robert
+set NAME of $user from $n
+print name of $user
+print age of $user
+print height of $user
+print admin of $user
+print missing of $user
+
+comment A property goes into a slot as the slot's type.
+assign $age as an integer
+set $age from age of $user
+add 1 to $age
+print $age
+assign $h as a decimal
+set $h from height of $user
+print $h
+set $h from age of $user
+print $h
+set $age from height of $user
+print $age
+set $age from code of $user
+print $age
+assign $flag as a boolean
+set $flag from admin of $user
+print $flag
+assign $who as text
+set $who to admin of $user
+print $who
+set $age to count of $user
+print $age
+
+comment In a condition a property is read as what it is compared with.
+if name of $user equals 'Robert' then print found
+if age of $user greater than 40 and admin of $user equals true then print old admin
+if height of $user less than 2 then print short
+if 2 greater than height of $user then print still short
+if age of $user equals 42.0 then print whole
+if code of $user equals 7 then print seven
+if code of $user equals '007' then print agent
+if name of $user equals NAME of $user then print same
+if $user has age then print has age
+if $user has email then print has email
+else print no email
+if email of $user equals '' then print missing is empty
+if $user is empty then print empty
+else print not empty
+
+comment A property can change its type, and text keeps what JSON needs escaped.
+set age of $user to unknown
+set note of $user to 'said "hi" \ bye'
+print $user
+assign $names as a group of text
+add name of $user to $names
+add email of $user to $names
+print $names
+
+comment A thing shared with a block is locked like any slot.
+without blocking start counting
+    lock $user
+    set count of $user to 5
+    unlock $user
+end counting
+wait for counting
+print count of $user
+clear $user
+assign $user as a thing
+print $user
+free $user
