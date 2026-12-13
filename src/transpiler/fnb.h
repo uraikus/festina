@@ -133,9 +133,12 @@ typedef enum {
     OP_WAIT = 0x0C02,        /* its operand is the index of a NONBLOCKING instruction */
     OP_LOCK = 0x0C03,        /* its operands are slots */
     OP_UNLOCK = 0x0C04,
-    OP_GROUP_ADD = 0x0E00, /* plus the item's type code, text to boolean */
+    OP_GROUP_ADD = 0x0E00, /* plus the item's type code: text to boolean, and thing */
     OP_GROUP_REMOVE = 0x0E11,
     OP_GROUP_COUNT = 0x0E12,
+    OP_GROUP_INDEX = 0x0E13,    /* operands: the thing's slot, the group, the place */
+    OP_GROUP_EXTRACT = 0x0E14,  /* the same operands */
+    OP_GROUP_POSITION = 0x0E15, /* operands: an integer slot, the group, the thing's slot */
     OP_SET_PROPERTY = 0x0E20, /* plus the value's type code, text to boolean */
     OP_HAS_PROPERTY = 0x0E31, /* a condition whose left operand is a property (5.4) */
     OP_IS_EMPTY = 0x0E32,     /* a condition whose left operand is a thing's or a group's slot */

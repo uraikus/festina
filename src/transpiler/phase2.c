@@ -17,6 +17,7 @@
 #include "routes.h"
 #include "types.h"
 #include "values.h"
+#include "borrows.h"
 #include "variables.h"
 
 typedef enum {
@@ -74,6 +75,7 @@ typedef struct {
      * means, and which groups are being looped over (3.19). */
     struct Open *open;
     size_t open_count, open_capacity;
+    Borrows borrows; /* the slots that show a thing some group holds (3.19) */
     /* What turns the PRINT opcode of the block quote being read into the
      * one its statement wants: 0, or OP_RESPOND_FROM_PRINT. */
     unsigned quote_base;
@@ -250,6 +252,12 @@ static void open_push(Phase2 *p, int kind, uint32_t group, uint32_t item, uint32
 static void emit1(Phase2 *p, unsigned opcode, unsigned flags, uint64_t a)
 {
     emit(p, (uint16_t)opcode, (uint16_t)flags, &a, 1);
+}
+
+static void emit3(Phase2 *p, unsigned opcode, unsigned flags, uint64_t a, uint64_t b, uint64_t c)
+{
+    uint64_t operands[3] = {a, b, c};
+    emit(p, (uint16_t)opcode, (uint16_t)flags, operands, 3);
 }
 
 static void emit2(Phase2 *p, unsigned opcode, unsigned flags, uint64_t a, uint64_t b)
@@ -750,7 +758,7 @@ static void statement_assign(Phase2 *p)
         }
         item = item_type_from_word(p->line, &p->tokens[7]);
         if (item == TYPE_NONE) {
-            not_yet(p, "a group of things or groups");
+            not_yet(p, "a group of groups");
             return;
         }
     }
@@ -784,6 +792,9 @@ static void statement_assign(Phase2 *p)
     }
     if (type == TYPE_GROUP) {
         tag |= (uint32_t)item << 8;
+    }
+    if (!borrows_set(&p->borrows, slot, 0)) {
+        p->out_of_memory = true;
     }
     flow_set(&p->flow, slot, FLOW_LIVE, tag);
     emit1(p, OP_MEMORY_ASSIGN + code_of(type),
@@ -1021,6 +1032,81 @@ static void set_property(Phase2 *p)
     error(p, "this line sets the property as %s, but received %s.", type_name(type), given);
 }
 
+/* Whether the slot holds a group of things; reports it when not. */
+static bool group_of_things(Phase2 *p, uint32_t group)
+{
+    SlotType type;
+    char name[128];
+    if (!live_type(p, group, &type)) {
+        return false;
+    }
+    if (type != TYPE_GROUP || item_of(p, group) != TYPE_THING) {
+        error(p, "%s is %s%s%s, and this needs a group of things.",
+              slot_text(p, group, name, sizeof name), type_name(type),
+              type == TYPE_GROUP ? " of " : "",
+              type == TYPE_GROUP ? item_type_plural(item_of(p, group)) : "");
+        return false;
+    }
+    return true;
+}
+
+/* <place> of memory G, in tokens[from..to): a whole number or an integer
+ * slot, and a group of things. */
+static bool read_place(Phase2 *p, size_t from, size_t to, uint32_t *group, uint64_t *place,
+                       bool *constant)
+{
+    if (to < from + 4 || !word_at(p, to - 3, "of") || !slot_at(p, to - 2, group)) {
+        error(p, "\"index\" needs a place and a group, as in \"index 1 of memory 2\".");
+        return false;
+    }
+    if (!group_of_things(p, *group)) {
+        return false;
+    }
+    Value value = read_value(p, from, to - 3, false);
+    if (value.kind == VALUE_READ && value.type == TYPE_INTEGER) {
+        *place = value.slot;
+        *constant = false;
+        return true;
+    }
+    if (value.kind == VALUE_LITERAL && value.shape == LITERAL_INTEGER) {
+        *constant = true;
+        return literal_number(p, &value, false, place);
+    }
+    if (value.kind != VALUE_BAD) {
+        error(p, "\"index\" needs a whole number, such as 1 or an integer slot.");
+    }
+    return false;
+}
+
+/* extract index <place> of memory G to memory T */
+static void statement_extract(Phase2 *p)
+{
+    uint32_t thing, group;
+    uint64_t place;
+    bool constant;
+    SlotType held;
+    if (p->count < 9 || !word_at(p, 1, "index") || !word_at(p, p->count - 3, "to") ||
+        !slot_at(p, p->count - 2, &thing)) {
+        error(p, "\"extract\" needs a place, a group and a slot, as in \"extract index 1 of "
+                 "memory 2 to memory 3\".");
+        return;
+    }
+    if (!live_type(p, thing, &held)) {
+        return;
+    }
+    if (held != TYPE_THING) {
+        error(p, "\"extract\" gives a thing, but memory %lu is %s.", (unsigned long)thing,
+              type_name(held));
+        return;
+    }
+    if (!read_place(p, 2, p->count - 3, &group, &place, &constant) ||
+        !not_looped_over(p, group)) {
+        return;
+    }
+    emit3(p, OP_GROUP_EXTRACT, constant ? FNB_VALUE_CONSTANT : 0, thing, group, place);
+    borrows_set(&p->borrows, thing, 0); /* the slot's own from here */
+}
+
 static bool statement_set(Phase2 *p, uint32_t *target)
 {
     uint32_t slot;
@@ -1068,8 +1154,50 @@ static bool statement_set(Phase2 *p, uint32_t *target)
         }
         return false;
     }
+    if (word_at(p, 4, "index")) {
+        /* set memory T from index <place> of memory G */
+        uint32_t group;
+        uint64_t place;
+        bool constant_place;
+        if (type != TYPE_THING) {
+            error(p, "\"index … of\" gives a thing, but memory %lu is %s.", (unsigned long)slot,
+                  type_name(type));
+        } else if (read_place(p, 5, p->count, &group, &place, &constant_place)) {
+            emit3(p, OP_GROUP_INDEX, constant_place ? FNB_VALUE_CONSTANT : 0, slot, group, place);
+            if (!borrows_set(&p->borrows, slot, group)) {
+                p->out_of_memory = true;
+            }
+        }
+        return false;
+    }
+    if (!from && word_at(p, 4, "position") && word_at(p, 5, "of")) {
+        /* set memory N to position of memory T in memory G */
+        uint32_t thing, group;
+        SlotType held;
+        if (p->count != 11 || !slot_at(p, 6, &thing) || !word_at(p, 8, "in") ||
+            !slot_at(p, 9, &group)) {
+            error(p, "\"position of\" needs a thing and a group, as in \"position of memory 1 "
+                     "in memory 2\".");
+        } else if (type != TYPE_INTEGER) {
+            error(p, "\"position of\" gives an integer, but memory %lu is %s.",
+                  (unsigned long)slot, type_name(type));
+        } else if (live_type(p, thing, &held) && group_of_things(p, group)) {
+            if (held != TYPE_THING) {
+                error(p, "\"position of\" needs a thing, but memory %lu is %s.",
+                      (unsigned long)thing, type_name(held));
+            } else {
+                emit3(p, OP_GROUP_POSITION, 0, slot, group, thing);
+            }
+        }
+        return false;
+    }
     if (type == TYPE_GROUP) {
         error(p, "a group takes its items one at a time, with \"add\".");
+        return false;
+    }
+    if (type == TYPE_THING) {
+        error(p, "a thing takes its properties one at a time, as in \"set name of memory 1 as "
+                 "text to Bob\", or comes from \"index … of\" a group.");
         return false;
     }
     Value value = read_value(p, 4, p->count, from);
@@ -1232,6 +1360,9 @@ static void group_add(Phase2 *p, uint32_t group, size_t from, size_t to)
             given = type_name(value.type);
         } else {
             emit2(p, opcode, 0, group, value.slot);
+            if (item == TYPE_THING && !borrows_set(&p->borrows, value.slot, group)) {
+                p->out_of_memory = true; /* the slot shows the group's thing from here */
+            }
         }
         break;
     case VALUE_ENV:
@@ -1244,6 +1375,10 @@ static void group_add(Phase2 *p, uint32_t group, size_t from, size_t to)
     case VALUE_LITERAL:
         if (item == TYPE_TEXT) {
             emit2(p, opcode, FNB_VALUE_CONSTANT, group, literal_text(p, &value));
+        } else if (item == TYPE_THING) {
+            given = value.shape == LITERAL_INTEGER   ? "an integer"
+                    : value.shape == LITERAL_DECIMAL ? "a decimal"
+                                                     : shape_name(value.shape);
         } else if (shape_type(value.shape) != item &&
                    !(item == TYPE_DECIMAL && value.shape == LITERAL_INTEGER)) {
             given = value.shape == LITERAL_INTEGER   ? "an integer"
@@ -1366,7 +1501,7 @@ static void open_for_each(Phase2 *p, size_t from, size_t to)
         !word_at(p, from + 4, "as") || !slot_at(p, from + 5, &item) ||
         !word_at(p, from + 7, "at") || !slot_at(p, from + 8, &index) || held == TYPE_NONE) {
         error(p, ".festl writes \"for each <type> in memory 1 as memory 2 at memory 3 do\", "
-                 "with text, integer, decimal or boolean as the type.");
+                 "with text, integer, decimal, boolean or thing as the type.");
     } else if (!live_type(p, group, &type)) {
     } else if (type != TYPE_GROUP) {
         error(p, "\"for each\" needs a group, but %s is %s.",
@@ -1551,6 +1686,18 @@ static void statement_release(Phase2 *p, Keyword verb)
     if (type == TYPE_GROUP && !not_looped_over(p, slot)) {
         return;
     }
+    /* A slot that shows one of the group's things goes before the group. */
+    uint32_t shown;
+    while (type == TYPE_GROUP && borrows_take(&p->borrows, slot, &shown)) {
+        if (flow_get(&p->flow, shown).status == FLOW_LIVE) {
+            char name[128], group[128];
+            error(p, "%s shows a thing of %s, so free it before the group.",
+                  slot_text(p, shown, name, sizeof name),
+                  slot_text(p, slot, group, sizeof group));
+            return;
+        }
+    }
+    borrows_set(&p->borrows, slot, 0);
     flow_set(&p->flow, slot, FLOW_NONE, 0);
     emit1(p, verb == KW_FREE ? OP_MEMORY_FREE : OP_MEMORY_CLEAR, 0, slot);
 }
@@ -2166,6 +2313,9 @@ static void compile_statement(Phase2 *p, LineReader *reader, TokenList *scratch)
     case KW_REMOVE:
         statement_remove(p);
         break;
+    case KW_EXTRACT:
+        statement_extract(p);
+        break;
     case KW_STOP_LOOP:
         statement_stop(p);
         break;
@@ -2379,6 +2529,7 @@ static bool run(const char *file, const char *festl, size_t length, const size_t
     free(p.handles);
     free(p.labels);
     free(p.open);
+    borrows_free(&p.borrows);
     routes_free(&p.routes);
     contexts_free(&p.contexts);
     bool ok = out->count == before && !p.out_of_memory && !out->out_of_memory;

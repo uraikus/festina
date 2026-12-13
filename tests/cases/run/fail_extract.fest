@@ -1,0 +1,6 @@
+assign $users as a group of things
+assign $user as a thing
+add $user to $users
+print before
+extract index 2 of $users to $user
+print never

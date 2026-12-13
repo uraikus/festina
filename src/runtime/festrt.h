@@ -17,10 +17,12 @@ typedef struct {
 /* A group: values of one type, in order (specification.md 3.19). Compiled
  * code keeps this layout in its slots. */
 typedef struct {
-    void *items;       /* FestText for text; 8 bytes each for integers and decimals; 1 for booleans */
+    void *items;       /* FestText for text; 8 bytes each for integers and decimals; 1 for
+                          booleans; a FestThing pointer for things */
     uint64_t count;
     uint64_t capacity; /* in items */
-    uint32_t item;     /* the type code of what it holds: 1 text, 2 integer, 3 decimal, 4 boolean */
+    uint32_t item;     /* the type code of what it holds: 1 text, 2 integer, 3 decimal,
+                          4 boolean, 6 thing */
     uint32_t reserved;
 } FestGroup;
 
@@ -153,6 +155,17 @@ void festrt_group_assign(FestGroup *group, uint32_t item);
  * integer or a decimal, or 0 or 1 for a boolean. */
 void festrt_group_add_text(FestGroup *group, const char *data, uint64_t length);
 void festrt_group_add_bits(FestGroup *group, uint64_t bits);
+/* Adds a thing at the end. The group holds it from then on, and so does
+ * whoever held it before: both see the same thing. */
+void festrt_group_add_thing(FestGroup *group, FestThing *thing);
+/* `index … of`: makes the slot hold the group's thing at `place`, counting
+ * from 1, or a new thing with no properties when there is no such place. */
+void festrt_group_index(const FestGroup *group, int64_t place, FestThing **slot);
+/* `extract`: takes the thing at `place` out of the group and into the
+ * slot; the items after it move up. Fails when there is no such place. */
+void festrt_group_extract(FestGroup *group, int64_t place, FestThing **slot, uint32_t location);
+/* Where the thing is in the group, counting from 1; 0 when it isn't. */
+int64_t festrt_group_position(const FestGroup *group, const FestThing *thing);
 int64_t festrt_group_count(const FestGroup *group);
 /* Takes out the item at `place`, counting from 1; the items after it move
  * up. Fails when the group has no such place. */

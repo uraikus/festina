@@ -190,6 +190,23 @@ static size_t item_size(const FestGroup *group)
     return group->item == 1 ? sizeof(FestText) : group->item == 4 ? 1 : 8;
 }
 
+static void thing_release(FestThing *thing, bool zero);
+
+/* Lets go of what the item at `at` holds. */
+static void item_release(const FestGroup *group, void *at, bool zero)
+{
+    if (group->item == 1) {
+        if (zero) {
+            festrt_text_clear(at);
+        }
+        festrt_text_free(at);
+    } else if (group->item == 6) {
+        FestThing *thing;
+        memcpy(&thing, at, sizeof thing);
+        thing_release(thing, zero);
+    }
+}
+
 void festrt_group_assign(FestGroup *group, uint32_t item)
 {
     festrt_group_free(group);
@@ -227,9 +244,68 @@ void festrt_group_add_bits(FestGroup *group, uint64_t bits)
 {
     if (group->item == 4) {
         *(unsigned char *)group_grow(group) = bits != 0;
-    } else if (group->item != 1) {
+    } else if (group->item == 2 || group->item == 3) {
         memcpy(group_grow(group), &bits, sizeof bits);
     }
+}
+
+void festrt_group_add_thing(FestGroup *group, FestThing *thing)
+{
+    if (group->item != 6 || thing == NULL) {
+        return;
+    }
+    thing->references++;
+    memcpy(group_grow(group), &thing, sizeof thing);
+}
+
+static FestThing *thing_at(const FestGroup *group, int64_t place)
+{
+    FestThing *thing = NULL;
+    if (group->item == 6 && place >= 1 && (uint64_t)place <= group->count) {
+        memcpy(&thing, (const char *)group->items + ((uint64_t)place - 1) * sizeof thing,
+               sizeof thing);
+    }
+    return thing;
+}
+
+void festrt_group_index(const FestGroup *group, int64_t place, FestThing **slot)
+{
+    FestThing *thing = thing_at(group, place);
+    if (thing == NULL) {
+        festrt_thing_assign(slot); /* past the end: a thing with no properties */
+        return;
+    }
+    thing->references++;
+    thing_release(*slot, false);
+    *slot = thing;
+}
+
+void festrt_group_extract(FestGroup *group, int64_t place, FestThing **slot, uint32_t location)
+{
+    FestThing *thing = thing_at(group, place);
+    if (thing == NULL) {
+        char message[128];
+        snprintf(message, sizeof message, "the group has no item %lld: it holds %llu.",
+                 (long long)place, (unsigned long long)(group->item == 6 ? group->count : 0));
+        fail(location, message);
+    }
+    /* The group's hold on the thing passes to the slot. */
+    char *at = (char *)group->items + ((uint64_t)place - 1) * sizeof thing;
+    memmove(at, at + sizeof thing, (size_t)(group->count - (uint64_t)place) * sizeof thing);
+    group->count--;
+    FestThing *old = *slot;
+    *slot = thing;
+    thing_release(old, false);
+}
+
+int64_t festrt_group_position(const FestGroup *group, const FestThing *thing)
+{
+    for (uint64_t i = 0; group->item == 6 && thing != NULL && i < group->count; i++) {
+        if (thing_at(group, (int64_t)i + 1) == thing) {
+            return (int64_t)i + 1;
+        }
+    }
+    return 0;
 }
 
 int64_t festrt_group_count(const FestGroup *group)
@@ -247,9 +323,7 @@ void festrt_group_remove(FestGroup *group, int64_t place, uint32_t location)
     }
     size_t size = item_size(group);
     char *at = (char *)group->items + ((uint64_t)place - 1) * size;
-    if (group->item == 1) {
-        festrt_text_free((FestText *)(void *)at);
-    }
+    item_release(group, at, false);
     memmove(at, at + size, (size_t)(group->count - (uint64_t)place) * size);
     group->count--;
 }
@@ -262,6 +336,14 @@ bool festrt_group_next(const FestGroup *group, int64_t *index, void *item, uint3
     const char *at = (const char *)group->items + (uint64_t)*index * item_size(group);
     if (group->item == 1) {
         festrt_text_copy(item, (const FestText *)(const void *)at);
+    } else if (group->item == 6) {
+        /* The loop's slot holds the group's thing, not a copy of it. */
+        FestThing **slot = item;
+        FestThing *thing;
+        memcpy(&thing, at, sizeof thing);
+        thing->references++;
+        thing_release(*slot, false);
+        *slot = thing;
     } else {
         memcpy(item, at, item_size(group));
     }
@@ -271,11 +353,8 @@ bool festrt_group_next(const FestGroup *group, int64_t *index, void *item, uint3
 
 void festrt_group_free(FestGroup *group)
 {
-    if (group->item == 1) {
-        FestText *texts = group->items;
-        for (uint64_t i = 0; i < group->count; i++) {
-            festrt_text_free(&texts[i]);
-        }
+    for (uint64_t i = 0; i < group->count; i++) {
+        item_release(group, (char *)group->items + i * item_size(group), false);
     }
     free(group->items);
     group->items = NULL;
@@ -285,12 +364,10 @@ void festrt_group_free(FestGroup *group)
 
 void festrt_group_clear(FestGroup *group)
 {
-    if (group->item == 1) {
-        FestText *texts = group->items;
-        for (uint64_t i = 0; i < group->count; i++) {
-            festrt_text_clear(&texts[i]);
-        }
+    for (uint64_t i = 0; i < group->count; i++) {
+        item_release(group, (char *)group->items + i * item_size(group), true);
     }
+    group->count = 0;
     volatile char *bytes = group->items;
     for (uint64_t i = 0; i < group->capacity * item_size(group); i++) {
         bytes[i] = 0;

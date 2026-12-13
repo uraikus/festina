@@ -11,6 +11,7 @@
 #include "lexer.h"
 #include "lines.h"
 #include "registry.h"
+#include "borrows.h"
 #include "values.h"
 
 /* One assign while it is being worked out. `kind` is the declared type, or
@@ -68,6 +69,7 @@ typedef struct {
     uint32_t (*loops)[2];
     size_t loop_count, loop_capacity;
     uint32_t loops_seen; /* how many the file has had so far */
+    Borrows borrows;     /* the slots that show a thing some group holds (3.19) */
     Definition *definitions;
     size_t definition_count, definition_capacity;
     Edge *edges;
@@ -757,36 +759,90 @@ static void statement_arithmetic(State *s, size_t at, Keyword verb)
 }
 
 /* Reads the statement the line's tokens hold. */
+static SlotType kind_of(State *s, uint32_t slot);
+static bool last_slot(const State *s, const char *word, uint32_t *slot);
+
 static void read_statement(State *s)
 {
     KeywordMatch match;
     if (s->count == 0 || !registry_match(s->line, s->tokens, s->count, 0, &match)) {
         return;
     }
-    uint32_t slot;
+    uint32_t slot, other;
     size_t used;
     switch (match.keyword) {
     case KW_ASSIGN:
         statement_assign(s, 0);
+        if (slot_at(s, 1, &slot, &used)) {
+            borrows_set(&s->borrows, slot, 0);
+        }
         break;
     case KW_SET:
         statement_set(s, 0);
+        /* set <thing> from index <place> of <group>: the slot shows the
+         * group's thing from here. */
+        if (slot_at(s, 1, &slot, &used) && word_at(s, 2 + used, "index") &&
+            kind_of(s, slot) == TYPE_THING && last_slot(s, "of", &other) &&
+            kind_of(s, other) == TYPE_GROUP) {
+            borrows_set(&s->borrows, slot, other);
+        }
         break;
     case KW_ADD:
+        /* add <thing> to <group>: the same. */
+        if (slot_at(s, 1, &slot, &used) && kind_of(s, slot) == TYPE_THING &&
+            last_slot(s, "to", &other) && kind_of(s, other) == TYPE_GROUP) {
+            borrows_set(&s->borrows, slot, other);
+            break;
+        }
+        statement_arithmetic(s, 0, match.keyword);
+        break;
     case KW_SUBTRACT:
     case KW_MULTIPLY:
     case KW_DIVIDE:
         statement_arithmetic(s, 0, match.keyword);
         break;
+    case KW_EXTRACT:
+        /* extract … to <thing>: the slot's own from here. */
+        if (last_slot(s, "to", &other)) {
+            borrows_set(&s->borrows, other, 0);
+        }
+        break;
     case KW_FREE:
     case KW_CLEAR:
         if (slot_at(s, 1, &slot, &used)) {
+            /* The slots that show a group's things are freed with it. */
+            while (kind_of(s, slot) == TYPE_GROUP && borrows_take(&s->borrows, slot, &other)) {
+                if (flow_get(&s->flow, other).status == FLOW_LIVE) {
+                    release(s, other);
+                }
+            }
+            borrows_set(&s->borrows, slot, 0);
             release(s, slot);
         }
         break;
     default:
         break;
     }
+}
+
+/* The type the slot has now; TYPE_NONE when it isn't assigned. */
+static SlotType kind_of(State *s, uint32_t slot)
+{
+    size_t definition;
+    return live_definition(s, slot, &definition) ? s->definitions[definition].kind : TYPE_NONE;
+}
+
+/* The slot that ends the line, when `word` stands before it. */
+static bool last_slot(const State *s, const char *word, uint32_t *slot)
+{
+    size_t used;
+    for (size_t length = 1; length <= 2 && length + 1 < s->count; length++) {
+        size_t at = s->count - length;
+        if (slot_at(s, at, slot, &used) && used == length && word_at(s, at - 1, word)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /* Follows the blocks one line opens and closes, and reads its statement. */
@@ -994,6 +1050,7 @@ size_t infer_types(const char *file, const char *source, size_t length,
     table->event_count = s.event_count;
     table->event_capacity = s.event_capacity;
     registry->this_slot = registry->this_index = 0;
+    borrows_free(&s.borrows);
     free(s.loops);
     free(s.definitions);
     free(s.edges);

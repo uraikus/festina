@@ -32,6 +32,12 @@ All notable changes to Festina are tracked here. Dates are in
 
 ### Added
 
+- **Groups of things** (decisions.md #428). `assign $users as a group
+  of things`, `add $user to $users`, `set $first from index 1 of
+  $users`, `extract index 1 of $users to $kept`, `set $n to position
+  of $user in $users`, and `for each thing in $users do` with
+  `this name` for the item's properties. A slot that shows one of a
+  group's things is freed with the group.
 - **Things and their properties** (decisions.md #427). `assign $user
   as a thing`, `set name of $user to Bob`, and `name of $user` as a
   value in `print`, `set` and conditions. Each property carries its

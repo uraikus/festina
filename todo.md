@@ -6,7 +6,7 @@ Open work only. The reasoning behind every closed item is in [decisions.md](deci
 
 Each step is written specification first, tests second and implementation last.
 
-1. Databases, in parts. Built: groups of plain values, `for each` over them and `stop loop`; things and their properties. Next: groups of things, with `index … of`, `extract`, `position of` and `for each thing`; then reading and writing JSON; then `connect` and `query` for SQLite; then PostgreSQL.
+1. Databases, in parts. Built: groups of plain values, `for each` over them and `stop loop`; things and their properties; groups of things, with `index … of`, `extract`, `position of` and `for each thing`. Next: reading and writing JSON; then `connect` and `query` for SQLite; then PostgreSQL.
 2. Random values with `get random`, from the system's secure source.
 3. TLS with Mbed TLS: HTTP and HTTPS requests, HTTPS serving and encrypted PostgreSQL.
 4. Error handling with `attempt` and `on error`.
@@ -34,13 +34,16 @@ Open work in `src/compiler/` and `src/runtime/`:
 
 `src/runtime/festrt.c` holds groups, `src/runtime/festkit_json.c` writes them as JSON, and the loop rules are in `src/transpiler/phase2.c` and `fnb_load.c`. Open:
 
-- **Things hold plain values only.** A thing or a group as a property, `city of address of $user`, and a property set from a property are refused until groups of things are built.
+- **Things hold plain values only.** A thing or a group as a property, `city of address of $user`, a property set from a property, and groups of groups are refused; they come with reading JSON, which is what needs them.
+- **A slot must be assigned as a thing before `index … of` or `extract` fills it.** The specification lets an untyped slot take its type from them.
+- **`position of` only after `set … to`,** like `count of`. `index … of` only as the whole value of a `set`, and only on a group of things: a plain value is read out of a group by a loop.
+- **Which slots show a group's things is followed in line order, not through branches.** A slot that shows a group's thing on one path only is still freed with the group.
+- **Locks are per slot, and two slots can show one thing.** A block that changes a thing through its own slot, taken from a shared group, is asked to lock the group to read it, but nothing ties the group's lock to another slot that shows the same thing.
 - **A property stands in four places:** `print`, `set`, conditions and `add … to` a group of text. Arithmetic with one, and adding one to a group of numbers, are refused.
 - **Property names are plain words.** JSON keys and database columns can hold spaces, dots and the words conditions use, such as `and`; reading those needs a way to write such a name, in .fest, in .festl and in FNB.
 - **A missing property compared with a number fails while running,** because it is empty text. `has` asks first. A gentler rule would be a change to the specification.
 - **A group must say what it holds.** `assign $g as a group`, which takes its type from its first item, is refused until things are built.
 - **`count of` only after `set … to`.** The specification lets it stand anywhere a number can, such as in a condition.
-- **`index … of`, `extract` and `position of`** come with things. Until then a plain value is read out of a group only by a loop.
 - **`respond with` a thing or a group, and writing one to a file,** wait for the rest of the json kit.
 - **A non-blocking block can't read `this` freely.** The loop sets `this` each time round, so a block that reads it shares it with the loop and needs a lock the loop itself can't take. Until that has an answer, copy what the block needs into the block's own slot under a lock, or loop inside the block.
 - **Text that isn't UTF-8** goes into the JSON as it is, so the output isn't valid JSON then; this waits on the one rule for such text (Backend, above).

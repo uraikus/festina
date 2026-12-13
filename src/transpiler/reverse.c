@@ -134,6 +134,8 @@ static const char *item_words(unsigned type, bool many)
         return many ? "decimals" : "decimal";
     case FNB_BOOLEAN:
         return many ? "booleans" : "boolean";
+    case FNB_THING:
+        return many ? "things" : "thing";
     default:
         return "text";
     }
@@ -595,6 +597,39 @@ static void put_statement(Reverser *r, const FnbInstruction *instruction)
     }
     if (opcode == OP_GROUP_COUNT) {
         put_set(r, instruction, " to count of ");
+        put_slot(r, fnb_operand(instruction, 1));
+        return;
+    }
+    if (opcode == OP_GROUP_INDEX || opcode == OP_GROUP_EXTRACT) {
+        /* set memory T from index <place> of memory G, and
+         * extract index <place> of memory G to memory T */
+        uint64_t place = fnb_operand(instruction, 2);
+        if (opcode == OP_GROUP_INDEX) {
+            put_text(&r->output, "set ");
+            put_slot(r, first);
+            put_text(&r->output, " from index ");
+        } else {
+            put_text(&r->output, "extract index ");
+        }
+        if (instruction->flags & FNB_VALUE_CONSTANT) {
+            put_integer(r, place);
+        } else {
+            put_read(r, place, FNB_INTEGER);
+        }
+        put_text(&r->output, " of ");
+        put_slot(r, fnb_operand(instruction, 1));
+        if (opcode == OP_GROUP_EXTRACT) {
+            put_text(&r->output, " to ");
+            put_slot(r, first);
+        }
+        return;
+    }
+    if (opcode == OP_GROUP_POSITION) {
+        put_text(&r->output, "set ");
+        put_slot(r, first);
+        put_text(&r->output, " to position of ");
+        put_slot(r, fnb_operand(instruction, 2));
+        put_text(&r->output, " in ");
         put_slot(r, fnb_operand(instruction, 1));
         return;
     }

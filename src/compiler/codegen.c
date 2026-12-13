@@ -28,7 +28,9 @@ typedef struct {
     LLVMBasicBlockRef head;  /* WHILE: where its condition is tested */
     LLVMBasicBlockRef other; /* where a false condition goes */
     LLVMBasicBlockRef end;   /* IF with an ELSE: where both parts meet */
-    LLVMValueRef item_text;  /* FOR_EACH over text: the item's storage, freed where it ends */
+    LLVMValueRef item_text;  /* FOR_EACH over text or things: the item's storage, let go
+                                of where the loop ends */
+    bool item_thing;         /* that item is a thing */
 } Frame;
 
 /* Storage a block reaches in a context around it. */
@@ -1322,7 +1324,7 @@ static void compile_for_each(CompilerContext *ctx, const FnbInstruction *instruc
     /* The type the loop goes over, which the loader has checked is what
      * the group holds. */
     unsigned held = (unsigned)(instruction->flags & FNB_GROUP_ITEM_MASK) >> FNB_GROUP_ITEM_SHIFT;
-    if (held < FNB_TEXT || held > FNB_BOOLEAN) {
+    if ((held < FNB_TEXT || held > FNB_BOOLEAN) && held != FNB_THING) {
         held = FNB_TEXT;
     }
     LLVMValueRef item = own_storage(ctx, fnb_operand(instruction, 1), held);
@@ -1333,7 +1335,8 @@ static void compile_for_each(CompilerContext *ctx, const FnbInstruction *instruc
         return;
     }
     frame->loop = true;
-    frame->item_text = held == FNB_TEXT ? item : NULL;
+    frame->item_text = held == FNB_TEXT || held == FNB_THING ? item : NULL;
+    frame->item_thing = held == FNB_THING;
     frame->head = LLVMAppendBasicBlockInContext(ctx->context, ctx->function, "each");
     frame->other = LLVMAppendBasicBlockInContext(ctx->context, ctx->function, "done");
     LLVMBasicBlockRef body = LLVMAppendBasicBlockInContext(ctx->context, ctx->function, "item");
@@ -1359,7 +1362,10 @@ static void compile_stop_loop(CompilerContext *ctx, const FnbInstruction *instru
             /* The loops inside it end here too, and their items with them. */
             for (size_t inner = ctx->frame_count; inner > i; inner--) {
                 if (ctx->frames[inner - 1].item_text != NULL) {
-                    CALL(ctx, "festrt_text_free", nothing(ctx), ctx->frames[inner - 1].item_text);
+                    CALL(ctx,
+                         ctx->frames[inner - 1].item_thing ? "festrt_thing_free"
+                                                           : "festrt_text_free",
+                         nothing(ctx), ctx->frames[inner - 1].item_text);
                 }
             }
             LLVMBuildBr(ctx->builder, frame->other);
@@ -1378,6 +1384,12 @@ static void compile_group_add(CompilerContext *ctx, const FnbInstruction *instru
     unsigned type = (unsigned)(instruction->opcode - OP_GROUP_ADD);
     LLVMValueRef storage = storage_of(ctx, group, FNB_GROUP);
     LLVMValueRef length = NULL;
+    if (type == FNB_THING) {
+        /* The group holds the slot's thing, and so does the slot. */
+        CALL(ctx, "festrt_group_add_thing", nothing(ctx), storage,
+             thing_of(ctx, fnb_operand(instruction, 1) << 32));
+        return;
+    }
     LLVMValueRef value = value_operand(ctx, instruction, type, &length);
     if (type == FNB_TEXT) {
         CALL(ctx, "festrt_group_add_text", nothing(ctx), storage, value, length);
@@ -1398,6 +1410,32 @@ static void compile_group_remove(CompilerContext *ctx, const FnbInstruction *ins
     LLVMValueRef length = NULL;
     CALL(ctx, "festrt_group_remove", nothing(ctx), storage_of(ctx, group, FNB_GROUP),
          value_operand(ctx, instruction, FNB_INTEGER, &length), location(ctx));
+}
+
+/* GROUP_INDEX and GROUP_EXTRACT: the thing's slot, the group, the place. */
+static void compile_group_place(CompilerContext *ctx, const FnbInstruction *instruction)
+{
+    Slot *thing = slot_of(ctx, fnb_operand(instruction, 0));
+    Slot *group = slot_of(ctx, fnb_operand(instruction, 1));
+    uint64_t operand = fnb_operand(instruction, 2);
+    LLVMValueRef place = (instruction->flags & FNB_VALUE_CONSTANT)
+                             ? integer(ctx, operand)
+                             : load(ctx, slot_of(ctx, operand), FNB_INTEGER);
+    if (instruction->opcode == OP_GROUP_INDEX) {
+        CALL(ctx, "festrt_group_index", nothing(ctx), storage_of(ctx, group, FNB_GROUP), place,
+             storage_of(ctx, thing, FNB_THING));
+    } else {
+        CALL(ctx, "festrt_group_extract", nothing(ctx), storage_of(ctx, group, FNB_GROUP), place,
+             storage_of(ctx, thing, FNB_THING), location(ctx));
+    }
+}
+
+static void compile_group_position(CompilerContext *ctx, const FnbInstruction *instruction)
+{
+    Slot *group = slot_of(ctx, fnb_operand(instruction, 1));
+    store(ctx, slot_of(ctx, fnb_operand(instruction, 0)), FNB_INTEGER,
+          CALL(ctx, "festrt_group_position", ctx->i64, storage_of(ctx, group, FNB_GROUP),
+               thing_of(ctx, fnb_operand(instruction, 2) << 32)));
 }
 
 static void compile_group_count(CompilerContext *ctx, const FnbInstruction *instruction)
@@ -1880,7 +1918,8 @@ static void compile_end(CompilerContext *ctx, const FnbInstruction *instruction)
     LLVMPositionBuilderAtEnd(ctx->builder, next);
     if (frame.item_text != NULL) {
         /* The loop's item is gone with the loop. */
-        CALL(ctx, "festrt_text_free", nothing(ctx), frame.item_text);
+        CALL(ctx, frame.item_thing ? "festrt_thing_free" : "festrt_text_free", nothing(ctx),
+             frame.item_text);
     }
 }
 
@@ -1906,6 +1945,10 @@ static const InstructionHandler instruction_table[TABLE_SIZE] = {
     [OP_GROUP_ADD + FNB_INTEGER] = compile_group_add,
     [OP_GROUP_ADD + FNB_DECIMAL] = compile_group_add,
     [OP_GROUP_ADD + FNB_BOOLEAN] = compile_group_add,
+    [OP_GROUP_ADD + FNB_THING] = compile_group_add,
+    [OP_GROUP_INDEX] = compile_group_place,
+    [OP_GROUP_EXTRACT] = compile_group_place,
+    [OP_GROUP_POSITION] = compile_group_position,
     [OP_GROUP_REMOVE] = compile_group_remove,
     [OP_GROUP_COUNT] = compile_group_count,
     [OP_PRINT_GROUP] = compile_print_group,

@@ -82,6 +82,12 @@ ValueShape value_shape(const VariableRegistry *registry, const char *line, const
         return SHAPE_ENV;
     }
 
+    /* Inside a loop over things, `this <name>` is a property of the item. */
+    if (n == 2 && registry != NULL && registry->this_slot != 0 && token_is(line, first, "this") &&
+        tokens[from + 1].kind == TOKEN_WORD && !token_is(line, &tokens[from + 1], "index")) {
+        *slot = registry->this_slot;
+        return SHAPE_PROPERTY;
+    }
     /* `<name> of <slot>` is a property, whatever the name; `count of` a
      * group is told apart by the slot's type, where types are known. */
     size_t thing_at, thing_used;
@@ -123,7 +129,8 @@ SlotType item_type_from_word(const char *line, const Token *token)
     } items[] = {{"text", "text", TYPE_TEXT},
                  {"integer", "integers", TYPE_INTEGER},
                  {"decimal", "decimals", TYPE_DECIMAL},
-                 {"boolean", "booleans", TYPE_BOOLEAN}};
+                 {"boolean", "booleans", TYPE_BOOLEAN},
+                 {"thing", "things", TYPE_THING}};
     for (size_t i = 0; i < sizeof items / sizeof items[0]; i++) {
         if (token_is(line, token, items[i].one) || token_is(line, token, items[i].many)) {
             return items[i].type;
@@ -137,6 +144,7 @@ const char *item_type_plural(SlotType type)
     return type == TYPE_INTEGER   ? "integers"
            : type == TYPE_DECIMAL ? "decimals"
            : type == TYPE_BOOLEAN ? "booleans"
+           : type == TYPE_THING   ? "things"
                                   : "text";
 }
 
@@ -145,6 +153,7 @@ const char *item_type_word(SlotType type)
     return type == TYPE_INTEGER   ? "integer"
            : type == TYPE_DECIMAL ? "decimal"
            : type == TYPE_BOOLEAN ? "boolean"
+           : type == TYPE_THING   ? "thing"
                                   : "text";
 }
 

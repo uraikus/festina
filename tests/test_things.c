@@ -288,7 +288,7 @@ static bool load(void)
 {
     free(bytes);
     bytes = NULL;
-    fnb_use_slot(&writer, 3);
+    fnb_use_slot(&writer, 7);
     CHECK(fnb_finish(&writer, &bytes, &length));
     diagnostics_free(&diagnostics);
     diagnostics_init(&diagnostics);
@@ -547,6 +547,269 @@ static void things_at_run_time(void)
     CHECK(fnb_property_word("andy", 4) && fnb_property_word("an", 2));
 }
 
+
+/* ---- Groups of things ---- */
+
+#define USERS "assign $g as a group of things\nassign $u as a thing\n"
+#define LITERAL_USERS "assign memory 1 as a group of things\nassign memory 2 as a thing\n"
+
+static void groups_of_things(void)
+{
+    gives(USERS "add $u to $g\nassign $n as an integer\nset $n to position of $u in $g\n"
+                "assign $f as a thing\nset $f from index $n of $g\nset $f to index 2 of $g\n"
+                "extract index 1 of $g to $f\n",
+          "assign memory 1 as a group of things\nassign memory 2 as a thing\n"
+          "add get memory 2 as a thing to memory 1\nassign memory 3 as an integer\n"
+          "set memory 3 to position of memory 2 in memory 1\n"
+          "assign memory 4 as a thing\n"
+          "set memory 4 from index get memory 3 as an integer of memory 1\n"
+          "set memory 4 from index 2 of memory 1\n"
+          "extract index 1 of memory 1 to memory 4\n");
+    /* `this <name>` is a property of the loop's item. */
+    gives(USERS "for each thing in $g do start\n"
+                "    if this id equals 2 and this has name then print this name\n"
+                "    set seen of this to this index\n"
+                "end\n",
+          "assign memory 1 as a group of things\nassign memory 2 as a thing\n"
+          "for each thing in memory 1 as memory 3 at memory 4 do start\n"
+          "    if get id of memory 3 as an integer equals 2 and memory 3 has name then print "
+          "get name of memory 3 as text\n"
+          "    set seen of memory 3 as an integer to get memory 4 as an integer\n"
+          "end\n");
+    /* The slots that show a group's things are freed with it, each on a
+     * line of its own and lowest first; one taken out with `extract`, or
+     * freed or assigned again since, is not. */
+    gives(USERS "assign $a as a thing\nassign $b as a thing\nassign $c as a thing\n"
+                "set $b from index 1 of $g\nadd $u to $g\nset $a from index 1 of $g\n"
+                "extract index 1 of $g to $a\nset $c from index 1 of $g\nfree $c\n"
+                "if 1 equals 1 then start\n    free $g\nend\n",
+          "assign memory 1 as a group of things\nassign memory 2 as a thing\n"
+          "assign memory 3 as a thing\nassign memory 4 as a thing\nassign memory 5 as a thing\n"
+          "set memory 4 from index 1 of memory 1\nadd get memory 2 as a thing to memory 1\n"
+          "set memory 3 from index 1 of memory 1\n"
+          "extract index 1 of memory 1 to memory 3\nset memory 5 from index 1 of memory 1\n"
+          "free memory 5\n"
+          "if 1 equals 1 then start\n    free memory 2\n    free memory 4\n    free memory 1\n"
+          "end\n");
+    source_fails(USERS "add $u to $g\nfree $g\nprint name of $u\n", 5, "$u isn't assigned.");
+    source_fails(USERS "add $u to $g\nif 1 equals 1 then free $g\n", 4,
+                 "$u shows a thing of $g and is freed with it, which takes a line of its own: "
+                 "free the group inside \"start\" and \"end\".");
+    source_fails(USERS "add Bob to $g\n", 3, "$g is a group of things, so it can't take text.");
+    source_fails(USERS "assign $t as a group of text\nadd $u to $t\n", 4,
+                 "$t is a group of text, so it can't take a thing.");
+    source_fails(USERS "assign $t as a group of text\nset $u from index 1 of $t\n", 4,
+                 "\"index … of\" needs a group of things, but $t is a group of text.");
+    source_fails(USERS "assign $n as an integer\nset $n from index 1 of $g\n", 4,
+                 "\"index … of\" gives a thing, but $n is an integer.");
+    source_fails(USERS "set $u from index x of $g\n", 3,
+                 "\"index\" needs a whole number, such as 1 or an integer slot.");
+    source_fails(USERS "set $u from index of $g\n", 3,
+                 "\"index … of\" needs a place and a group, as in \"index 1 of $users\".");
+    source_fails(USERS "extract 1 of $g to $u\n", 3,
+                 "\"extract\" needs a place, a group and a slot, as in \"extract index 1 of "
+                 "$users to $first\".");
+    source_fails(USERS "assign $n as an integer\nextract index 1 of $g to $n\n", 4,
+                 "\"extract\" gives a thing, but $n is an integer.");
+    source_fails(USERS "for each thing in $g do extract index 1 of $g to $u\n", 3,
+                 "$g is being looped over, so it can't change here.");
+    source_fails(USERS "for each thing in $g do add $u to $g\n", 3,
+                 "$g is being looped over, so it can't change here.");
+    /* Taking a thing out changes the group, for a block that reads it. */
+    source_fails(USERS "without blocking start b\n    lock $g\n"
+                       "    for each thing in $g do print this id\n    unlock $g\nend b\n"
+                       "extract index 1 of $g to $u\nwait for b\n",
+                 8, "$g can be used by another context at the same time, so lock it first.");
+    source_fails(USERS "assign $n as an integer\nset $n to position of $u $g\n", 4,
+                 "\"position of\" needs a thing and a group, as in \"position of $user in "
+                 "$users\".");
+    source_fails(USERS "assign $n as an integer\nset $n to position of $n in $g\n", 4,
+                 "\"position of\" needs a thing, but $n is an integer.");
+    source_fails(USERS "assign $t as text\nset $t to position of $u in $g\n", 4,
+                 "\"position of\" gives an integer, but $t is text.");
+    source_fails(USERS "set $u from $u\n", 3,
+                 "a thing takes its properties one at a time, as in \"set name of $user to "
+                 "Bob\", or comes from \"index … of\" a group.");
+
+    compiles(LITERAL_USERS "add get memory 2 as a thing to memory 1\n"
+                           "assign memory 3 as an integer\n"
+                           "set memory 3 to position of memory 2 in memory 1\n"
+                           "set memory 2 from index get memory 3 as an integer of memory 1\n"
+                           "for each thing in memory 1 as memory 4 at memory 5 do print get a "
+                           "of memory 4 as text\n"
+                           "extract index 1 of memory 1 to memory 2\n"
+                           "print get memory 1 as a group\nclear memory 1\n");
+    /* .festl frees the slots that show a group's things itself. */
+    literal_fails(LITERAL_USERS "add get memory 2 as a thing to memory 1\nfree memory 1\n", 4,
+                  "memory 2 shows a thing of memory 1, so free it before the group.");
+    literal_fails(LITERAL_USERS "set memory 2 from index 1 of memory 1\nclear memory 1\n", 4,
+                  "memory 2 shows a thing of memory 1, so free it before the group.");
+    compiles(LITERAL_USERS "set memory 2 from index 1 of memory 1\n"
+                           "extract index 1 of memory 1 to memory 2\nfree memory 1\n");
+    compiles(LITERAL_USERS "set memory 2 from index 1 of memory 1\nfree memory 2\n"
+                           "free memory 1\n");
+    literal_fails(LITERAL_USERS "add x to memory 1\n", 3,
+                  "memory 1 is a group of things, so it can't take text.");
+    literal_fails(LITERAL_USERS "assign memory 3 as a group of text\n"
+                                "set memory 2 from index 1 of memory 3\n",
+                  4, "memory 3 is a group of text, and this needs a group of things.");
+    literal_fails(LITERAL_USERS "set memory 2 from index 1 of memory 2\n", 3,
+                  "memory 2 is a thing, and this needs a group of things.");
+    literal_fails(LITERAL_USERS "set memory 2 from index x of memory 1\n", 3,
+                  "\"index\" needs a whole number, such as 1 or an integer slot.");
+    literal_fails(LITERAL_USERS "set memory 2 from index 1\n", 3,
+                  "\"index\" needs a place and a group, as in \"index 1 of memory 2\".");
+    literal_fails(LITERAL_USERS "assign memory 3 as text\nset memory 3 from index 1 of memory "
+                                "1\n",
+                  4, "\"index … of\" gives a thing, but memory 3 is text.");
+    literal_fails(LITERAL_USERS "extract index 1 of memory 1\n", 3,
+                  "\"extract\" needs a place, a group and a slot, as in \"extract index 1 of "
+                  "memory 2 to memory 3\".");
+    literal_fails(LITERAL_USERS "for each thing in memory 1 as memory 3 at memory 4 do extract "
+                                "index 1 of memory 1 to memory 2\n",
+                  3, "memory 1 is being looped over, so it can't change here.");
+    literal_fails(LITERAL_USERS "assign memory 3 as text\n"
+                                "set memory 3 to position of memory 2 in memory 1\n",
+                  4, "\"position of\" gives an integer, but memory 3 is text.");
+    literal_fails(LITERAL_USERS "set memory 2 to x\n", 3,
+                  "a thing takes its properties one at a time, as in \"set name of memory 1 as "
+                  "text to Bob\", or comes from \"index … of\" a group.");
+
+    /* Files made by hand: memory 1 a thing, 2 an integer, 3 text, and
+     * memory 4 a group of things, memory 5 a group of integers. */
+#define GROUPS()                                                                         \
+    begin();                                                                             \
+    EMIT(OP_MEMORY_ASSIGN + FNB_GROUP, (unsigned)FNB_THING << FNB_GROUP_ITEM_SHIFT, 4);  \
+    EMIT(OP_MEMORY_ASSIGN + FNB_GROUP, (unsigned)FNB_INTEGER << FNB_GROUP_ITEM_SHIFT, 5)
+    GROUPS();
+    EMIT(OP_GROUP_ADD + FNB_THING, 0, 4, 1);
+    EMIT(OP_GROUP_INDEX, FNB_VALUE_CONSTANT, 1, 4, 7);
+    EMIT(OP_GROUP_INDEX, 0, 1, 4, 2);
+    EMIT(OP_GROUP_EXTRACT, FNB_VALUE_CONSTANT, 1, 4, 1);
+    EMIT(OP_GROUP_POSITION, 0, 2, 4, 1);
+    EMIT(OP_FOR_EACH, (unsigned)FNB_THING << FNB_GROUP_ITEM_SHIFT, 4, 6, 7);
+    EMIT(OP_PRINT_THING, 0, 6);
+    fnb_emit(&writer, OP_END, 0, NULL, 0);
+    fnb_use_slot(&writer, 7);
+    CHECK(load());
+    for (size_t i = 0; i < diagnostics.count; i++) {
+        fprintf(stderr, "    unexpected: %s\n", diagnostics.items[i]);
+    }
+    /* A slot that shows a group's thing is freed before the group. */
+    GROUPS();
+    EMIT(OP_GROUP_ADD + FNB_THING, 0, 4, 1);
+    EMIT(OP_MEMORY_FREE, 0, 4);
+    rejected("app.fnb, instruction 6: memory 1 shows a thing of memory 4, and is freed before "
+             "it.");
+    GROUPS();
+    EMIT(OP_GROUP_INDEX, FNB_VALUE_CONSTANT, 1, 4, 1);
+    EMIT(OP_MEMORY_CLEAR, 0, 4);
+    rejected("app.fnb, instruction 6: memory 1 shows a thing of memory 4, and is freed before "
+             "it.");
+    GROUPS();
+    EMIT(OP_GROUP_INDEX, FNB_VALUE_CONSTANT, 1, 4, 1);
+    EMIT(OP_GROUP_EXTRACT, FNB_VALUE_CONSTANT, 1, 4, 1);
+    EMIT(OP_MEMORY_FREE, 0, 4);
+    CHECK(load());
+    GROUPS();
+    EMIT(OP_GROUP_ADD + FNB_THING, 0, 4, 1);
+    EMIT(OP_MEMORY_FREE, 0, 1);
+    EMIT(OP_MEMORY_ASSIGN + FNB_THING, 0, 1);
+    EMIT(OP_MEMORY_FREE, 0, 4);
+    CHECK(load());
+    GROUPS();
+    EMIT(OP_GROUP_ADD + FNB_THING, 0, 5, 1);
+    rejected("app.fnb, instruction 5: memory 5 is a group of an integer, but GROUP_ADD_THING "
+             "adds a thing.");
+    GROUPS();
+    EMIT(OP_GROUP_ADD + FNB_THING, 0, 4, 2);
+    rejected("app.fnb, instruction 5: memory 2 is an integer, but GROUP_ADD_THING needs a "
+             "thing.");
+    GROUPS();
+    EMIT(OP_GROUP_ADD + FNB_THING, FNB_VALUE_CONSTANT, 4, 1);
+    rejected("app.fnb, instruction 5: the instruction is damaged.");
+    GROUPS();
+    EMIT(OP_GROUP_INDEX, FNB_VALUE_CONSTANT, 1, 5, 1);
+    rejected("app.fnb, instruction 5: memory 5 is no group of things, which GROUP_INDEX "
+             "needs.");
+    GROUPS();
+    EMIT(OP_GROUP_INDEX, FNB_VALUE_CONSTANT, 2, 4, 1);
+    rejected("app.fnb, instruction 5: memory 2 is an integer, but GROUP_INDEX needs a thing.");
+    GROUPS();
+    EMIT(OP_GROUP_INDEX, 0, 1, 4, 3);
+    rejected("app.fnb, instruction 5: memory 3 is text, but GROUP_INDEX needs an integer.");
+    GROUPS();
+    EMIT(OP_GROUP_EXTRACT, FNB_VALUE_CONSTANT, 1, 1, 1);
+    rejected("app.fnb, instruction 5: memory 1 is a thing, but GROUP_EXTRACT needs a group.");
+    GROUPS();
+    EMIT(OP_GROUP_EXTRACT, FNB_VALUE_CONSTANT, 1, 4);
+    CHECK(!load());
+    GROUPS();
+    EMIT(OP_GROUP_POSITION, 0, 3, 4, 1);
+    rejected("app.fnb, instruction 5: memory 3 is text, but GROUP_POSITION needs an integer.");
+    GROUPS();
+    EMIT(OP_GROUP_POSITION, 0, 2, 4, 2);
+    rejected("app.fnb, instruction 5: memory 2 is an integer, but GROUP_POSITION needs a "
+             "thing.");
+    GROUPS();
+    EMIT(OP_FOR_EACH, (unsigned)FNB_THING << FNB_GROUP_ITEM_SHIFT, 4, 6, 7);
+    EMIT(OP_GROUP_EXTRACT, FNB_VALUE_CONSTANT, 1, 4, 1);
+    fnb_emit(&writer, OP_END, 0, NULL, 0);
+    fnb_use_slot(&writer, 7);
+    rejected("app.fnb, instruction 6: memory 4 is being looped over, and can't change here.");
+
+    /* The runtime: a group and a slot hold the same thing. */
+    FestGroup group = {NULL, 0, 0, 0, 0};
+    FestThing *one = NULL, *two = NULL, *seen = NULL;
+    FestText text = {NULL, 0, 0};
+    int64_t index = 0;
+    festrt_group_assign(&group, 6);
+    festrt_thing_assign(&one);
+    festrt_thing_assign(&two);
+    festrt_thing_set_bits(one, "id", 2, 2, 1);
+    festrt_thing_set_bits(two, "id", 2, 2, 2);
+    festrt_group_add_thing(&group, one);
+    festrt_group_add_thing(&group, two);
+    festrt_group_add_thing(&group, NULL); /* nothing to add */
+    festrt_group_add_text(&group, "x", 1);
+    festrt_group_add_bits(&group, 5);
+    CHECK(festrt_group_count(&group) == 2 && one->references == 2);
+    festrt_thing_set_bits(one, "seen", 4, 4, 1); /* seen through the group too */
+    festkit_json_group(&group, &text);
+    const char *expected = "[{\"id\":1,\"seen\":true},{\"id\":2}]";
+    CHECK(text.length == strlen(expected) && memcmp(text.data, expected, text.length) == 0);
+    CHECK(festrt_group_position(&group, one) == 1 && festrt_group_position(&group, two) == 2);
+    CHECK(festrt_group_position(&group, NULL) == 0);
+    while (festrt_group_next(&group, &index, &seen, 6)) {
+        CHECK(seen == (index == 1 ? one : two));
+    }
+    CHECK(index == 2 && two->references == 3 && one->references == 2);
+    festrt_group_index(&group, 1, &seen);
+    CHECK(seen == one && one->references == 3 && two->references == 2);
+    festrt_group_index(&group, 3, &seen); /* past the end: a new, empty thing */
+    CHECK(seen != one && seen != two && festrt_thing_empty(seen) && one->references == 2);
+    festrt_group_index(&group, 0, &seen);
+    CHECK(festrt_thing_empty(seen) && festrt_group_position(&group, seen) == 0);
+    festrt_group_extract(&group, 1, &seen, 0);
+    CHECK(seen == one && one->references == 2 && festrt_group_count(&group) == 1);
+    CHECK(festrt_group_position(&group, two) == 1 && festrt_group_position(&group, one) == 0);
+    festrt_group_remove(&group, 1, 0);
+    CHECK(two->references == 1 && festrt_group_count(&group) == 0);
+    festrt_group_add_thing(&group, one);
+    festrt_group_add_thing(&group, one); /* twice is two places for one thing */
+    CHECK(one->references == 4);
+    festrt_group_clear(&group);
+    CHECK(one->references == 2 && one->count == 2); /* still held, so not zeroed */
+    festrt_group_add_thing(&group, two);
+    festrt_group_free(&group);
+    CHECK(two->references == 1);
+    festrt_thing_free(&one);
+    CHECK(seen->references == 1);
+    festrt_thing_free(&seen);
+    festrt_thing_free(&two);
+    festrt_text_free(&text);
+}
+
 void test_things(void)
 {
     diagnostics_init(&diagnostics);
@@ -557,6 +820,7 @@ void test_things(void)
     literal_mistakes();
     loaded_files();
     things_at_run_time();
+    groups_of_things();
     fnb_writer_free(&writer);
     diagnostics_free(&diagnostics);
     free(bytes);

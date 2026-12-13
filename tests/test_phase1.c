@@ -233,8 +233,6 @@ static void not_built_yet(void)
           "\"get\" starts a kind of value that can't be transpiled yet. If it is meant as text, "
           "put the text in single quotes.");
     fails("print from input\n", 1, "this value can't be transpiled yet.");
-    fails("assign $u as a thing\nextract index 1 of $u to $u\n", 2,
-          "\"extract\" can't be transpiled yet.");
 }
 
 static void conditions_and_blocks(void)

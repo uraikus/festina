@@ -1,0 +1,22 @@
+none
+[{"id":1,"name":"Ann"},{"id":2,"name":"Robert"}]
+2
+2
+Ann
+[{"id":1,"name":"Ann","admin":true},{"id":2,"name":"Robert"}]
+past the end
+1
+Ann
+2
+Robert
+2
+[{"id":1,"name":"Ann","admin":true,"seen":true},{"id":2,"name":"Robert","seen":true}]
+[{"id":1,"name":"Ann","admin":true,"seen":true}]
+{"id":2,"name":"Robert","seen":true}
+[]
+Robert
+{}
+[{"twice":true},{"twice":true}]
+[{"marked":true}]
+1
+left

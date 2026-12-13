@@ -5,6 +5,7 @@
 
 #include "contexts.h"
 #include "flow.h"
+#include "borrows.h"
 #include "fnb.h"
 #include "routes.h"
 
@@ -27,6 +28,8 @@ typedef enum {
     FORM_NAME_VALUE,    /* a name as a text constant, then a text value */
     FORM_FOR_EACH,      /* a group, then the slots the loop gives the item and its index */
     FORM_PROPERTY,      /* a property of a thing, then the value it takes */
+    FORM_PLACE,         /* a thing's slot, a group of things, and a place in it */
+    FORM_POSITION,      /* an integer slot, a group of things, and a thing's slot */
     FORM_LOOP           /* the index of a WHILE or FOR_EACH instruction */
 } OperandForm;
 
@@ -149,6 +152,10 @@ static const OpcodeInfo opcodes[] = {
      CONSTANT, 0},
     {OP_GROUP_ADD + FNB_BOOLEAN, "GROUP_ADD_BOOLEAN", FORM_SLOT_VALUE, FNB_GROUP, FNB_BOOLEAN,
      CONSTANT, 0},
+    {OP_GROUP_ADD + FNB_THING, "GROUP_ADD_THING", FORM_SLOT_VALUE, FNB_GROUP, FNB_THING, 0, 0},
+    {OP_GROUP_INDEX, "GROUP_INDEX", FORM_PLACE, FNB_THING, 0, CONSTANT, 0},
+    {OP_GROUP_EXTRACT, "GROUP_EXTRACT", FORM_PLACE, FNB_THING, 0, CONSTANT, 0},
+    {OP_GROUP_POSITION, "GROUP_POSITION", FORM_POSITION, FNB_INTEGER, 0, 0, 0},
     {OP_GROUP_REMOVE, "GROUP_REMOVE", FORM_SLOT_VALUE, FNB_GROUP, FNB_INTEGER, CONSTANT, 0},
     {OP_GROUP_COUNT, "GROUP_COUNT", FORM_SLOT_VALUE, FNB_INTEGER, FNB_GROUP, 0, 0},
 
@@ -256,6 +263,23 @@ void fnb_slot_uses(uint16_t opcode, uint16_t flags, const uint64_t *operands, si
     case FORM_NUMBER:
         if (!named && !(flags & CONSTANT)) {
             visit(context, (uint32_t)operands[0], FNB_USE_READ);
+        }
+        break;
+    case FORM_PLACE:
+        if (count == 3) {
+            visit(context, (uint32_t)operands[0], FNB_USE_WRITE);
+            visit(context, (uint32_t)operands[1],
+                  opcode == OP_GROUP_EXTRACT ? FNB_USE_WRITE : FNB_USE_READ);
+            if (!(flags & CONSTANT)) {
+                visit(context, (uint32_t)operands[2], FNB_USE_READ);
+            }
+        }
+        break;
+    case FORM_POSITION:
+        if (count == 3) {
+            visit(context, (uint32_t)operands[0], FNB_USE_WRITE);
+            visit(context, (uint32_t)operands[1], FNB_USE_READ);
+            visit(context, (uint32_t)operands[2], FNB_USE_READ);
         }
         break;
     case FORM_PROPERTY:
@@ -503,6 +527,7 @@ typedef struct {
      * loop a STOP_LOOP may name, and which groups are being looped over. */
     struct OpenBlock *open;
     size_t open_count, open_capacity;
+    Borrows borrows; /* the slots that show a thing some group holds (3.19) */
     /* The contexts the program runs in (3.15), and whether one of their
      * rules was broken: the first is reported, as everything here is. */
     Contexts contexts;
@@ -1027,6 +1052,10 @@ static bool check_operands(Loader *l)
     case FORM_PROPERTY:
         counted = count == 2;
         break;
+    case FORM_PLACE:
+    case FORM_POSITION:
+        counted = count == 3;
+        break;
     default:
         counted = count == 1;
         break;
@@ -1186,6 +1215,26 @@ static bool check_operands(Loader *l)
     uint64_t operand = fnb_operand(&instruction, 0);
     uint32_t slot;
     FlowState state;
+    if (l->info->form == FORM_PLACE || l->info->form == FORM_POSITION) {
+        /* A thing and a group of things; with them, a place in the group,
+         * or the integer slot that takes the thing's position. */
+        bool place = l->info->form == FORM_PLACE;
+        uint32_t group, other;
+        if (!typed_slot(l, operand, l->info->target, &slot) ||
+            !typed_slot(l, fnb_operand(&instruction, 1), FNB_GROUP, &group)) {
+            return false;
+        }
+        if (((flow_get(&l->flow, group).tag >> FNB_GROUP_ITEM_SHIFT) & 0xF) != FNB_THING) {
+            return FAIL(l, HERE "memory %lu is no group of things, which %s needs.", l->file,
+                        (unsigned long)l->index, (unsigned long)group, l->info->name);
+        }
+        if (opcode == OP_GROUP_EXTRACT && !not_looped_over(l, group)) {
+            return false;
+        }
+        return (place && (flags & CONSTANT)) ||
+               typed_slot(l, fnb_operand(&instruction, 2),
+                          place ? (unsigned)FNB_INTEGER : (unsigned)FNB_THING, &other);
+    }
     if (l->info->form == FORM_PROPERTY) {
         /* The property, then what it takes: a slot or a constant of the
          * opcode's type, or text from a source. */
@@ -1233,7 +1282,7 @@ static bool check_operands(Loader *l)
         if (l->info->target == FNB_GROUP) {
             /* A group says what it holds: text, integers, decimals or booleans. */
             unsigned held = (flags & FNB_GROUP_ITEM_MASK) >> FNB_GROUP_ITEM_SHIFT;
-            if (held < FNB_TEXT || held > FNB_BOOLEAN) {
+            if ((held < FNB_TEXT || held > FNB_BOOLEAN) && held != FNB_THING) {
                 return FAIL(l, HERE "the instruction is damaged.", l->file,
                             (unsigned long)l->index);
             }
@@ -1306,6 +1355,40 @@ static bool check_operands(Loader *l)
     return true;
 }
 
+/* Follows which slots show a thing that a group holds, as phase 2 does,
+ * for the instruction just checked: such a slot is freed before its group
+ * is (3.19). */
+static bool follow_things(Loader *l)
+{
+    FnbInstruction instruction = fnb_instruction(l->program, l->index);
+    uint32_t first = instruction.operand_count > 0 ? (uint32_t)fnb_operand(&instruction, 0) : 0;
+    uint32_t second = instruction.operand_count > 1 ? (uint32_t)fnb_operand(&instruction, 1) : 0;
+    uint32_t shown;
+    bool ok = true;
+    if (instruction.opcode == OP_GROUP_ADD + FNB_THING) {
+        ok = borrows_set(&l->borrows, second, first);
+    } else if (instruction.opcode == OP_GROUP_INDEX) {
+        ok = borrows_set(&l->borrows, first, second);
+    } else if (instruction.opcode == OP_GROUP_EXTRACT ||
+               (instruction.opcode & 0xFF00) == OP_MEMORY_ASSIGN) {
+        ok = borrows_set(&l->borrows, first, 0);
+    } else if (instruction.opcode == OP_MEMORY_FREE || instruction.opcode == OP_MEMORY_CLEAR) {
+        while (borrows_take(&l->borrows, first, &shown)) {
+            if (flow_get(&l->flow, shown).status == FLOW_LIVE) {
+                return FAIL(l, HERE "memory %lu shows a thing of memory %lu, and is freed "
+                                    "before it.",
+                            l->file, (unsigned long)l->index, (unsigned long)shown,
+                            (unsigned long)first);
+            }
+        }
+        ok = borrows_set(&l->borrows, first, 0);
+    }
+    if (!ok) {
+        l->out->out_of_memory = true;
+    }
+    return ok;
+}
+
 /* Reads the header into `program`; false when it can't be trusted. */
 static bool read_header(const uint8_t *bytes, size_t length, FnbProgram *program)
 {
@@ -1374,7 +1457,7 @@ bool fnb_load(const char *file, const uint8_t *bytes, size_t length, FnbProgram 
     contexts_init(&loader.contexts, context_problem, &loader);
     bool ok = true;
     for (loader.index = 0; ok && loader.index < program->instruction_count; loader.index++) {
-        ok = check_instruction(&loader);
+        ok = check_instruction(&loader) && follow_things(&loader);
     }
     if (ok && flow_depth(&loader.flow) > 0) {
         diagnostics_add_plain(out, "%s: a block is never closed.", file);
@@ -1394,5 +1477,6 @@ bool fnb_load(const char *file, const uint8_t *bytes, size_t length, FnbProgram 
     routes_free(&loader.routes);
     free(loader.operands);
     free(loader.open);
+    borrows_free(&loader.borrows);
     return ok;
 }

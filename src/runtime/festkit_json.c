@@ -102,6 +102,10 @@ void festkit_json_group(const FestGroup *group, FestText *text)
         if (group->item == 1) {
             const FestText *item = (const FestText *)group->items + i;
             put_string(text, item->data, item->length);
+        } else if (group->item == 6) {
+            FestThing *thing;
+            memcpy(&thing, (const char *)group->items + i * sizeof thing, sizeof thing);
+            festkit_json_thing(thing, text);
         } else if (group->item == 2) {
             int64_t value;
             memcpy(&value, (const char *)group->items + i * 8, sizeof value);

@@ -1156,6 +1156,43 @@ Things are built on their own here. Groups of things, with `index … of`, `extr
 
 **Not covered.** A thing too large for memory. A name of exactly 255 bytes.
 
+428. GROUPS OF THINGS
+
+Asked for: "continue", after #427 named groups of things as the next part of the databases step.
+
+**Built.**
+
+- `assign $users as a group of things`, and `add $user to $users`, after which the slot still shows the thing that is now in the group.
+- `set $first from index 1 of $users`, which makes the slot show the group's thing. Past the end it gives an empty thing.
+- `extract index 1 of $users to $kept`, `remove index … of`, and `set $n to position of $user in $users`.
+- `for each thing in $users do`, with `this name` for a property of the item, `set seen of this to true`, and `this has name`.
+- Printing a group of things as a JSON array of objects, `count of`, `is empty`, `free` and `clear`.
+
+**How one thing is in two places.** Things are counted (#427). A group of things holds pointers, and `add`, `index … of` and a loop's step each make a slot and the group hold the same thing; `extract` passes the group's hold to the slot. So a property set through the slot is seen in the group, and nothing a program or a damaged file does can free a thing under a slot that still holds it.
+
+**The rule about who owns a thing.** The specification says that once a group is freed, reading a slot that referred to one of its things is a compile error. I built that as: a slot that shows a group's thing is freed with the group. Three passes follow which slots those are, the type pass, phase 1 and phase 2, from one small shared record so they agree. Phase 1 writes the frees into .festl, each on its own line before the group's, so .festl stays literal; phase 2 refuses a .festl that leaves one out, and the loader a .fnb file. The count already keeps memory safe, so the loader's check is not about safety. I first left it out for that reason, and the damaged-file run showed what that cost: one file the loader accepted reversed into .festl that phase 2 refused. Every file the loader accepts should be one the transpiler could have written, so the loader now follows the rule too.
+
+**Readings I took, for the owner to confirm.**
+
+- After the group is freed the slot is unassigned, so using it again takes `assign $first as a thing`, not just a `set`. The specification says "without setting it again"; with definite assignment as it stands, a freed slot has to be assigned.
+- To put a second thing into a group from the same slot, the program writes `free $user` and assigns it again. Freeing the slot lets go of the thing and leaves it in the group. This follows from "a slot that is assigned can't be assigned again", and it reads a little oddly, since `free` here frees nothing.
+- `index … of` past the end, or at 0, gives a new empty thing, as the specification says. `extract` there fails while running, like `remove`.
+- `position of` gives 0 for a thing that is not in the group.
+- The same thing can be added twice, and then has two places.
+- A slot that shows a group's thing on one path and its own on another is freed with the group all the same. The passes follow this in line order, not through branches, so this is the careful side to err on.
+- Freeing a group on the line of an `if` or a loop, as in `if $done then free $users`, is refused when a slot shows one of its things, because the slot's own free needs a line. The message says to use `start` and `end`.
+- `clear` on a group zeroes a thing only when the group was its last holder.
+
+**Left for later,** each refused with a message: a slot with no type taking one from `index … of`, `index … of` a group of plain values, `position of` and `count of` anywhere but after `set … to`, groups of groups, and a thing or a group as a property. The last two are what reading JSON needs, and come with it.
+
+**A limit worth knowing.** Locks belong to slots, and now two slots can show one thing. A block that takes a thing out of a shared group must lock the group to read it, which is right. But once it holds the thing in its own slot, nothing makes it keep that lock while it changes the thing, and another context may be reading the same thing through the group. One thread runs all the code, so this can't corrupt memory; it can let one context see another's half-finished changes across a wait. It is in todo.md.
+
+**FNB.** GROUP\_ADD\_THING is 0x0E06, GROUP\_INDEX 0x0E13, GROUP\_EXTRACT 0x0E14 and GROUP\_POSITION 0x0E15. A group and a FOR\_EACH may carry type code 6, a thing, as what they hold.
+
+**Checked.** 9,028 unit checks and 104 cases pass with gcc 13 under the sanitizers, with plain gcc and with clang 18, and the analyzer is clean on the files changed. The run cases go from .fest, from .fnb and as native executables, and each .fnb reverses to .festl that compiles back to the same bytes. The native program gives the same output under valgrind, with no error and no leak, and nothing under helgrind. 22 faults were planted in the new code one at a time. 17 were caught as the tests stood. Two more were caught after I added a test for each: a group that `extract` changes while a block reads it, and leaving an outer loop from inside a loop over things. The last three changed nothing a valid program can reach, because a slot is already taken off the record when it is freed. 6,312 copies of the program's .fnb file with one bit changed went through the loader, a run and the reverse transpiler: no crash, no sanitizer report, none ran on without end, and every copy the loader accepted reversed and compiled again.
+
+**Not covered.** A group of things too large for memory.
+
 ## Questions settled while the specification was drafted
 
 Every question raised during drafting, by topic, with where its answer lives in specification.md.

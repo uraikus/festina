@@ -60,7 +60,8 @@
     F(festrt_thing_set_text) F(festrt_thing_set_bits) F(festrt_thing_get_text)           \
     F(festrt_thing_get_integer) F(festrt_thing_get_decimal) F(festrt_thing_get_boolean)  \
     F(festrt_thing_has) F(festrt_thing_empty) F(festkit_json_print_thing)               \
-    F(festrt_thing_compare_number)
+    F(festrt_thing_compare_number) F(festrt_group_add_thing) F(festrt_group_index)       \
+    F(festrt_group_extract) F(festrt_group_position)
 
 static char *copy_text(const char *text)
 {

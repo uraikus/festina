@@ -1,0 +1,17 @@
+assign $users as a group of things
+assign $user as a thing
+Add $user to $users
+assign $n as an integer
+set $n to position of $user in $users
+assign $first as a thing
+set $first from index $n of $users
+set $first to index 1 of $users
+for each thing in $users do start
+    if this id equals 2 and this has name then print this name
+    set seen of this to this index
+end
+extract index 1 of $users to $first
+if 1 equals 1 then start
+    free $users
+end
+print $first

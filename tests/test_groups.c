@@ -131,8 +131,8 @@ static void source_mistakes(void)
     source_fails("assign $g as a group\n", 1,
                  "say what the group holds, as in \"a group of text\": a group that takes its "
                  "type from its first item can't be transpiled yet.");
-    source_fails("assign $g as a group of things\n", 1,
-                 "\"a group of things or groups\" can't be transpiled yet.");
+    source_fails("assign $g as a group of groups\n", 1,
+                 "\"a group of groups\" can't be transpiled yet.");
     source_fails("assign $g as a group of integers\nadd Bob to $g\n", 2,
                  "$g is a group of integers, so it can't take text.");
     source_fails("assign $g as a group of integers\nadd 1.5 to $g\n", 2,
@@ -144,7 +144,9 @@ static void source_mistakes(void)
     source_fails("assign $g as a group of text\nfor each integer in $g do print this\n", 2,
                  "$g is a group of text, not of integers.");
     source_fails("assign $g as a group of text\nfor each thing in $g do print this\n", 2,
-                 "\"for each thing\" can't be transpiled yet.");
+                 "$g is a group of text, not of things.");
+    source_fails("assign $g as a group of text\nfor each group in $g do print this\n", 2,
+                 "\"for each group\" can't be transpiled yet.");
     source_fails("assign $g as a group of text\nfor each text $g do print this\n", 2,
                  "\"for each\" needs a type, \"in\" and a group, as in \"for each text in "
                  "$names do\".");
@@ -158,8 +160,7 @@ static void source_mistakes(void)
                  "\"this\" is read inside a \"for each\" loop. If it is meant as text, put the "
                  "text in single quotes.");
     source_fails("assign $g as a group of text\nfor each text in $g do print this name\n", 2,
-                 "a loop's item is read with \"this\", and its place with \"this index\"; "
-                 "\"this\" with a property can't be transpiled yet.");
+                 "\"this\" is text, and only a thing has properties.");
     source_fails("stop loop\n", 1, "\"stop loop\" has no loop around it.");
     source_fails("if 1 equals 1 then stop loop\n", 1, "\"stop loop\" has no loop around it.");
     source_fails("while 1 equals 1 do stop loop a b\n", 1,
@@ -295,11 +296,11 @@ static void literal_mistakes(void)
 {
     literal_fails("assign memory 1 as a group\n", 1,
                   ".festl says what a group holds, as in \"a group of text\".");
-    literal_fails("assign memory 1 as a group of things\n", 1,
-                  "\"a group of things or groups\" can't be compiled yet.");
+    literal_fails("assign memory 1 as a group of groups\n", 1,
+                  "\"a group of groups\" can't be compiled yet.");
     literal_fails(GROUP "for each text in memory 1 do print x\n", 2,
                   ".festl writes \"for each <type> in memory 1 as memory 2 at memory 3 do\", "
-                  "with text, integer, decimal or boolean as the type.");
+                  "with text, integer, decimal, boolean or thing as the type.");
     literal_fails(GROUP "assign memory 2 as text\n" EACH "print x\n", 3,
                   "\"for each\" needs two slots of its own, not assigned, for the item and its "
                   "index.");

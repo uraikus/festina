@@ -24,7 +24,8 @@ typedef enum {
     SHAPE_ENV,         /* text read from outside the program: `get <name> from env`,
                           or a property of the request, such as `the path` */
     SHAPE_PROPERTY,    /* `<name> of <slot>`: a property; the slot is the thing and
-                          tokens[from] the name */
+                          tokens[from] the name. Inside a loop, `this <name>` too:
+                          the slot is the loop's item and tokens[from + 1] the name */
     SHAPE_LATER        /* a form that later build steps add */
 } ValueShape;
 
@@ -33,7 +34,8 @@ bool read_slot(const VariableRegistry *registry, const char *line, const Token *
                size_t count, size_t at, uint32_t *slot, size_t *used);
 
 /* The type one word names as what a group holds, or what `for each` goes
- * over: text, integer(s), decimal(s) or boolean(s); TYPE_NONE for any other. */
+ * over: text, integer(s), decimal(s), boolean(s) or thing(s); TYPE_NONE for
+ * any other. */
 SlotType item_type_from_word(const char *line, const Token *token);
 /* That type as .festl writes it after `a group of`, and after `for each`. */
 const char *item_type_plural(SlotType type);

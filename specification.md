@@ -637,9 +637,11 @@ set $first_user from index 1 of $users
 
 An untyped slot whose first value is a query becomes a group, and one whose first value is `index … of` or a request becomes a thing. `index` counts from 1. Past the end it gives an empty thing, and the condition `$first_user is empty` tells you there was no row. Printing a thing or a group writes it as JSON on one line (3.7). `free` releases a group's memory.
 
-**Ownership.** A group owns the things in it. `set $first_user from index 1 of $users` makes `$first_user` refer to the group's thing rather than a copy, and only while the group exists: once `$users` is freed, reading `$first_user` without setting it again is a compile error, as is reading any freed group or thing. To keep a thing after its group is freed, extract it, so the group no longer owns it.
+**Ownership.** A group owns the things in it. `set $first_user from index 1 of $users` makes `$first_user` refer to the group's thing rather than a copy, so setting a property through the slot changes the thing in the group. That lasts only while the group exists: freeing or clearing `$users` frees `$first_user` with it, so reading `$first_user` afterwards without assigning it again is a compile error, as is reading any freed group or thing. To keep a thing after its group is freed, extract it, so the group no longer owns it. Freeing the slot on its own lets go of the thing without taking it out of the group.
 
-**Extracting.** `extract index <number> of <group> to <slot>` takes a thing out of its group, so it outlives the group; the items after it move up one place:
+The thing the slot held before is let go. A slot that may show a group's thing on one path and its own thing on another is treated as showing the group's, so it is freed with the group either way.
+
+**Extracting.** `extract index <number> of <group> to <slot>` takes a thing out of its group and into the slot, which is a thing, so it outlives the group; the items after it move up one place. A place the group doesn't have fails while running:
 
 ```
 extract index 1 of $people to $first
@@ -707,7 +709,7 @@ print count of $names
 remove index 1 of $names
 ```
 
-Adding text or a number copies the value. Adding a thing moves it into the group, which owns it from then on, and the slot keeps referring to it there. It follows the thing rather than its position, so removing other items never changes what it points to, and `position of <thing> in <group>` gives its current index.
+Adding text or a number copies the value. Adding a thing moves it into the group, which owns it from then on, and the slot keeps referring to it there. It follows the thing rather than its position, so removing other items never changes what it points to, and `position of <thing> in <group>` gives its current index, or 0 when the thing is not in the group. To use the slot for another thing, free it and assign it again; the group keeps the first one. Adding the same thing twice gives it two places in the group.
 
 ```
 add $user to $users
@@ -1181,7 +1183,7 @@ Every opcode belongs to one of three categories, set by where it may appear in a
 | connect to postgres \<connection string> | One opcode, CONNECT\_POSTGRES |
 | query \<sql> | One opcode, QUERY, with a non-blocking form |
 | set \<slot> from query \<sql> | QUERY into the slot |
-| index \<number> of \<value> | One opcode, GROUP\_INDEX |
+| set \<thing> from index \<number> of \<group> | One opcode, GROUP\_INDEX |
 | unsafe query \<sql> | One opcode, UNSAFE\_QUERY, with a non-blocking form |
 | \<thing or group> is empty | A condition; IS\_EMPTY inside an IF or WHILE |
 | \<name> of \<thing> | A value source of the instruction that uses it (5.6), read as the type that instruction works on and checked while running |
@@ -1397,7 +1399,7 @@ This is the master list of FNB opcodes; the dispatch table and every example fol
 | Environment | 0x0B | ENV\_HAS 1 |
 | Concurrency | 0x0C | NONBLOCKING 1, WAIT 2, LOCK 3, UNLOCK 4 |
 | Network | 0x0D | OPEN\_PORT 0x01, ON\_REQUEST 0x02, SET\_STATUS 0x05, SET\_HEADER 0x06; RESPOND\_TEXT 0x11, RESPOND\_TEXT\_CONSTANT 0x12, RESPOND\_TEXT\_PARTS 0x13, RESPOND\_INTEGER 0x14, RESPOND\_DECIMAL 0x15 and RESPOND\_BOOLEAN 0x16, each 0x0910 above the PRINT opcode for the same value; RESPOND\_FILE 0x19, RESPOND\_STATUS 0x1A; ON\_ROUTE 0x03, USE\_ROUTE 0x04 |
-| Things and groups | 0x0E | GROUP\_ADD\_ plus the type of the value, numbered by type code: GROUP\_ADD\_TEXT is 0x0E01 and GROUP\_ADD\_BOOLEAN 0x0E04; GROUP\_REMOVE 0x11, GROUP\_COUNT 0x12; SET\_PROPERTY\_ plus the type of the value, from SET\_PROPERTY\_TEXT 0x21 to SET\_PROPERTY\_BOOLEAN 0x24; HAS\_PROPERTY 0x31 and IS\_EMPTY 0x32, inside an IF or WHILE |
+| Things and groups | 0x0E | GROUP\_ADD\_ plus the type of the value, numbered by type code: GROUP\_ADD\_TEXT is 0x0E01 and GROUP\_ADD\_BOOLEAN 0x0E04; GROUP\_ADD\_THING 0x06; GROUP\_REMOVE 0x11, GROUP\_COUNT 0x12, GROUP\_INDEX 0x13, GROUP\_EXTRACT 0x14, GROUP\_POSITION 0x15; SET\_PROPERTY\_ plus the type of the value, from SET\_PROPERTY\_TEXT 0x21 to SET\_PROPERTY\_BOOLEAN 0x24; HAS\_PROPERTY 0x31 and IS\_EMPTY 0x32, inside an IF or WHILE |
 
 The other families, and the rest of this one, get their numbers when they are built.
 
@@ -1432,6 +1434,8 @@ The other families, and the rest of this one, get their numbers when they are bu
 | GROUP\_ADD\_… | The group's slot, then the value: a slot of the opcode's type; a constant, with the constant flag; or, for text, text from the environment or the request |
 | GROUP\_REMOVE | The group's slot, then the place: an integer slot, or a constant with the constant flag |
 | GROUP\_COUNT | The integer slot that takes the count, then the group's slot |
+| GROUP\_INDEX, GROUP\_EXTRACT | The thing's slot, the slot of a group of things, then the place: an integer slot, or a constant with the constant flag |
+| GROUP\_POSITION | The integer slot that takes the position, the slot of a group of things, then the thing's slot |
 | FOR\_EACH | The group's slot, the slot the loop gives each item, and the slot it gives the item's index; flag bits 8 to 11 hold the type code of the items; closed by END |
 | STOP\_LOOP | The index of the WHILE or FOR\_EACH instruction of the loop it leaves |
 
@@ -1440,6 +1444,8 @@ A part's first operand is its kind: 0 for a text constant, or the type code of a
 **Literals.** Phase 2 reads each literal as its target's type (3.5). Quotes are removed, and `''` becomes one apostrophe, only when the whole value is one quoted text; any other value is kept as written. A whole number must fit 64 bits, and a decimal must be finite. `print` with a literal always prints it as text.
 
 **Blocks.** `start` and block labels exist only in source. In FNB, IF holds its condition, an optional ELSE separates the two branches, and END closes every IF; WHILE holds its condition the same way, and its END jumps back to test it again. One-line and block forms encode the same way, and the compiler opens and closes LLVM basic blocks with a simple stack as it meets these opcodes. `else if` is an ELSE that holds an IF, so a chain ends with one END for each IF.
+
+**Things in groups.** A thing in a group is counted (6.3), so a slot that outlived its group would still hold a thing that is there. The rule that such a slot is freed with its group is a rule of the language, and every pass keeps it the same way: a slot shows a group's thing after GROUP\_ADD\_THING or GROUP\_INDEX, until it is extracted into, freed or assigned again, followed in the order of the instructions. Phase 1 writes the frees into .festl, each on a line of its own before the group's, lowest slot first. Phase 2 refuses a .festl, and the loader a .fnb file, that frees or clears a group while a slot that shows one of its things is still assigned. In .festl the statements are `add get memory 2 as a thing to memory 1`, `set memory 2 from index 1 of memory 1`, `extract index 1 of memory 1 to memory 2` and `set memory 3 to position of memory 2 in memory 1`, and a loop's item is a thing's slot like any other.
 
 **Properties.** In .festl a property is set with its type written out, `set name of memory 1 as text to Bob` or `set age of memory 1 as an integer to get memory 2 as an integer`, and read as `get name of memory 1 as text`, where the type is the one the read is wanted as. The conditions are `memory 1 has name` and `memory 1 is empty`.
 
@@ -1592,8 +1598,13 @@ report.fest, line 12: can't convert 'abc' to an integer.
 | `remove` that doesn't fit its pattern, names no group, or has no whole number | `"remove" needs a place and a group, as in "remove index 1 of $names".`, `"remove" needs a group, but $n is an integer.` or `"remove index" needs a whole number, such as 1 or an integer slot.` |
 | `count of` without one group, of a slot that is no group, or into a slot that is no integer | `"count of" needs one group, such as $names.`, `"count of" needs a group, but $t is text.` or `"count of" gives an integer, but $t is text.` |
 | `for each` that doesn't fit its pattern, or goes over no group | `"for each" needs a type, "in" and a group, as in "for each text in $names do".` or `"for each" needs a group, but $n is an integer.` |
-| `for each` with a type the group doesn't hold, or one that is no plain type | `$names is a group of text, not of integers.` or `"for each" goes over text, integers, decimals or booleans.` |
+| `for each` with a type the group doesn't hold, or one that is no plain type | `$names is a group of text, not of integers.` or `"for each" goes over text, integers, decimals, booleans or things.` |
 | `this` outside a `for each` loop | `"this" is read inside a "for each" loop. If it is meant as text, put the text in single quotes.` |
+| `add` of a thing to a group that holds something else, or of something else to a group of things | `$t is a group of text, so it can't take a thing.` or `$g is a group of things, so it can't take text.` |
+| `index … of` or `extract` that doesn't fit its pattern, has no whole number, names no group of things, or goes into a slot that is no thing | `"index … of" needs a place and a group, as in "index 1 of $users".`, `"extract" needs a place, a group and a slot, as in "extract index 1 of $users to $first".`, `"index" needs a whole number, such as 1 or an integer slot.`, `"index … of" needs a group of things, but $t is a group of text.` or `"index … of" gives a thing, but $n is an integer.` |
+| `position of` that doesn't fit its pattern, or has the wrong types | `"position of" needs a thing and a group, as in "position of $user in $users".`, `"position of" needs a thing, but $n is an integer.` or `"position of" gives an integer, but $t is text.` |
+| `set` with a thing as its target and anything but `index … of` as its value | `a thing takes its properties one at a time, as in "set name of $user to Bob", or comes from "index … of" a group.` |
+| A group freed on the line of an `if` or a loop while a slot shows one of its things | `$u shows a thing of $g and is freed with it, which takes a line of its own: free the group inside "start" and "end".` |
 | A group changed inside a loop over it | `$names is being looped over, so it can't change here.` |
 | `stop loop` with no loop around it in its context, with more than one label, or with a label no loop around it carries | `"stop loop" has no loop around it.`, `"stop loop" takes one label at most.` or `no loop labeled "rows" is around this line.` |
 | `stop loop` where a slot isn't as the loop found it | `$line isn't as it was when the loop began. Free it or assign it before "stop loop".` |
@@ -1613,11 +1624,12 @@ In these messages a loop's own item and index are named `"this"` and `"this inde
 | A whole number past 64 bits, or a decimal past what a decimal holds | `"99999999999999999999" is too large for an integer.` or `… for a decimal.` |
 | A `{` or `}` in a block quote that is neither doubled nor part of `{get memory N as <type>}` | `a brace in a block quote must be doubled, or hold "get memory N as <type>".` |
 | A file too large for the format's 32-bit offsets, or text with more than 32767 parts | `this program is too large for one .fnb file.` |
+| A group freed while a slot that shows one of its things is assigned | `memory 2 shows a thing of memory 1, so free it before the group.` |
 | A property set or read without its type | `.festl sets a property with "set <name> of memory 1 as <type> to <value>", with text, an integer, a decimal or a boolean as the type.` or `.festl reads a property with "get <name> of memory 1 as <type>", with text, an integer, a decimal or a boolean as the type.` |
 | A property set with a value of another type than the line names | `this line sets the property as an integer, but received text.` |
 | A property read as another type than the slot it goes into, or as anything but text where only text can stand | `memory 2 is an integer, but this line reads the property as text.` or `a property is read as text here: write "as text".` |
 | A group assigned without what it holds | `.festl says what a group holds, as in "a group of text".` |
-| A `for each` that doesn't name its group and its two slots | `.festl writes "for each <type> in memory 1 as memory 2 at memory 3 do", with text, integer, decimal or boolean as the type.` |
+| A `for each` that doesn't name its group and its two slots | `.festl writes "for each <type> in memory 1 as memory 2 at memory 3 do", with text, integer, decimal, boolean or thing as the type.` |
 | A `for each` whose item or index slot is assigned already, or is the group, or whose two slots are one | `"for each" needs two slots of its own, not assigned, for the item and its index.` |
 | A `stop loop` followed by anything but a count | `.festl writes "stop loop", or "stop loop" and how many loops out.` |
 
@@ -1656,6 +1668,8 @@ In these messages a loop's own item and index are named `"this"` and `"this inde
 | A FOR\_EACH or GROUP\_ADD of a type the group doesn't hold | `memory 1 is a group of an integer, but FOR_EACH goes over another type.` or `memory 1 is a group of an integer, but GROUP_ADD_DECIMAL adds a decimal.` |
 | A group added to, removed from, freed or cleared inside a FOR\_EACH over it | `memory 1 is being looped over, and can't change here.` |
 | A STOP\_LOOP that names no WHILE or FOR\_EACH open around it in its context | `STOP_LOOP names no loop around it.` |
+| A group freed or cleared while a slot that shows one of its things is assigned | `memory 1 shows a thing of memory 4, and is freed before it.` |
+| GROUP\_INDEX, GROUP\_EXTRACT or GROUP\_POSITION on a group that holds no things | `memory 5 is no group of things, which GROUP_INDEX needs.` |
 | A property operand whose slot holds no thing, or an IS\_EMPTY whose slot holds neither a thing nor a group | `memory 2 is an integer, but PRINT_TEXT needs a thing.` or `memory 3 is text, but IS_EMPTY needs a thing or a group.` |
 | A property operand whose name is not a word a property can have | `the instruction is damaged.` |
 
@@ -1667,7 +1681,7 @@ In these messages a loop's own item and index are named `"this"` and `"this inde
 | A decimal too large for an integer | `1.5e+25 is too large for an integer.` |
 | An integer result past 64 bits | `the result is too large for an integer.` |
 | Dividing by zero | `can't divide by zero.` |
-| `remove index` of a place the group doesn't have | `the group has no item 3: it holds 2.` |
+| `remove index` or `extract index` of a place the group doesn't have | `the group has no item 3: it holds 2.` |
 | Reading input when none remains | `there is no more input to read.` |
 | Every context waiting, with nothing left that could end a wait | `the program is waiting for something that can never happen.` |
 | A port that can't be opened | `can't open port 8080: it is already in use.`, `can't open port 80: permission was denied.` or `a port is a number from 1 to 65535, not 70000.` |
@@ -1735,7 +1749,7 @@ Each handler receives a context holding the LLVM context, module and IR builder;
 
 ### 6.3 Memory slots
 
-**Things.** A thing's slot holds a pointer to the thing, which `libfestrt` allocates: its properties in the order they were first set, each with its name, its type code and its value. Things are counted, so one that two holders share lives until both let go of it. A property is found by going through the names, ignoring case. A thing still assigned where its function ends is released there.
+**Things.** A thing's slot holds a pointer to the thing, which `libfestrt` allocates: its properties in the order they were first set, each with its name, its type code and its value. Things are counted, so one that two holders share lives until both let go of it. A group of things holds pointers; `add`, `index … of` and a loop's step each make the slot and the group hold the same thing, and `extract` passes the group's hold to the slot. `clear` zeroes a thing's values only when the group was its last holder. A property is found by going through the names, ignoring case. A thing still assigned where its function ends is released there.
 
 **Groups.** A group's slot holds a record of its items, how many there are, how many it has room for and the type code of what it holds. The items sit side by side in one allocation that `libfestrt` doubles as it fills: 8 bytes for each integer or decimal, 1 for each boolean, and a text record for each text, which owns its own bytes. A FOR\_EACH asks `libfestrt` for the next item each time round, giving it the type the loop was compiled for; a group that holds another type by then gives it nothing, so a loop never reads an item as the wrong shape. The loop's text item is released where the loop ends, including where a STOP\_LOOP leaves it. A group still assigned where its function ends is released there.
 
@@ -1973,10 +1987,10 @@ Run it from source with `festina example.fest` or from FNB with `festina example
 | Values in SQL | Bound parameters, never pasted text |
 | Things and groups | a thing has named properties like a JavaScript object; a group holds values in order; a group owns its things |
 | Unsafe queries | unsafe query pastes values into SQL unchanged |
-| Properties | \<name> of \<thing>; each carries its own type, checked while running; missing reads as empty |
+| Properties | \<name> of \<thing>; each carries its own type; read as the type wanted, converting while running; \<thing> has \<name>; \<thing> is empty |
 | Extract | extract index \<number> of \<group> to \<slot> |
 | Looping over groups | for each \<type> in \<group>; this for the current item; stop loop \<label> |
-| Properties | \<name> of \<thing>; each carries its own type; read as the type wanted, converting while running; \<thing> has \<name>; \<thing> is empty |
+| Things in groups | add moves a thing in and the slot still shows it; index … of shows a thing; extract takes one out; a slot that shows a group's thing is freed with the group |
 | A property in FNB | A value source: the thing's slot and the name's place in one operand; SET\_PROPERTY typed by the value |
 | Groups of plain values | a group of text, integers, decimals or booleans; add … to, remove index … of, count of; printed as a JSON array |
 | A loop's item in FNB | Two slots of the loop's own, numbered after every other slot; no opcode for `this` |

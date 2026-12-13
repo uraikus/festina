@@ -15,6 +15,7 @@
 #include "registry.h"
 #include "types.h"
 #include "values.h"
+#include "borrows.h"
 #include "variables.h"
 
 typedef struct {
@@ -42,6 +43,7 @@ typedef struct {
     uint32_t loops_seen; /* how many `for each` loops the file has had */
     SlotType wanted;     /* the type a property is read as where it stands; text
                             unless the statement says otherwise */
+    Borrows borrows;     /* the slots that show a thing some group holds (3.19) */
     /* The line being read. */
     const char *line;
     const Token *tokens;
@@ -243,6 +245,9 @@ static bool put_property(Phase1 *p, uint32_t slot, size_t from, SlotType type)
 {
     SlotType held;
     char name[128];
+    if (word_at(p, from, "this") && !word_at(p, from + 1, "of")) {
+        from++; /* `this <name>`, on a loop's item */
+    }
     if (!live_type(p, slot, &held)) {
         return false;
     }
@@ -399,6 +404,7 @@ static void statement_assign(Phase1 *p)
     if (!slot_at(p, 1, &slot, &used)) {
         return; /* reported by type inference */
     }
+    borrows_set(&p->borrows, slot, 0);
     const SlotDefinition *definition = types_find(p->types, slot, p->line_number);
     if (definition == NULL) {
         return;
@@ -409,7 +415,7 @@ static void statement_assign(Phase1 *p)
     }
     if (definition->type == TYPE_GROUP && definition->item == TYPE_NONE) {
         if (p->count > 1 + used + 3) {
-            not_yet(p, "a group of things or groups");
+            not_yet(p, "a group of groups");
         } else {
             error(p, "say what the group holds, as in \"a group of text\": a group that takes "
                      "its type from its first item can't be transpiled yet.");
@@ -429,6 +435,8 @@ static void statement_assign(Phase1 *p)
 
 /* Returns true when the statement opened a block quote. */
 static void statement_set_the(Phase1 *p);
+static bool group_of_things(Phase1 *p, uint32_t group, const char *what);
+static bool put_place(Phase1 *p, size_t from, size_t to, const char *what, uint32_t *group);
 
 /* set <name> of <thing> to <value>, or from <value>: the property takes
  * the value's own type (3.19). .festl names that type:
@@ -579,10 +587,70 @@ static bool statement_set(Phase1 *p)
         }
         return false;
     }
+    if (word_at(p, connector + 1, "index")) {
+        /* set <thing> from index <place> of <group>: the slot shows the
+         * group's thing (3.19) */
+        uint32_t group = 0;
+        char name[128];
+        if (type != TYPE_THING) {
+            error(p, "\"index … of\" gives a thing, but %s is %s.",
+                  slot_text(p, slot, name, sizeof name), type_name(type));
+            return false;
+        }
+        size_t mark = p->buffer.length;
+        put_text(&p->buffer, "set ");
+        put_slot(&p->buffer, slot);
+        put_text(&p->buffer, " from ");
+        if (put_place(p, connector + 1, p->count, "index … of", &group)) {
+            put_text(&p->buffer, "\n");
+            if (!borrows_set(&p->borrows, slot, group)) {
+                p->buffer.failed = true;
+            }
+        } else {
+            p->buffer.length = mark;
+        }
+        return false;
+    }
+    if (!from && word_at(p, connector + 1, "position") && word_at(p, connector + 2, "of")) {
+        /* set <integer slot> to position of <thing> in <group> */
+        uint32_t thing = 0, group = 0;
+        size_t thing_used = 0, group_used = 0;
+        SlotType held;
+        char name[128];
+        if (!slot_at(p, connector + 3, &thing, &thing_used) ||
+            !word_at(p, connector + 3 + thing_used, "in") ||
+            !slot_at(p, connector + 4 + thing_used, &group, &group_used) ||
+            connector + 4 + thing_used + group_used != p->count) {
+            error(p, "\"position of\" needs a thing and a group, as in \"position of $user in "
+                     "$users\".");
+        } else if (type != TYPE_INTEGER) {
+            error(p, "\"position of\" gives an integer, but %s is %s.",
+                  slot_text(p, slot, name, sizeof name), type_name(type));
+        } else if (live_type(p, thing, &held) && group_of_things(p, group, "position of")) {
+            if (held != TYPE_THING) {
+                error(p, "\"position of\" needs a thing, but %s is %s.",
+                      slot_text(p, thing, name, sizeof name), type_name(held));
+            } else {
+                put_text(&p->buffer, "set ");
+                put_slot(&p->buffer, slot);
+                put_text(&p->buffer, " to position of ");
+                put_slot(&p->buffer, thing);
+                put_text(&p->buffer, " in ");
+                put_slot(&p->buffer, group);
+                put_text(&p->buffer, "\n");
+            }
+        }
+        return false;
+    }
     ValueShape shape = value_shape(p->registry, p->line, p->tokens, connector + 1, p->count,
                                    from, &source);
     if (shape == SHAPE_LATER) {
         value_not_yet(p, connector + 1);
+        return false;
+    }
+    if (type == TYPE_THING) {
+        error(p, "a thing takes its properties one at a time, as in \"set name of $user to "
+                 "Bob\", or comes from \"index … of\" a group.");
         return false;
     }
     if (type == TYPE_GROUP) {
@@ -895,6 +963,108 @@ static void statement_group_add(Phase1 *p, uint32_t group, ValueShape shape, uin
         put_text(&p->buffer, " to ");
         put_slot(&p->buffer, group);
         put_text(&p->buffer, "\n");
+        if (item == TYPE_THING && !borrows_set(&p->borrows, source, group)) {
+            p->buffer.failed = true; /* the slot shows the group's thing from here */
+        }
+    } else {
+        p->buffer.length = mark;
+    }
+}
+
+/* Whether the slot holds a group of things; reports it when not. */
+static bool group_of_things(Phase1 *p, uint32_t group, const char *what)
+{
+    SlotType type;
+    char name[128];
+    if (!live_type(p, group, &type)) {
+        return false;
+    }
+    const SlotDefinition *definition = types_live(p->types, group, p->line_number);
+    if (type != TYPE_GROUP) {
+        error(p, "\"%s\" needs a group of things, but %s is %s.", what,
+              slot_text(p, group, name, sizeof name), type_name(type));
+        return false;
+    }
+    if (definition == NULL || definition->item != TYPE_THING) {
+        error(p, "\"%s\" needs a group of things, but %s is a group of %s.", what,
+              slot_text(p, group, name, sizeof name),
+              item_type_plural(definition != NULL ? definition->item : TYPE_TEXT));
+        return false;
+    }
+    return true;
+}
+
+/* index <place> of <group>, where tokens[from] is `index` and the group
+ * ends at tokens[to]: writes it in .festl form and gives the group. */
+static bool put_place(Phase1 *p, size_t from, size_t to, const char *what, uint32_t *group)
+{
+    size_t used = 0, at = to;
+    uint32_t source = 0;
+    SlotType place = TYPE_INTEGER;
+    /* The group is the last one or two tokens, after `of`. */
+    if (to >= from + 4 && slot_at(p, to - 1, group, &used) && used == 1) {
+        at = to - 1;
+    } else if (to >= from + 5 && slot_at(p, to - 2, group, &used) && used == 2) {
+        at = to - 2;
+    }
+    if (at == to || !word_at(p, at - 1, "of") || at - 1 == from + 1) {
+        error(p, "\"%s\" needs a place and a group, as in \"index 1 of $users\".", what);
+        return false;
+    }
+    if (!group_of_things(p, *group, what)) {
+        return false;
+    }
+    ValueShape shape = value_shape(p->registry, p->line, p->tokens, from + 1, at - 1, false,
+                                   &source);
+    if (shape == SHAPE_SLOT && !live_type(p, source, &place)) {
+        return false;
+    }
+    if ((shape != SHAPE_SLOT && shape != SHAPE_INTEGER) || place != TYPE_INTEGER) {
+        error(p, "\"index\" needs a whole number, such as 1 or an integer slot.");
+        return false;
+    }
+    put_text(&p->buffer, "index ");
+    if (!put_value(p, shape, source, from + 1, at - 1)) {
+        return false;
+    }
+    put_text(&p->buffer, " of ");
+    put_slot(&p->buffer, *group);
+    return true;
+}
+
+/* extract index <place> of <group> to <slot> (3.19). */
+static void statement_extract(Phase1 *p)
+{
+    uint32_t thing = 0, group = 0;
+    size_t used = 0, at = p->count;
+    SlotType held;
+    char name[128];
+    if (p->count >= 7 && slot_at(p, p->count - 1, &thing, &used) && used == 1) {
+        at = p->count - 1;
+    } else if (p->count >= 8 && slot_at(p, p->count - 2, &thing, &used) && used == 2) {
+        at = p->count - 2;
+    }
+    if (at == p->count || !word_at(p, 1, "index") || !word_at(p, at - 1, "to")) {
+        error(p, "\"extract\" needs a place, a group and a slot, as in \"extract index 1 of "
+                 "$users to $first\".");
+        return;
+    }
+    if (!live_type(p, thing, &held)) {
+        return;
+    }
+    if (held != TYPE_THING) {
+        error(p, "\"extract\" gives a thing, but %s is %s.",
+              slot_text(p, thing, name, sizeof name), type_name(held));
+        return;
+    }
+    size_t mark = p->buffer.length;
+    put_text(&p->buffer, "extract ");
+    if (put_place(p, 1, at - 1, "extract", &group)) {
+        put_text(&p->buffer, " to ");
+        put_slot(&p->buffer, thing);
+        put_text(&p->buffer, "\n");
+        borrows_set(&p->borrows, thing, 0); /* the slot's own from here */
+        p->concurrent = true;               /* a loop over the group is checked by name */
     } else {
         p->buffer.length = mark;
     }
@@ -1073,11 +1243,10 @@ static void open_for_each(Phase1 *p, size_t from, size_t to, bool starts)
         return;
     }
     if (item == TYPE_NONE) {
-        if (word_at(p, from, "thing") || word_at(p, from, "things") ||
-            word_at(p, from, "group") || word_at(p, from, "groups")) {
-            not_yet(p, "for each thing");
+        if (word_at(p, from, "group") || word_at(p, from, "groups")) {
+            not_yet(p, "for each group");
         } else {
-            error(p, "\"for each\" goes over text, integers, decimals or booleans.");
+            error(p, "\"for each\" goes over text, integers, decimals, booleans or things.");
         }
         return;
     }
@@ -1249,6 +1418,39 @@ static void statement_release(Phase1 *p, Keyword verb)
     if (!live_type(p, slot, &type)) {
         return;
     }
+    /* The slots that show one of a group's things are freed with the
+     * group (3.19), and .festl says so: each gets a line of its own
+     * before the group's. */
+    size_t start = p->buffer.length;
+    while (start > 0 && p->buffer.data[start - 1] != '\n') {
+        start--;
+    }
+    size_t indent = p->buffer.length - start;
+    bool alone = true; /* nothing but the indent stands before the statement */
+    for (size_t i = start; i < p->buffer.length; i++) {
+        alone = alone && p->buffer.data[i] == ' ';
+    }
+    uint32_t shown;
+    while (type == TYPE_GROUP && borrows_take(&p->borrows, slot, &shown)) {
+        char name[128], group[128];
+        if (types_live(p->types, shown, p->line_number) == NULL) {
+            continue;
+        }
+        if (!alone) {
+            error(p, "%s shows a thing of %s and is freed with it, which takes a line of its "
+                     "own: free the group inside \"start\" and \"end\".",
+                  slot_text(p, shown, name, sizeof name),
+                  slot_text(p, slot, group, sizeof group));
+            return;
+        }
+        put_text(&p->buffer, "free ");
+        put_slot(&p->buffer, shown);
+        put_text(&p->buffer, "\n");
+        for (size_t i = 0; i < indent; i++) {
+            put_text(&p->buffer, " ");
+        }
+    }
+    borrows_set(&p->borrows, slot, 0);
     put_text(&p->buffer, keyword_text(verb));
     put_text(&p->buffer, " ");
     put_slot(&p->buffer, slot);
@@ -1534,6 +1736,9 @@ static bool write_line(Phase1 *p)
     case KW_REMOVE:
         statement_remove(p);
         return false;
+    case KW_EXTRACT:
+        statement_extract(p);
+        return false;
     case KW_STOP_LOOP:
         statement_stop(p);
         return false;
@@ -1748,6 +1953,7 @@ bool transpile_phase1_mapped(const char *file, const char *source, size_t length
         }
         free(labels);
         free(p.open);
+        borrows_free(&p.borrows);
         registry.this_slot = registry.this_index = 0;
         blocks_free(&blocks);
         token_list_free(&tokens);
