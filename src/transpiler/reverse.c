@@ -387,8 +387,18 @@ static void put_property(Reverser *r, uint64_t operand)
 {
     size_t length;
     const char *name = fnb_property_name(r->program, operand, &length);
-    put(&r->output, name, length); /* the loader has checked it is one plain word */
-    put_text(&r->output, " of ");
+    /* The loader has checked the names are plain words. A path is kept
+     * outermost first, and written innermost first: `city of address of`. */
+    size_t end = length;
+    while (end > 0) {
+        size_t start = end;
+        while (start > 0 && name[start - 1] != '.') {
+            start--;
+        }
+        put(&r->output, name + start, end - start);
+        put_text(&r->output, " of ");
+        end = start > 0 ? start - 1 : 0;
+    }
     put_slot(r, operand >> 32);
 }
 
@@ -581,7 +591,21 @@ static void put_statement(Reverser *r, const FnbInstruction *instruction)
         put_read(r, first, opcode == OP_PRINT_GROUP ? FNB_GROUP : FNB_THING);
         return;
     }
-    if (opcode >= OP_SET_PROPERTY + FNB_TEXT && opcode <= OP_SET_PROPERTY + FNB_BOOLEAN) {
+    if (opcode == OP_RESPOND_GROUP || opcode == OP_RESPOND_THING) {
+        put_text(&r->output, "respond with ");
+        put_read(r, first, opcode == OP_RESPOND_GROUP ? FNB_GROUP : FNB_THING);
+        return;
+    }
+    if (opcode == OP_GET_PROPERTY + FNB_THING || opcode == OP_GET_PROPERTY + FNB_GROUP) {
+        put_text(&r->output, "set ");
+        put_slot(r, first);
+        put_text(&r->output, " from get ");
+        put_property(r, fnb_operand(instruction, 1));
+        put_text(&r->output, " as ");
+        put_text(&r->output, type_words((unsigned)(opcode - OP_GET_PROPERTY)));
+        return;
+    }
+    if (opcode >= OP_SET_PROPERTY + FNB_TEXT && opcode <= OP_SET_PROPERTY + FNB_GROUP) {
         unsigned type = (unsigned)(opcode - OP_SET_PROPERTY);
         put_text(&r->output, "set ");
         put_property(r, first);
@@ -589,7 +613,8 @@ static void put_statement(Reverser *r, const FnbInstruction *instruction)
         put_text(&r->output, type_words(type));
         put_text(&r->output, " to ");
         if (type == FNB_TEXT && (instruction->flags & FNB_VALUE_CONSTANT)) {
-            put_text_value(r, instruction, fnb_operand(instruction, 1));
+            /* A property takes its text on one line. */
+            put_literal(r, fnb_operand(instruction, 1), true);
         } else {
             put_value(r, instruction, type, false);
         }
@@ -690,7 +715,10 @@ static void put_statement(Reverser *r, const FnbInstruction *instruction)
         put_set(r, instruction, " from ");
         /* A property is read as the type of the slot it goes into. */
         put_value(r, instruction,
-                  source_of(instruction) == FNB_SOURCE_PROPERTY ? (low & 0xF) : (low >> 4),
+                  source_of(instruction) == FNB_SOURCE_PROPERTY && (low & 0xF) >= FNB_INTEGER &&
+                          (low & 0xF) <= FNB_BOOLEAN
+                      ? (low & 0xF)
+                      : (low >> 4),
                   false);
         return;
     case OP_OPEN_PORT >> 8:

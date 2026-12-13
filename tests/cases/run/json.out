@@ -1,0 +1,28 @@
+{"Name":"Ann","age":42,"ratio":1.5,"ok":true,"address":{"city":"Paris","geo":{"lat":48.85}},"tags":["a","bé\n"],"scores":[1,2.5,3],"empty":[],"items":[{"id":1},{"id":2}],"grid":[[1,2],[3]]}
+Ann
+Paris
+48.85
+no none
+Lyon
+{"city":"Lyon","geo":{"lat":48.85},"zip":"69000"}
+a
+bé
+
+1
+2
+[1,2.5,3]
+[{"id":1},{"id":2}]
+{"city":"Lyon","geo":{"lat":48.85},"zip":"69000"}
+[3,4,5]
+{"inner":{"city":"Lyon","geo":{"lat":48.85},"zip":"69000","label":"home"},"list":[3,4,5]}
+{"city":"Lyon","geo":{"lat":48.85},"zip":"69000","label":"home"}
+Lyon
+{"s":"q\"b\\s/t\tuA😀","big":9223372036854775807,"over":9223372036854776000,"neg":0,"exp":1000,"frac":-2.5,"f":false}
+9223372036854775807
+9223372036854776000
+{"a":[true,false]}
+[true,false]
+no flags
+{"a":[true,false],"numbers":[1]}
+[1,2]
+[1,2,3.5]

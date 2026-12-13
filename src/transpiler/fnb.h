@@ -139,7 +139,8 @@ typedef enum {
     OP_GROUP_INDEX = 0x0E13,    /* operands: the thing's slot, the group, the place */
     OP_GROUP_EXTRACT = 0x0E14,  /* the same operands */
     OP_GROUP_POSITION = 0x0E15, /* operands: an integer slot, the group, the thing's slot */
-    OP_SET_PROPERTY = 0x0E20, /* plus the value's type code, text to boolean */
+    OP_SET_PROPERTY = 0x0E20, /* plus the value's type code: text to boolean, thing, group */
+    OP_GET_PROPERTY = 0x0E40, /* plus thing or group: a slot of that type, then the property */
     OP_HAS_PROPERTY = 0x0E31, /* a condition whose left operand is a property (5.4) */
     OP_IS_EMPTY = 0x0E32,     /* a condition whose left operand is a thing's or a group's slot */
     OP_OPEN_PORT = 0x0D01,
@@ -154,6 +155,8 @@ typedef enum {
     OP_RESPOND_INTEGER = 0x0D14,
     OP_RESPOND_DECIMAL = 0x0D15,
     OP_RESPOND_BOOLEAN = 0x0D16,
+    OP_RESPOND_THING = 0x0D17,
+    OP_RESPOND_GROUP = 0x0D18,
     OP_RESPOND_FILE = 0x0D19,
     OP_RESPOND_STATUS = 0x0D1A
 } Opcode;
@@ -244,7 +247,8 @@ uint64_t fnb_operand(const FnbInstruction *instruction, size_t index);
 const char *fnb_constant_text(const FnbProgram *program, uint64_t packed, size_t *length);
 /* Whether a property can have this name: one word of letters, digits, `_`
  * and `-` that starts with a letter or `_`, and is none of the words a
- * condition or a read is built from. Bytes past ASCII count as letters. */
+ * condition or a read is built from. Bytes past ASCII count as letters. A
+ * path of such names with dots between, outermost first, counts too. */
 bool fnb_property_word(const char *name, size_t length);
 /* The name a property operand carries, once the loader has checked it;
  * the thing's slot is the operand's high half. */

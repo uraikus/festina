@@ -358,7 +358,8 @@ static void literal_mistakes(void)
     literal_fails("assign memory 2 as an integer\nset memory 2 to count of memory 2\n", 2,
                   "\"count of\" needs a group, but memory 2 is an integer.");
     literal_fails(GROUP "set memory 1 to x\n", 2,
-                  "a group takes its items one at a time, with \"add\".");
+                  "a group takes its items one at a time, with \"add\", or is read from JSON "
+                  "text with \"from\".");
     literal_fails(GROUP EACH "add x to memory 1\n", 2,
                   "memory 1 is being looped over, so it can't change here.");
     literal_fails(GROUP EACH "free memory 1\n", 2,
@@ -369,8 +370,7 @@ static void literal_mistakes(void)
                   "memory 1 is being looped over, so it can't change here.");
     literal_fails(GROUP EACH "start\n    without blocking add x to memory 1\nend\n", 3,
                   "memory 1 is being looped over, so it can't change here.");
-    literal_fails(GROUP "on request start\n    respond with get memory 1 as a group\nend\n", 3,
-                  "\"respond with a group\" can't be compiled yet.");
+    compiles(GROUP "on request start\n    respond with get memory 1 as a group\nend\n");
 }
 
 /* ---- Files made by hand, as a hostile one might be ---- */

@@ -483,7 +483,7 @@ static LLVMValueRef source_text(CompilerContext *ctx, unsigned source, uint64_t 
         LLVMValueRef property_length = NULL;
         LLVMValueRef property = property_name(ctx, name, &property_length);
         CALL(ctx, "festrt_thing_get_text", nothing(ctx), thing_of(ctx, name), property,
-             property_length, text);
+             property_length, text, location(ctx));
         if (ctx->temporary_count < sizeof ctx->temporaries / sizeof ctx->temporaries[0]) {
             ctx->temporaries[ctx->temporary_count++] = text;
         }
@@ -892,6 +892,27 @@ static void compile_convert(CompilerContext *ctx, const FnbInstruction *instruct
              storage_of(ctx, slot, FNB_TEXT), location(ctx));
         return;
     }
+    if (source == FNB_THING || source == FNB_GROUP) {
+        /* A thing or a group as text is its JSON (3.21). */
+        Slot *from = slot_of(ctx, fnb_operand(instruction, 1));
+        if (source == FNB_THING) {
+            CALL(ctx, "festkit_json_from_thing", nothing(ctx),
+                 thing_of(ctx, fnb_operand(instruction, 1) << 32),
+                 storage_of(ctx, slot, FNB_TEXT));
+        } else {
+            CALL(ctx, "festkit_json_from_group", nothing(ctx), storage_of(ctx, from, FNB_GROUP),
+                 storage_of(ctx, slot, FNB_TEXT));
+        }
+        return;
+    }
+    if (target == FNB_THING || target == FNB_GROUP) {
+        /* Text read as JSON: an object into a thing, a list into a group. */
+        LLVMValueRef json = value_operand(ctx, instruction, FNB_TEXT, &length);
+        CALL(ctx, target == FNB_THING ? "festkit_json_to_thing" : "festkit_json_to_group",
+             nothing(ctx), json, length, storage_of(ctx, slot, target), location(ctx));
+        release_temporaries(ctx);
+        return;
+    }
     if (source_of(instruction) == FNB_SOURCE_PROPERTY && target != FNB_FILE &&
         target != FNB_TEXT) {
         /* A property knows its own type, so it converts from that and not
@@ -1226,7 +1247,7 @@ static void compile_conditions(CompilerContext *ctx, const FnbInstruction *instr
             LLVMValueRef name_length = NULL;
             LLVMValueRef name = property_name(ctx, property, &name_length);
             holds = CALL(ctx, "festrt_thing_has", ctx->i1, thing_of(ctx, property), name,
-                         name_length);
+                         name_length, location(ctx));
         } else if (comparison == OP_IS_EMPTY) {
             /* A thing with no properties, or a group with no items. */
             Slot *slot = slot_of(ctx, fnb_operand(instruction, i + 1));
@@ -1458,10 +1479,21 @@ static void compile_set_property(CompilerContext *ctx, const FnbInstruction *ins
     unsigned type = (unsigned)(instruction->opcode - OP_SET_PROPERTY);
     LLVMValueRef name_length = NULL, length = NULL;
     LLVMValueRef name = property_name(ctx, property, &name_length);
+    if (type == FNB_THING || type == FNB_GROUP) {
+        /* The property holds the slot's thing with it, or a copy of its group. */
+        uint64_t held = fnb_operand(instruction, 1);
+        CALL(ctx, type == FNB_THING ? "festrt_thing_set_thing" : "festrt_thing_set_group",
+             nothing(ctx), thing_of(ctx, property), name, name_length,
+             type == FNB_THING ? thing_of(ctx, held << 32)
+                               : storage_of(ctx, slot_of(ctx, held), FNB_GROUP),
+             location(ctx));
+        return;
+    }
     LLVMValueRef value = value_operand(ctx, instruction, type, &length);
     LLVMValueRef thing = thing_of(ctx, property);
     if (type == FNB_TEXT) {
-        CALL(ctx, "festrt_thing_set_text", nothing(ctx), thing, name, name_length, value, length);
+        CALL(ctx, "festrt_thing_set_text", nothing(ctx), thing, name, name_length, value, length,
+             location(ctx));
         release_temporaries(ctx);
         return;
     }
@@ -1471,7 +1503,20 @@ static void compile_set_property(CompilerContext *ctx, const FnbInstruction *ins
         value = LLVMBuildZExt(ctx->builder, value, ctx->i64, "");
     }
     CALL(ctx, "festrt_thing_set_bits", nothing(ctx), thing, name, name_length,
-         LLVMConstInt(ctx->i32, type, 0), value);
+         LLVMConstInt(ctx->i32, type, 0), value, location(ctx));
+}
+
+/* GET_PROPERTY_THING and GET_PROPERTY_GROUP: a slot, then the property. */
+static void compile_get_property(CompilerContext *ctx, const FnbInstruction *instruction)
+{
+    unsigned type = (unsigned)(instruction->opcode - OP_GET_PROPERTY);
+    Slot *slot = slot_of(ctx, fnb_operand(instruction, 0));
+    uint64_t property = fnb_operand(instruction, 1);
+    LLVMValueRef name_length = NULL;
+    LLVMValueRef name = property_name(ctx, property, &name_length);
+    CALL(ctx, type == FNB_THING ? "festkit_json_get_thing" : "festkit_json_get_group",
+         nothing(ctx), thing_of(ctx, property), name, name_length, storage_of(ctx, slot, type),
+         location(ctx));
 }
 
 static void compile_print_group(CompilerContext *ctx, const FnbInstruction *instruction)
@@ -1546,6 +1591,23 @@ static void compile_respond(CompilerContext *ctx, const FnbInstruction *instruct
     unsigned twin = instruction->opcode - OP_RESPOND_FROM_PRINT;
     uint64_t first = fnb_operand(instruction, 0);
     LLVMValueRef length = NULL, data, made = NULL;
+    if (twin == OP_PRINT_THING || twin == OP_PRINT_GROUP) {
+        /* A thing or a group goes out as JSON, and says so (3.21). */
+        made = temporary_text(ctx);
+        if (twin == OP_PRINT_THING) {
+            CALL(ctx, "festkit_json_from_thing", nothing(ctx), thing_of(ctx, first << 32), made);
+        } else {
+            CALL(ctx, "festkit_json_from_group", nothing(ctx),
+                 storage_of(ctx, slot_of(ctx, first), FNB_GROUP), made);
+        }
+        LLVMValueRef data_at = LLVMBuildStructGEP2(ctx->builder, ctx->text, made, 0, "");
+        LLVMValueRef length_at = LLVMBuildStructGEP2(ctx->builder, ctx->text, made, 1, "");
+        CALL(ctx, "festkit_http_respond_json", nothing(ctx), runtime_of(ctx),
+             LLVMBuildLoad2(ctx->builder, ctx->ptr, data_at, ""),
+             LLVMBuildLoad2(ctx->builder, ctx->i64, length_at, ""));
+        CALL(ctx, "festrt_text_free", nothing(ctx), made);
+        return;
+    }
     if (twin == OP_PRINT_TEXT_CONSTANT) {
         data = constant_text(ctx, first, &length);
     } else if (twin == OP_PRINT_TEXT && (instruction->flags & FNB_VALUE_SOURCE_MASK)) {
@@ -1924,7 +1986,7 @@ static void compile_end(CompilerContext *ctx, const FnbInstruction *instruction)
 }
 
 /* The dispatch table: indexed by opcode, as specification.md 6.1 asks. */
-#define TABLE_SIZE 0x0E25
+#define TABLE_SIZE 0x0E48
 
 static const InstructionHandler instruction_table[TABLE_SIZE] = {
     [OP_MEMORY_ASSIGN + FNB_TEXT] = compile_assign,
@@ -1939,6 +2001,16 @@ static const InstructionHandler instruction_table[TABLE_SIZE] = {
     [OP_SET_PROPERTY + FNB_INTEGER] = compile_set_property,
     [OP_SET_PROPERTY + FNB_DECIMAL] = compile_set_property,
     [OP_SET_PROPERTY + FNB_BOOLEAN] = compile_set_property,
+    [OP_SET_PROPERTY + FNB_THING] = compile_set_property,
+    [OP_SET_PROPERTY + FNB_GROUP] = compile_set_property,
+    [OP_GET_PROPERTY + FNB_THING] = compile_get_property,
+    [OP_GET_PROPERTY + FNB_GROUP] = compile_get_property,
+    [OP_CONVERT_PAIR(FNB_TEXT, FNB_THING)] = compile_convert,
+    [OP_CONVERT_PAIR(FNB_TEXT, FNB_GROUP)] = compile_convert,
+    [OP_CONVERT_PAIR(FNB_THING, FNB_TEXT)] = compile_convert,
+    [OP_CONVERT_PAIR(FNB_GROUP, FNB_TEXT)] = compile_convert,
+    [OP_RESPOND_THING] = compile_respond,
+    [OP_RESPOND_GROUP] = compile_respond,
     [OP_FOR_EACH] = compile_for_each,
     [OP_STOP_LOOP] = compile_stop_loop,
     [OP_GROUP_ADD + FNB_TEXT] = compile_group_add,

@@ -1193,6 +1193,39 @@ Asked for: "continue", after #427 named groups of things as the next part of the
 
 **Not covered.** A group of things too large for memory.
 
+429. READING AND WRITING JSON, AND THINGS INSIDE THINGS
+
+Asked for: "Continue on", after #428 named reading and writing JSON as the next part of the databases step.
+
+**Built.**
+
+- `set $user from $text` reads a JSON object into a thing, and `set $users from $text` a JSON array into a group. The text is a text slot, a property, `the body` or another value from the request or the environment, or JSON written on the line.
+- `set $text from $user` and `from $users` write the JSON that `print` writes.
+- `respond with $user` and `respond with $users` send JSON, as `application/json` unless the program set a content type.
+- A property can hold a thing or a group: `set home of $user from $address`, `set tags of $user from $tags`, and back out with `set $address from home of $user` and `set $tags from tags of $user`.
+- `city of address of $user` reads a property of a property, to any depth, and `set city of address of $user to Lyon` sets one.
+
+**How it sits in FNB.** Reading and writing JSON are four more CONVERT opcodes, so they take their text the way every conversion from text does, sources included. A property of a property needed no new form: the name a property operand carries became a path, `address.city`, which the runtime walks.
+
+**Readings I took, for the owner to confirm.**
+
+- A slot filled from a property that holds a thing shows that thing, as `index … of` shows a group's: change it through the slot and the outer thing changes. A group comes out, and goes in, as a copy, because a group is not counted the way a thing is. So `add` to the slot's group afterwards does not change the thing; the program sets the property again.
+- A property that holds text is read as JSON when it goes into a thing or a group slot. That is what lets `set $user from body of $reply` work, and it means the same line reads a nested thing or parses text, by what the property holds when the program runs.
+- `[1, 2.5]` is a group of decimals. The specification says a group holds one type and a mixed array fails; I read a whole number and a number with a fraction as one type, numbers, since JSON itself has only the one.
+- An array read into a group slot must hold what the slot's group was assigned with. `[1.5]` into a group of integers fails.
+- A missing name on the way, as in `city of address of $user` with no address, reads as empty, like any missing property. A name on the way that holds text or a number fails while running, and so does setting through a missing one. I did not make `set` build the way as it goes.
+- A property that holds a thing or a group can't be read as text, so `print address of $user` fails while running and asks for a slot of its own type. Printing it as JSON would be the friendlier answer; it needs the json kit to be linked for any program that prints a property, since what the property holds is only known when the program runs.
+- A thing can't hold itself, directly or through what it holds. That fails while running, because only then is it known.
+- A JSON key that is no property name, such as `first name` or `and`, is kept and written back, and can't be read by name.
+- The same key twice keeps the later value. Two keys that differ only in case are both kept, and reading either fails, as the specification says.
+- JSON nested more than 200 deep fails to read, and things and groups nested more than 1,000 deep stop the program wherever the runtime walks them, instead of running out of stack.
+
+**Left for later:** `write` and `append` of a thing or a group to a file, `request … with` a thing, `for each` over a group that sits inside a thing without copying it out, `index … of` on such a group, and `$user has city of address`.
+
+**What a server does with bad JSON.** A request body that isn't JSON stops the program, as the specification says a failed conversion does. For a server that is the wrong outcome, and nothing in the language can catch it until `attempt` is built. It is the first thing error handling should cover, and todo.md says so.
+
+**Found by the checks.** A file whose bytes were changed could set a property to text with a line break, which the loader accepts and .festl can't spell; the reverser now says so instead of writing a file that doesn't compile.
+
 ## Questions settled while the specification was drafted
 
 Every question raised during drafting, by topic, with where its answer lives in specification.md.

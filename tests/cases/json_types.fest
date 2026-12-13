@@ -1,0 +1,10 @@
+assign $user as a thing
+assign $tags as a group of text
+assign $text as text
+assign $n as an integer
+assign $f as a file
+set $user to $text
+set $tags to $text
+set $user from $n
+set $tags from $user
+set $n from $user

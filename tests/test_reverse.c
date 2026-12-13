@@ -379,8 +379,26 @@ static void unwritable(const char *text, size_t length, int as_path)
               "app.fnb, instruction 1: its text can't be written in .festl.");
 }
 
+/* A property takes its text on one line, so text with a line break in
+ * it is not something .festl can set one to. */
+static void unwritable_property(void)
+{
+    uint64_t operands[2];
+    fnb_writer_init(&writer);
+    operands[0] = 1;
+    fnb_emit(&writer, OP_MEMORY_ASSIGN + FNB_THING, 0, operands, 1);
+    operands[0] = fnb_property(&writer, 1, "note", 4);
+    operands[1] = fnb_text(&writer, "one\ntwo", 7);
+    fnb_emit(&writer, OP_SET_PROPERTY + FNB_TEXT, FNB_VALUE_CONSTANT, operands, 2);
+    load_and_reverse(1);
+    CHECK(festl == NULL && diagnostics.count == 1);
+    CHECK_STR(diagnostics.count == 1 ? diagnostics.items[0] : "",
+              "app.fnb, instruction 1: its text can't be written in .festl.");
+}
+
 static void text_festl_cannot_write(void)
 {
+    unwritable_property();
     unwritable("first\nend quote", 15, 0);     /* a line that would close the quote */
     unwritable("first\n  End   Quote  ", 21, 0);
     unwritable("first\r\nsecond", 13, 0);      /* a carriage return a line would lose */

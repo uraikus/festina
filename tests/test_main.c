@@ -21,6 +21,7 @@ int main(void)
     test_http();
     test_groups();
     test_things();
+    test_json();
     printf("%d checks, %d failed\n", check_count, check_failures);
     return check_failures == 0 ? 0 : 1;
 }

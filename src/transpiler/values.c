@@ -160,12 +160,36 @@ const char *item_type_word(SlotType type)
 bool is_property_read(const char *line, const Token *tokens, size_t from, size_t to,
                       size_t *slot_from)
 {
-    if (to < from + 3 || tokens[from].kind != TOKEN_WORD || token_is(line, &tokens[from], "memory") ||
-        !token_is(line, &tokens[from + 1], "of")) {
+    size_t at = from;
+    while (at + 2 < to && tokens[at].kind == TOKEN_WORD &&
+           !token_is(line, &tokens[at], "memory") && token_is(line, &tokens[at + 1], "of")) {
+        at += 2;
+    }
+    if (at == from) {
         return false;
     }
-    *slot_from = from + 2;
+    *slot_from = at;
     return true;
+}
+
+size_t property_path(const char *line, const Token *tokens, size_t from, size_t slot_from,
+                     char path[256])
+{
+    size_t length = 0;
+    for (size_t at = slot_from; at >= from + 2; at -= 2) {
+        const Token *name = &tokens[at - 2];
+        if (!fnb_property_word(line + name->start, name->length) ||
+            memchr(line + name->start, '.', name->length) != NULL ||
+            length + name->length + 1 > 255) {
+            return 0;
+        }
+        if (length > 0) {
+            path[length++] = '.';
+        }
+        memcpy(path + length, line + name->start, name->length);
+        length += name->length;
+    }
+    return length;
 }
 
 bool is_env_read(const char *line, const Token *tokens, size_t from, size_t to)

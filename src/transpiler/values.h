@@ -75,11 +75,20 @@ typedef enum {
 ConditionResult next_condition(const char *line, const Token *tokens, size_t *at, size_t to,
                                ConditionTerm *term);
 
-/* True when tokens[from..to) read a property, as `<name> of <slot>` does
- * in .fest: one word that is no slot, `of`, and then at least one token.
- * `*slot_from` is where the slot starts. */
+/* True when tokens[from..to) read a property, as `<name> of <slot>` does:
+ * one word that is no slot, `of`, and then at least one token. The names
+ * may go on, as in `city of address of $user`, which reads a property of
+ * a property. `*slot_from` is where the slot starts. */
 bool is_property_read(const char *line, const Token *tokens, size_t from, size_t to,
                       size_t *slot_from);
+
+/* The path of the property whose names are tokens[from], tokens[from + 2]
+ * and so on up to `slot_from`, as FNB keeps it: outermost first, with dots
+ * between, so `city of address of` gives `address.city`. Returns its
+ * length, or 0 when a name is no word a property can have or the path
+ * passes 255 bytes. */
+size_t property_path(const char *line, const Token *tokens, size_t from, size_t slot_from,
+                     char path[256]);
 
 /* True when tokens[from..to) are `get <name> from env`, with a one-word name. */
 bool is_env_read(const char *line, const Token *tokens, size_t from, size_t to);

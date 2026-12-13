@@ -1,0 +1,90 @@
+comment Reading JSON into things and groups, changing them, and writing them out.
+assign $text as text
+set $text to block quote
+    {"Name": "Ann", "age": 42, "ratio": 1.5, "ok": true, "none": null,
+     "address": {"city": "Paris", "geo": {"lat": 48.85}},
+     "tags": ["a", "bé\n"], "scores": [1, 2.5, 3], "empty": [],
+     "items": [{"id": 1}, {"id": 2}], "grid": [[1, 2], [3]]}
+end quote
+assign $user as a thing
+set $user from $text
+print $user
+print name of $user
+print city of address of $user
+print lat of geo of address of $user
+if $user has none then print has none
+else print no none
+assign $addr as a thing
+set $addr from address of $user
+set city of $addr to Lyon
+print city of address of $user
+set zip of address of $user to '69000'
+print $addr
+assign $tags as a group of text
+set $tags from tags of $user
+for each text in $tags do print this
+assign $items as a group of things
+set $items from items of $user
+for each thing in $items do print this id
+assign $scores as a group of decimals
+set $scores from scores of $user
+print $scores
+assign $out as text
+set $out from $items
+print $out
+set $out from $addr
+print $out
+assign $list as a group of integers
+set $list from '[3, 4, 5]'
+print $list
+assign $box as a thing
+set inner of $box from $addr
+set list of $box from $list
+set label of inner of $box to home
+print $box
+print $addr
+assign $again as a thing
+set $again from $out
+print city of $again
+
+comment Escapes, numbers, and spaces between the parts.
+assign $odd as a thing
+set $text to block quote
+      { "s" : "q\"b\\s\/t\tuA😀" ,
+        "big" : 9223372036854775807 , "over" : 9223372036854775808 ,
+        "neg" : -0 , "exp" : 1e3 , "frac" : -2.50 , "f" : false }
+end quote
+set $odd from $text
+print $odd
+assign $whole as an integer
+set $whole from big of $odd
+print $whole
+assign $part as a decimal
+set $part from over of $odd
+print $part
+
+comment A property that holds JSON text is read as JSON.
+set raw of $odd to '{"a": [true, false]}'
+assign $inner as a thing
+set $inner from raw of $odd
+print $inner
+assign $flags as a group of booleans
+set $flags from a of $inner
+print $flags
+set $flags from missing of $inner
+if $flags is empty then print no flags
+
+comment A group copied into a thing is the thing's own.
+assign $own as a group of integers
+add 1 to $own
+set numbers of $inner from $own
+add 2 to $own
+print $inner
+print $own
+
+comment Whole numbers go into a group of decimals.
+assign $mixed as a group of decimals
+set $mixed from '[1, 2, 3.5]'
+print $mixed
+clear $user
+clear $inner

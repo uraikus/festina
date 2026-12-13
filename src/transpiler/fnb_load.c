@@ -28,6 +28,7 @@ typedef enum {
     FORM_NAME_VALUE,    /* a name as a text constant, then a text value */
     FORM_FOR_EACH,      /* a group, then the slots the loop gives the item and its index */
     FORM_PROPERTY,      /* a property of a thing, then the value it takes */
+    FORM_SLOT_PROPERTY, /* a slot, then the property it is filled from */
     FORM_PLACE,         /* a thing's slot, a group of things, and a place in it */
     FORM_POSITION,      /* an integer slot, a group of things, and a thing's slot */
     FORM_LOOP           /* the index of a WHILE or FOR_EACH instruction */
@@ -169,6 +170,22 @@ static const OpcodeInfo opcodes[] = {
      FNB_DECIMAL, CONSTANT, 0},
     {OP_SET_PROPERTY + FNB_BOOLEAN, "SET_PROPERTY_BOOLEAN", FORM_PROPERTY, FNB_THING,
      FNB_BOOLEAN, CONSTANT, 0},
+    {OP_SET_PROPERTY + FNB_THING, "SET_PROPERTY_THING", FORM_PROPERTY, FNB_THING, FNB_THING, 0,
+     0},
+    {OP_SET_PROPERTY + FNB_GROUP, "SET_PROPERTY_GROUP", FORM_PROPERTY, FNB_THING, FNB_GROUP, 0,
+     0},
+    {OP_GET_PROPERTY + FNB_THING, "GET_PROPERTY_THING", FORM_SLOT_PROPERTY, FNB_THING, 0, 0, 0},
+    {OP_GET_PROPERTY + FNB_GROUP, "GET_PROPERTY_GROUP", FORM_SLOT_PROPERTY, FNB_GROUP, 0, 0, 0},
+    {OP_CONVERT_PAIR(FNB_TEXT, FNB_THING), "CONVERT_TEXT_TO_THING", FORM_SLOT_VALUE, FNB_THING,
+     FNB_TEXT, CONSTANT | ENV, 0},
+    {OP_CONVERT_PAIR(FNB_TEXT, FNB_GROUP), "CONVERT_TEXT_TO_GROUP", FORM_SLOT_VALUE, FNB_GROUP,
+     FNB_TEXT, CONSTANT | ENV, 0},
+    {OP_CONVERT_PAIR(FNB_THING, FNB_TEXT), "CONVERT_THING_TO_TEXT", FORM_SLOT_VALUE, FNB_TEXT,
+     FNB_THING, 0, 0},
+    {OP_CONVERT_PAIR(FNB_GROUP, FNB_TEXT), "CONVERT_GROUP_TO_TEXT", FORM_SLOT_VALUE, FNB_TEXT,
+     FNB_GROUP, 0, 0},
+    {OP_RESPOND_THING, "RESPOND_THING", FORM_SLOT, FNB_THING, 0, 0, 0},
+    {OP_RESPOND_GROUP, "RESPOND_GROUP", FORM_SLOT, FNB_GROUP, 0, 0, 0},
 
     {OP_NONBLOCKING, "NONBLOCKING", FORM_NONE, 0, 0, 0, 0},
     {OP_WAIT, "WAIT", FORM_WAIT, 0, 0, 0, 0},
@@ -263,6 +280,12 @@ void fnb_slot_uses(uint16_t opcode, uint16_t flags, const uint64_t *operands, si
     case FORM_NUMBER:
         if (!named && !(flags & CONSTANT)) {
             visit(context, (uint32_t)operands[0], FNB_USE_READ);
+        }
+        break;
+    case FORM_SLOT_PROPERTY:
+        if (count == 2) {
+            visit(context, (uint32_t)operands[0], FNB_USE_WRITE);
+            visit(context, (uint32_t)(operands[1] >> 32), FNB_USE_READ);
         }
         break;
     case FORM_PLACE:
@@ -385,6 +408,13 @@ bool fnb_property_word(const char *name, size_t length)
                                         "memory", "of", "has", "as", "to", "from"};
     if (length == 0 || length > 255) {
         return false;
+    }
+    /* A path is words with dots between, each a name of its own. */
+    const char *dot = memchr(name, '.', length);
+    if (dot != NULL) {
+        size_t first = (size_t)(dot - name);
+        return fnb_property_word(name, first) &&
+               fnb_property_word(dot + 1, length - first - 1);
     }
     for (size_t i = 0; i < length; i++) {
         unsigned char c = (unsigned char)name[i];
@@ -1050,6 +1080,7 @@ static bool check_operands(Loader *l)
         counted = count == 3;
         break;
     case FORM_PROPERTY:
+    case FORM_SLOT_PROPERTY:
         counted = count == 2;
         break;
     case FORM_PLACE:
@@ -1215,6 +1246,13 @@ static bool check_operands(Loader *l)
     uint64_t operand = fnb_operand(&instruction, 0);
     uint32_t slot;
     FlowState state;
+    if (l->info->form == FORM_SLOT_PROPERTY) {
+        /* A thing's or a group's slot, filled from a property; a group
+         * that a loop is going over doesn't change. */
+        return typed_slot(l, operand, l->info->target, &slot) &&
+               (l->info->target != FNB_GROUP || not_looped_over(l, slot)) &&
+               property_operand(l, fnb_operand(&instruction, 1));
+    }
     if (l->info->form == FORM_PLACE || l->info->form == FORM_POSITION) {
         /* A thing and a group of things; with them, a place in the group,
          * or the integer slot that takes the thing's position. */
@@ -1264,6 +1302,7 @@ static bool check_operands(Loader *l)
         }
         return typed_slot(l, operand, l->info->target, &slot) &&
                ((opcode & 0xFF00) != OP_GROUP_ADD || group_takes(l, slot)) &&
+               (opcode != OP_CONVERT_PAIR(FNB_TEXT, FNB_GROUP) || not_looped_over(l, slot)) &&
                source_operand(l, source, fnb_operand(&instruction, 1));
     }
     switch (l->info->form) {
@@ -1318,6 +1357,9 @@ static bool check_operands(Loader *l)
         if ((opcode & 0xFF00) == OP_GROUP_ADD && opcode != OP_GROUP_COUNT &&
             !group_takes(l, slot)) {
             return false;
+        }
+        if (opcode == OP_CONVERT_PAIR(FNB_TEXT, FNB_GROUP) && !not_looped_over(l, slot)) {
+            return false; /* reading a list into a group changes it */
         }
         if (flags & CONSTANT) {
             return constant(l, fnb_operand(&instruction, 1), l->info->value);

@@ -231,12 +231,39 @@ static bool put_literal(Phase1 *p, size_t from, size_t to)
 /* Whether tokens[at] can name a property; reports it when not. */
 static bool property_word(Phase1 *p, size_t at)
 {
-    if (fnb_property_word(p->line + p->tokens[at].start, p->tokens[at].length)) {
+    if (fnb_property_word(p->line + p->tokens[at].start, p->tokens[at].length) &&
+        memchr(p->line + p->tokens[at].start, '.', p->tokens[at].length) == NULL) {
         return true;
     }
     error(p, "a property's name is one word of letters, digits, \"_\" and \"-\", and not a "
              "word that conditions use, such as \"and\".");
     return false;
+}
+
+/* Whether the names in tokens[from..end), with `of` after each, make a
+ * path a property can have; reports it when not. */
+static bool property_names(Phase1 *p, size_t from, size_t end)
+{
+    char path[256];
+    for (size_t at = from; at < end; at += 2) {
+        if (!property_word(p, at)) {
+            return false;
+        }
+    }
+    if (property_path(p->line, p->tokens, from, end, path) == 0) {
+        error(p, "the names of a property of a property are 255 bytes at most together.");
+        return false;
+    }
+    return true;
+}
+
+/* Writes those names as .festl has them: `city of address of `. */
+static void put_names(Phase1 *p, size_t from, size_t end)
+{
+    for (size_t at = from; at < end; at += 2) {
+        put(&p->buffer, p->line + p->tokens[at].start, p->tokens[at].length);
+        put_text(&p->buffer, " of ");
+    }
 }
 
 /* A read of the property tokens[from] names on the thing in `slot`, as
@@ -245,7 +272,8 @@ static bool put_property(Phase1 *p, uint32_t slot, size_t from, SlotType type)
 {
     SlotType held;
     char name[128];
-    if (word_at(p, from, "this") && !word_at(p, from + 1, "of")) {
+    bool on_item = word_at(p, from, "this") && !word_at(p, from + 1, "of");
+    if (on_item) {
         from++; /* `this <name>`, on a loop's item */
     }
     if (!live_type(p, slot, &held)) {
@@ -260,12 +288,16 @@ static bool put_property(Phase1 *p, uint32_t slot, size_t from, SlotType type)
               slot_text(p, slot, name, sizeof name), type_name(held));
         return false;
     }
-    if (!property_word(p, from)) {
+    /* One name, or the names of a property of a property. */
+    size_t end = from + 2;
+    if (!on_item) {
+        is_property_read(p->line, p->tokens, from, p->count, &end);
+    }
+    if (!property_names(p, from, end)) {
         return false;
     }
     put_text(&p->buffer, "get ");
-    put(&p->buffer, p->line + p->tokens[from].start, p->tokens[from].length);
-    put_text(&p->buffer, " of ");
+    put_names(p, from, end);
     put_slot(&p->buffer, slot);
     put_text(&p->buffer, " as ");
     put_text(&p->buffer, type_name(type));
@@ -471,7 +503,7 @@ static void statement_set_property(Phase1 *p)
               slot_text(p, thing, name, sizeof name), type_name(held));
         return;
     }
-    if (!property_word(p, 1)) {
+    if (!property_names(p, 1, thing_at)) {
         return;
     }
     ValueShape shape = value_shape(p->registry, p->line, p->tokens, connector + 1, p->count,
@@ -481,13 +513,10 @@ static void statement_set_property(Phase1 *p)
         if (!live_type(p, source, &type)) {
             return;
         }
-        if (!is_plain(type)) {
-            if (type == TYPE_THING || type == TYPE_GROUP) {
-                not_yet(p, "a thing or a group as a property");
-            } else {
-                error(p, "a property holds text, a number or a boolean, but %s is %s.",
-                      slot_text(p, source, name, sizeof name), type_name(type));
-            }
+        if (!is_plain(type) && type != TYPE_THING && type != TYPE_GROUP) {
+            error(p, "a property holds text, a number, a boolean, a thing or a group, but %s "
+                     "is %s.",
+                  slot_text(p, source, name, sizeof name), type_name(type));
             return;
         }
         break;
@@ -515,8 +544,7 @@ static void statement_set_property(Phase1 *p)
     }
     size_t mark = p->buffer.length;
     put_text(&p->buffer, "set ");
-    put(&p->buffer, p->line + p->tokens[1].start, p->tokens[1].length);
-    put_text(&p->buffer, " of ");
+    put_names(p, 1, thing_at);
     put_slot(&p->buffer, thing);
     put_text(&p->buffer, " as ");
     put_text(&p->buffer, type_name(type));
@@ -648,14 +676,26 @@ static bool statement_set(Phase1 *p)
         value_not_yet(p, connector + 1);
         return false;
     }
-    if (type == TYPE_THING) {
-        error(p, "a thing takes its properties one at a time, as in \"set name of $user to "
-                 "Bob\", or comes from \"index … of\" a group.");
-        return false;
-    }
-    if (type == TYPE_GROUP) {
-        error(p, "a group takes its items one at a time, with \"add\".");
-        return false;
+    if (type == TYPE_THING || type == TYPE_GROUP) {
+        /* A thing or a group is read from JSON text with `from`, or from a
+         * property that holds one (3.21). */
+        SlotType given = TYPE_TEXT;
+        bool reads = from && (shape == SHAPE_TEXT || shape == SHAPE_ENV ||
+                              shape == SHAPE_PROPERTY ||
+                              (shape == SHAPE_SLOT && live_type(p, source, &given) &&
+                               given == TYPE_TEXT));
+        if (!reads && type == TYPE_THING) {
+            error(p, "a thing takes its properties one at a time, as in \"set name of $user to "
+                     "Bob\", comes from \"index … of\" a group, or is read from JSON text with "
+                     "\"from\".");
+            return false;
+        }
+        if (!reads) {
+            error(p, "a group takes its items one at a time, with \"add\", or is read from "
+                     "JSON text with \"from\".");
+            return false;
+        }
+        p->concurrent = p->concurrent || type == TYPE_GROUP; /* a loop over it is checked */
     }
     if (shape == SHAPE_INPUT && type == TYPE_FILE) {
         error(p, "input can't go into a file slot. Read it into text first.");
@@ -665,8 +705,9 @@ static bool statement_set(Phase1 *p)
         /* A property is read as the slot's type, and converted when the
          * program runs (3.19). */
         char name[128];
-        if (!is_plain(type)) {
-            error(p, "a property is read into text, a number or a boolean, but %s is %s.",
+        if (!is_plain(type) && type != TYPE_THING && type != TYPE_GROUP) {
+            error(p, "a property is read into text, a number, a boolean, a thing or a group, "
+                     "but %s is %s.",
                   slot_text(p, slot, name, sizeof name), type_name(type));
             return false;
         }
@@ -745,12 +786,6 @@ static bool statement_show(Phase1 *p, const char *words, size_t at)
     }
     if (shape == SHAPE_SLOT) {
         const SlotDefinition *definition = types_live(p->types, slot, p->line_number);
-        if (at != 1 && definition != NULL &&
-            (definition->type == TYPE_THING || definition->type == TYPE_GROUP)) {
-            not_yet(p, definition->type == TYPE_THING ? "respond with a thing"
-                                                      : "respond with a group");
-            return false;
-        }
         if (definition != NULL && definition->type == TYPE_FILE) {
             char name[128];
             error(p,

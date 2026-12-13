@@ -61,7 +61,10 @@
     F(festrt_thing_get_integer) F(festrt_thing_get_decimal) F(festrt_thing_get_boolean)  \
     F(festrt_thing_has) F(festrt_thing_empty) F(festkit_json_print_thing)               \
     F(festrt_thing_compare_number) F(festrt_group_add_thing) F(festrt_group_index)       \
-    F(festrt_group_extract) F(festrt_group_position)
+    F(festrt_group_extract) F(festrt_group_position) F(festrt_thing_set_thing)           \
+    F(festrt_thing_set_group) F(festkit_json_get_thing) F(festkit_json_get_group)        \
+    F(festkit_json_to_thing) F(festkit_json_to_group) F(festkit_json_from_thing)         \
+    F(festkit_json_from_group) F(festkit_http_respond_json)
 
 static char *copy_text(const char *text)
 {
@@ -452,7 +455,13 @@ bool compile_executable(const FnbProgram *program, const size_t *lines, const ch
     for (size_t i = 0; i < program->instruction_count; i++) {
         unsigned opcode = fnb_instruction(program, i).opcode;
         needed[0] = needed[0] || (opcode >> 8) == (OP_OPEN_PORT >> 8);
-        needed[1] = needed[1] || opcode == OP_PRINT_GROUP || opcode == OP_PRINT_THING;
+        needed[1] = needed[1] || opcode == OP_PRINT_GROUP || opcode == OP_PRINT_THING ||
+                    opcode == OP_RESPOND_THING || opcode == OP_RESPOND_GROUP ||
+                    (opcode & 0xFFF0) == OP_GET_PROPERTY ||
+                    opcode == OP_CONVERT_PAIR(FNB_TEXT, FNB_THING) ||
+                    opcode == OP_CONVERT_PAIR(FNB_TEXT, FNB_GROUP) ||
+                    opcode == OP_CONVERT_PAIR(FNB_THING, FNB_TEXT) ||
+                    opcode == OP_CONVERT_PAIR(FNB_GROUP, FNB_TEXT);
     }
     char *kits[KIT_COUNT];
     size_t kit_count = 0;

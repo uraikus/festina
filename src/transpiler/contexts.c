@@ -583,6 +583,8 @@ void contexts_instruction(Contexts *c, size_t index, uint16_t opcode, uint16_t f
     case OP_RESPOND_INTEGER:
     case OP_RESPOND_DECIMAL:
     case OP_RESPOND_BOOLEAN:
+    case OP_RESPOND_THING:
+    case OP_RESPOND_GROUP:
     case OP_RESPOND_FILE:
     case OP_RESPOND_STATUS:
         answer(c, true);

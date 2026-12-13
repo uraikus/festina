@@ -670,7 +670,18 @@ if $user has email then print email of $user
 
 A property named `count` is read like any other; `count of` a group is the group's count, and the slot's type tells them apart.
 
-**Nesting.** A property can hold a thing or a group, and a group can hold things or groups, so data read from JSON keeps its shape: `city of address of $user` reads a property of a property (3.21).
+**Nesting.** A property can hold a thing or a group, and a group can hold things or groups, so data read from JSON keeps its shape: `city of address of $user` reads a property of a property (3.21), and `set city of address of $user to Lyon` sets one. A name on the way that is missing makes the whole read missing, so it reads as empty; one that holds anything but a thing fails while running, and so does setting through a name that is missing.
+
+```
+assign $address as a thing
+set $address from address of $user
+set home of $user from $address
+assign $tags as a group of text
+set $tags from tags of $user
+set tags of $user from $tags
+```
+
+`set <thing> from <name> of <thing>` makes the slot show the thing the property holds, as `index … of` does for a group's thing, and a missing property gives an empty thing. `set <group> from <name> of <thing>` fills the group with a copy of the group the property holds, which must hold the type the slot's group does; whole numbers go into a group of decimals, and a missing property leaves the group empty. A property that holds text is read as JSON in both. Going the other way, `set <name> of <thing> from <slot>` makes the property hold the slot's thing, which the slot still shows, or a copy of the slot's group. A thing can't come to hold itself, directly or through what it holds; that fails while running. A property that holds a thing or a group has no text of its own, so reading it where text or a number is wanted fails while running.
 
 From a database, integer columns become integers, real and numeric columns become decimals, booleans stay booleans, and every other type, dates included, becomes text. A NULL leaves the property missing.
 
@@ -798,10 +809,12 @@ set $reply from request post https://api.example.com/users with $user
 ```
 
 - **Mapping.** An object becomes a thing and an array becomes a group. A string becomes text, and `true` and `false` become booleans. A number becomes an integer when it is whole and fits in 64 bits, and a decimal otherwise. Things and groups nest, so `city of address of $user` works.
+- **Which text.** The text after `from` is a text slot, a property, a value from the request or the environment such as `the body`, or JSON written on the line. A thing is read from an object and a group from an array; the other way round fails.
 - **null.** Festina has no null, so a null property is left out and reads as empty, like any missing property. A null inside an array fails, since a group has no gaps.
-- **Failures.** A group holds one type, so an array of mixed types fails to convert, and so does text that isn't JSON. Both stop the program, like other failed conversions.
+- **Failures.** A group holds one type, so an array of mixed types fails to convert, and so does text that isn't JSON. Both stop the program, like other failed conversions, and the message says what is wrong and where: `can't read this text as JSON: a list holds a whole number among text, and a group holds one type, at character 31.` An array read into a group slot must hold the type the group was assigned with. Whole numbers and numbers with a fraction in one array are not mixed types: the array becomes a group of decimals. JSON nested more than 200 deep fails.
 - **Sending.** A thing or group given to `with` or to `respond with` goes out as JSON, with `content-type: application/json` unless that header was set. Converting one to text with `from` writes the same JSON, with properties in the order they were first set.
-- **Key case.** JSON keys keep their spelling, but reading ignores case, as everywhere in Festina, so `name of $user` finds `Name`. When two keys differ only in case, reading either fails, and the message names both.
+- **Key case.** JSON keys keep their spelling, but reading ignores case, as everywhere in Festina, so `name of $user` finds `Name`. When two keys differ only in case, reading either fails, and the message names both. The same key twice keeps the later value.
+- **Keys that are no property names.** A key can be any text, such as `first name` or `and`. It is kept and written back out, but a program can only read the keys that are names a property can have (3.19).
 
 ### 3.22 Error handling
 
@@ -1399,7 +1412,7 @@ This is the master list of FNB opcodes; the dispatch table and every example fol
 | Environment | 0x0B | ENV\_HAS 1 |
 | Concurrency | 0x0C | NONBLOCKING 1, WAIT 2, LOCK 3, UNLOCK 4 |
 | Network | 0x0D | OPEN\_PORT 0x01, ON\_REQUEST 0x02, SET\_STATUS 0x05, SET\_HEADER 0x06; RESPOND\_TEXT 0x11, RESPOND\_TEXT\_CONSTANT 0x12, RESPOND\_TEXT\_PARTS 0x13, RESPOND\_INTEGER 0x14, RESPOND\_DECIMAL 0x15 and RESPOND\_BOOLEAN 0x16, each 0x0910 above the PRINT opcode for the same value; RESPOND\_FILE 0x19, RESPOND\_STATUS 0x1A; ON\_ROUTE 0x03, USE\_ROUTE 0x04 |
-| Things and groups | 0x0E | GROUP\_ADD\_ plus the type of the value, numbered by type code: GROUP\_ADD\_TEXT is 0x0E01 and GROUP\_ADD\_BOOLEAN 0x0E04; GROUP\_ADD\_THING 0x06; GROUP\_REMOVE 0x11, GROUP\_COUNT 0x12, GROUP\_INDEX 0x13, GROUP\_EXTRACT 0x14, GROUP\_POSITION 0x15; SET\_PROPERTY\_ plus the type of the value, from SET\_PROPERTY\_TEXT 0x21 to SET\_PROPERTY\_BOOLEAN 0x24; HAS\_PROPERTY 0x31 and IS\_EMPTY 0x32, inside an IF or WHILE |
+| Things and groups | 0x0E | GROUP\_ADD\_ plus the type of the value, numbered by type code: GROUP\_ADD\_TEXT is 0x0E01 and GROUP\_ADD\_BOOLEAN 0x0E04; GROUP\_ADD\_THING 0x06; GROUP\_REMOVE 0x11, GROUP\_COUNT 0x12, GROUP\_INDEX 0x13, GROUP\_EXTRACT 0x14, GROUP\_POSITION 0x15; SET\_PROPERTY\_ plus the type of the value, from SET\_PROPERTY\_TEXT 0x21 to SET\_PROPERTY\_BOOLEAN 0x24, then SET\_PROPERTY\_THING 0x26 and SET\_PROPERTY\_GROUP 0x27; GET\_PROPERTY\_THING 0x46 and GET\_PROPERTY\_GROUP 0x47; HAS\_PROPERTY 0x31 and IS\_EMPTY 0x32, inside an IF or WHILE |
 
 The other families, and the rest of this one, get their numbers when they are built.
 
@@ -1431,6 +1444,8 @@ The other families, and the rest of this one, get their numbers when they are bu
 | PRINT\_GROUP | The group's slot |
 | PRINT\_THING | The thing's slot |
 | SET\_PROPERTY\_… | The property, as a property source writes one (5.3), then the value: a slot of the opcode's type; a constant, with the constant flag; or, for text, text from a source |
+| GET\_PROPERTY\_THING, GET\_PROPERTY\_GROUP | The slot of that type, then the property |
+| RESPOND\_THING, RESPOND\_GROUP | The slot; the PRINT twins, 0x0D17 and 0x0D18 |
 | GROUP\_ADD\_… | The group's slot, then the value: a slot of the opcode's type; a constant, with the constant flag; or, for text, text from the environment or the request |
 | GROUP\_REMOVE | The group's slot, then the place: an integer slot, or a constant with the constant flag |
 | GROUP\_COUNT | The integer slot that takes the count, then the group's slot |
@@ -1447,7 +1462,11 @@ A part's first operand is its kind: 0 for a text constant, or the type code of a
 
 **Things in groups.** A thing in a group is counted (6.3), so a slot that outlived its group would still hold a thing that is there. The rule that such a slot is freed with its group is a rule of the language, and every pass keeps it the same way: a slot shows a group's thing after GROUP\_ADD\_THING or GROUP\_INDEX, until it is extracted into, freed or assigned again, followed in the order of the instructions. Phase 1 writes the frees into .festl, each on a line of its own before the group's, lowest slot first. Phase 2 refuses a .festl, and the loader a .fnb file, that frees or clears a group while a slot that shows one of its things is still assigned. In .festl the statements are `add get memory 2 as a thing to memory 1`, `set memory 2 from index 1 of memory 1`, `extract index 1 of memory 1 to memory 2` and `set memory 3 to position of memory 2 in memory 1`, and a loop's item is a thing's slot like any other.
 
-**Properties.** In .festl a property is set with its type written out, `set name of memory 1 as text to Bob` or `set age of memory 1 as an integer to get memory 2 as an integer`, and read as `get name of memory 1 as text`, where the type is the one the read is wanted as. The conditions are `memory 1 has name` and `memory 1 is empty`.
+**JSON.** Reading and writing JSON are conversions like any other: CONVERT from text to a thing (0x0316) or a group (0x0317), which take the text as the CONVERT opcodes that read text do, and from a thing (0x0361) or a group (0x0371) to text. In .festl they are `set memory 1 from get memory 2 as text` and `set memory 2 from get memory 1 as a thing`, told apart by the slots' types.
+
+**Paths.** A property of a property keeps one operand: the name it carries is the path, outermost first with dots between, so `city of address of memory 1` is stored as `address.city`. The loader checks each name of the path.
+
+**Properties.** In .festl a property is set with its type written out, `set name of memory 1 as text to Bob` or `set age of memory 1 as an integer to get memory 2 as an integer`, and read as `get name of memory 1 as text`, where the type is the one the read is wanted as. The type may be a thing or a group, as in `set home of memory 1 as a thing to get memory 2 as a thing` and `set memory 2 from get address of memory 1 as a thing`. The conditions are `memory 1 has name` and `memory 1 is empty`.
 
 **Loops over groups.** FNB has no `this`: FOR\_EACH names two slots, which it assigns for as long as its body runs, one of the group's item type for the item and an integer for its index. Both must be unassigned where the loop starts, and are unassigned again after its END. Phase 1 numbers them after every other slot of the file: the first `for each` in the source gets the next two IDs for its item and its index, the second the two after, and so on. In .festl the loop is written with them, as `for each text in memory 1 as memory 4 at memory 5 do`, and reads of `this` and `this index` are reads of those slots. STOP\_LOOP names its loop by the index of the instruction that opened it, so labels never reach FNB; .festl writes `stop loop` for the innermost loop and `stop loop 2`, `stop loop 3` and so on for the loop that many loops out. The loader checks that the loop is open around the STOP\_LOOP in the same context, that every slot but the items of the loops being left is as the loop found it, and that no instruction inside a FOR\_EACH adds to, removes from, frees or clears its group.
 
@@ -1589,12 +1608,13 @@ report.fest, line 12: can't convert 'abc' to an integer.
 | A property of a slot that is no thing | `$t is text, and only a thing has properties.` |
 | A name a property can't have | `a property's name is one word of letters, digits, "_" and "-", and not a word that conditions use, such as "and".` |
 | `set` with neither a slot nor a property after it, or a property with no `to` or `from` | `"set" needs a slot or a property, as in "set $name to Bob" or "set name of $user to Bob".` or `"set" needs "to" or "from" after the property.` |
-| A property read into a file, a thing or a group | `a property is read into text, a number or a boolean, but $f is a file.` |
+| A property read into a file | `a property is read into text, a number, a boolean, a thing or a group, but $f is a file.` |
+| `set` with a thing or a group as its target and a value it can't be read from | `a thing takes its properties one at a time, as in "set name of $user to Bob", comes from "index … of" a group, or is read from JSON text with "from".` or `a group takes its items one at a time, with "add", or is read from JSON text with "from".` |
+| The names of a property of a property past 255 bytes together | `the names of a property of a property are 255 bytes at most together.` |
 | A property compared with a thing, a group or a file | `can't compare a property with a thing.` |
 | `has` or `is empty` after a slot that is no thing | `$t is text, and only a thing has properties.` or `$t is text, and only a thing or a group can be empty.` |
 | A group assigned without what it holds | `say what the group holds, as in "a group of text": a group that takes its type from its first item can't be transpiled yet.` |
 | `add` with a value the group doesn't hold | `$names is a group of text, so it can't take an integer.` |
-| `set` with a group as its target | `a group takes its items one at a time, with "add".` |
 | `remove` that doesn't fit its pattern, names no group, or has no whole number | `"remove" needs a place and a group, as in "remove index 1 of $names".`, `"remove" needs a group, but $n is an integer.` or `"remove index" needs a whole number, such as 1 or an integer slot.` |
 | `count of` without one group, of a slot that is no group, or into a slot that is no integer | `"count of" needs one group, such as $names.`, `"count of" needs a group, but $t is text.` or `"count of" gives an integer, but $t is text.` |
 | `for each` that doesn't fit its pattern, or goes over no group | `"for each" needs a type, "in" and a group, as in "for each text in $names do".` or `"for each" needs a group, but $n is an integer.` |
@@ -1603,7 +1623,6 @@ report.fest, line 12: can't convert 'abc' to an integer.
 | `add` of a thing to a group that holds something else, or of something else to a group of things | `$t is a group of text, so it can't take a thing.` or `$g is a group of things, so it can't take text.` |
 | `index … of` or `extract` that doesn't fit its pattern, has no whole number, names no group of things, or goes into a slot that is no thing | `"index … of" needs a place and a group, as in "index 1 of $users".`, `"extract" needs a place, a group and a slot, as in "extract index 1 of $users to $first".`, `"index" needs a whole number, such as 1 or an integer slot.`, `"index … of" needs a group of things, but $t is a group of text.` or `"index … of" gives a thing, but $n is an integer.` |
 | `position of` that doesn't fit its pattern, or has the wrong types | `"position of" needs a thing and a group, as in "position of $user in $users".`, `"position of" needs a thing, but $n is an integer.` or `"position of" gives an integer, but $t is text.` |
-| `set` with a thing as its target and anything but `index … of` as its value | `a thing takes its properties one at a time, as in "set name of $user to Bob", or comes from "index … of" a group.` |
 | A group freed on the line of an `if` or a loop while a slot shows one of its things | `$u shows a thing of $g and is freed with it, which takes a line of its own: free the group inside "start" and "end".` |
 | A group changed inside a loop over it | `$names is being looped over, so it can't change here.` |
 | `stop loop` with no loop around it in its context, with more than one label, or with a label no loop around it carries | `"stop loop" has no loop around it.`, `"stop loop" takes one label at most.` or `no loop labeled "rows" is around this line.` |
@@ -1625,7 +1644,7 @@ In these messages a loop's own item and index are named `"this"` and `"this inde
 | A `{` or `}` in a block quote that is neither doubled nor part of `{get memory N as <type>}` | `a brace in a block quote must be doubled, or hold "get memory N as <type>".` |
 | A file too large for the format's 32-bit offsets, or text with more than 32767 parts | `this program is too large for one .fnb file.` |
 | A group freed while a slot that shows one of its things is assigned | `memory 2 shows a thing of memory 1, so free it before the group.` |
-| A property set or read without its type | `.festl sets a property with "set <name> of memory 1 as <type> to <value>", with text, an integer, a decimal or a boolean as the type.` or `.festl reads a property with "get <name> of memory 1 as <type>", with text, an integer, a decimal or a boolean as the type.` |
+| A property set or read without its type | `.festl sets a property with "set <name> of memory 1 as <type> to <value>", with text, an integer, a decimal, a boolean, a thing or a group as the type.` or `.festl reads a property with "get <name> of memory 1 as <type>", with text, an integer, a decimal, a boolean, a thing or a group as the type.` |
 | A property set with a value of another type than the line names | `this line sets the property as an integer, but received text.` |
 | A property read as another type than the slot it goes into, or as anything but text where only text can stand | `memory 2 is an integer, but this line reads the property as text.` or `a property is read as text here: write "as text".` |
 | A group assigned without what it holds | `.festl says what a group holds, as in "a group of text".` |
@@ -1682,6 +1701,12 @@ In these messages a loop's own item and index are named `"this"` and `"this inde
 | An integer result past 64 bits | `the result is too large for an integer.` |
 | Dividing by zero | `can't divide by zero.` |
 | `remove index` or `extract index` of a place the group doesn't have | `the group has no item 3: it holds 2.` |
+| Text that isn't JSON, or JSON a thing or a group can't hold | `can't read this text as JSON: there is no value here, at character 7.`; the middle part says what is wrong, such as `a thing is read from an object, which starts with "{"`, `a list holds null, and a group has no gaps`, `a list holds text, but the group holds integers` or `something follows the value` |
+| A thing with two properties that differ only in case, when either is read or set | `the thing has both "Name" and "name", which differ only in case.` |
+| A property of a property whose way holds no thing, or is missing when it is set | `"a" holds no thing, so it has no "b".` or `"a.b" can't be set: part of it is missing.` |
+| A property that holds a thing or a group, read as text or a number, or one that holds neither, read as a thing or a group | `"v" is a thing, so it can't be read as text or a number. Read it into a slot of its own type first.`, `"n" is an integer, not a thing.` or `"l" holds integers, but the group holds text.` |
+| A thing set to hold itself | `a thing can't hold itself.` |
+| Things and groups inside one another more than 1,000 deep | `things and groups are nested too deeply.` |
 | Reading input when none remains | `there is no more input to read.` |
 | Every context waiting, with nothing left that could end a wait | `the program is waiting for something that can never happen.` |
 | A port that can't be opened | `can't open port 8080: it is already in use.`, `can't open port 80: permission was denied.` or `a port is a number from 1 to 65535, not 70000.` |
@@ -1749,7 +1774,7 @@ Each handler receives a context holding the LLVM context, module and IR builder;
 
 ### 6.3 Memory slots
 
-**Things.** A thing's slot holds a pointer to the thing, which `libfestrt` allocates: its properties in the order they were first set, each with its name, its type code and its value. Things are counted, so one that two holders share lives until both let go of it. A group of things holds pointers; `add`, `index … of` and a loop's step each make the slot and the group hold the same thing, and `extract` passes the group's hold to the slot. `clear` zeroes a thing's values only when the group was its last holder. A property is found by going through the names, ignoring case. A thing still assigned where its function ends is released there.
+**Things.** A thing's slot holds a pointer to the thing, which `libfestrt` allocates: its properties in the order they were first set, each with its name, its type code and its value. Things are counted, so one that two holders share lives until both let go of it. A group of things holds pointers; `add`, `index … of` and a loop's step each make the slot and the group hold the same thing, and `extract` passes the group's hold to the slot. `clear` zeroes a thing's values only when the group was its last holder. A property that holds a thing is one more holder of it, and a property that holds a group owns a copy. A group read from JSON that is still empty holds no type until its first item. A property is found by going through the names, ignoring case. A thing still assigned where its function ends is released there.
 
 **Groups.** A group's slot holds a record of its items, how many there are, how many it has room for and the type code of what it holds. The items sit side by side in one allocation that `libfestrt` doubles as it fills: 8 bytes for each integer or decimal, 1 for each boolean, and a text record for each text, which owns its own bytes. A FOR\_EACH asks `libfestrt` for the next item each time round, giving it the type the loop was compiled for; a group that holds another type by then gives it nothing, so a loop never reads an item as the wrong shape. The loop's text item is released where the loop ends, including where a STOP\_LOOP leaves it. A group still assigned where its function ends is released there.
 
@@ -2006,6 +2031,7 @@ Run it from source with `festina example.fest` or from FNB with `festina example
 | TLS | Mbed TLS, statically linked into libfestrt (approved dependency); TLS 1.2 and 1.3; certificates checked against the system's trusted roots; one release line, upgraded on purpose |
 | Making requests | request \<method> \<address>, alone or after set … from; with $body and headers $headers; $name in a written address is percent-encoded, a whole-slot address is used as it is |
 | Request replies | A thing with status, body, error and \<name> header of; error statuses are replies; no reply gives status 0, or stops the program if the reply isn't stored; 30 seconds by default; up to 10 redirects, never https to http, headers dropped across hosts |
+| Nesting | A property holds a thing, shared with the slot it came from, or a copy of a group; \<name> of \<name> of \<thing> reads and sets through; a thing can't hold itself |
 | JSON | No keyword: from converts text to and from things and groups; objects are things, arrays are groups; null is left out; mixed arrays and bad JSON fail; sent as application/json; keys read without case, a clash fails |
 | PostgreSQL encryption | Remote: required and checked as sslmode=verify-full; local: encrypted when offered; sslmode and sslrootcert honoured; --allow-unencrypted-postgres for an unencrypted remote connection |
 | Compiling attempts | A check after each instruction that can fail, inside attempts only; no unwinding or setjmp; zero cost outside attempts |

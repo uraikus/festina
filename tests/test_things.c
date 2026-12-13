@@ -122,13 +122,11 @@ static void source_mistakes(void)
     source_fails(USER "set 9a of $u to x\n", 2, NAME_RULE);
     source_fails(USER "set a.b of $u to x\n", 2, NAME_RULE);
     source_fails(USER "print equals of $u\n", 2, NAME_RULE);
-    source_fails(USER "assign $v as a thing\nset inner of $u from $v\n", 3,
-                 "\"a thing or a group as a property\" can't be transpiled yet.");
     source_fails(USER "set a of $u to b of $u\n", 2,
                  "\"a property set from a property\" can't be transpiled yet.");
-    source_fails(USER "print city of address of $u\n", 2, "this value can't be transpiled yet.");
     source_fails(USER "assign $f as a file\nset $f from name of $u\n", 3,
-                 "a property is read into text, a number or a boolean, but $f is a file.");
+                 "a property is read into text, a number, a boolean, a thing or a group, but $f "
+                 "is a file.");
     source_fails(USER "assign $t as text\nif $t has name then print x\n", 3,
                  "$t is text, and only a thing has properties.");
     source_fails(USER "assign $t as text\nif $t is empty then print x\n", 3,
@@ -140,8 +138,6 @@ static void source_mistakes(void)
     source_fails(USER "assign $g as a group of integers\nadd age of $u to $g\n", 3,
                  "\"a property added to a group of numbers or booleans\" can't be transpiled "
                  "yet.");
-    source_fails(USER "on request start\n    respond with $u\nend\n", 3,
-                 "\"respond with a thing\" can't be transpiled yet.");
     source_fails(USER "free $u\nprint name of $u\n", 3, "$u isn't assigned.");
     /* A thing a block also uses is locked like any slot. */
     source_fails(USER "without blocking start b\n    set a of $u to 1\nend b\nprint a of $u\n"
@@ -191,7 +187,7 @@ static void literal_fails(const char *festl, size_t line, const char *message)
 #define THING "assign memory 1 as a thing\n"
 #define SET_FORM                                                                         \
     ".festl sets a property with \"set <name> of memory 1 as <type> to <value>\", with " \
-    "text, an integer, a decimal or a boolean as the type."
+    "text, an integer, a decimal, a boolean, a thing or a group as the type."
 
 static void literal_forms(void)
 {
@@ -215,7 +211,9 @@ static void literal_forms(void)
 static void literal_mistakes(void)
 {
     literal_fails(THING "set a of memory 1 to x\n", 2, SET_FORM);
-    literal_fails(THING "set a of memory 1 as a thing to x\n", 2, SET_FORM);
+    literal_fails(THING "set a of memory 1 as a file to x\n", 2, SET_FORM);
+    literal_fails(THING "set a of memory 1 as a thing to x\n", 2,
+                  "this line sets the property as a thing, but received text.");
     literal_fails(THING "set a of memory 1 as text to\n", 2, "\"set\" needs a value after \"to\".");
     literal_fails(THING "set a b to x\n", 2,
                   "\"set\" needs a slot, a property of a thing, or \"the\" and a part of the "
@@ -238,10 +236,12 @@ static void literal_mistakes(void)
                   "\"a property set from a property\" can't be compiled yet.");
     literal_fails(THING "print get a of memory 1\n", 2,
                   ".festl reads a property with \"get <name> of memory 1 as <type>\", with text, "
-                  "an integer, a decimal or a boolean as the type.");
-    literal_fails(THING "print get a of memory 1 as a thing\n", 2,
+                  "an integer, a decimal, a boolean, a thing or a group as the type.");
+    literal_fails(THING "print get a of memory 1 as a file\n", 2,
                   ".festl reads a property with \"get <name> of memory 1 as <type>\", with text, "
-                  "an integer, a decimal or a boolean as the type.");
+                  "an integer, a decimal, a boolean, a thing or a group as the type.");
+    literal_fails(THING "print get a of memory 1 as a thing\n", 2,
+                  "a property is read as text here: write \"as text\".");
     literal_fails(THING "print get a of memory 1 as an integer\n", 2,
                   "a property is read as text here: write \"as text\".");
     literal_fails("assign memory 1 as text\nprint get a of memory 1 as text\n", 2,
@@ -262,8 +262,7 @@ static void literal_mistakes(void)
                   "memory 1 is text, and only a thing or a group can be empty.");
     literal_fails(THING "if 1 has a then print x\n", 2,
                   "\"has\" needs a thing before it, such as memory 1.");
-    literal_fails(THING "on request start\n    respond with get memory 1 as a thing\nend\n", 3,
-                  "\"respond with a thing\" can't be compiled yet.");
+    compiles(THING "on request start\n    respond with get memory 1 as a thing\nend\n");
 }
 
 /* ---- Files made by hand ---- */
@@ -449,58 +448,58 @@ static void things_at_run_time(void)
     FestText text = {NULL, 0, 0};
     json_is(NULL, "{}");
     CHECK(festrt_thing_empty(NULL));
-    CHECK(!festrt_thing_has(NULL, "a", 1));
-    festrt_thing_set_text(NULL, "a", 1, "x", 1); /* nothing to set it on */
-    festrt_thing_set_bits(NULL, "a", 1, 2, 1);
-    festrt_thing_get_text(NULL, "a", 1, &text);
+    CHECK(!festrt_thing_has(NULL, "a", 1, 0));
+    festrt_thing_set_text(NULL, "a", 1, "x", 1, 0); /* nothing to set it on */
+    festrt_thing_set_bits(NULL, "a", 1, 2, 1, 0);
+    festrt_thing_get_text(NULL, "a", 1, &text, 0);
     CHECK(text.length == 0);
 
     festrt_thing_assign(&thing);
     CHECK(thing != NULL && festrt_thing_empty(thing));
     json_is(thing, "{}");
-    festrt_thing_set_text(thing, "Name", 4, "Bob", 3);
-    festrt_thing_set_bits(thing, "age", 3, 2, 42);
-    festrt_thing_set_bits(thing, "ratio", 5, 3, bits_of(2.5));
-    festrt_thing_set_bits(thing, "ok", 2, 4, 7);
-    festrt_thing_set_bits(thing, "bad", 3, 9, 7); /* no such type: ignored */
+    festrt_thing_set_text(thing, "Name", 4, "Bob", 3, 0);
+    festrt_thing_set_bits(thing, "age", 3, 2, 42, 0);
+    festrt_thing_set_bits(thing, "ratio", 5, 3, bits_of(2.5), 0);
+    festrt_thing_set_bits(thing, "ok", 2, 4, 7, 0);
+    festrt_thing_set_bits(thing, "bad", 3, 9, 7, 0); /* no such type: ignored */
     for (int i = 0; i < 20; i++) {
         char name[8];
         int size = snprintf(name, sizeof name, "p%d", i);
-        festrt_thing_set_bits(thing, name, (uint64_t)size, 2, (uint64_t)i);
+        festrt_thing_set_bits(thing, name, (uint64_t)size, 2, (uint64_t)i, 0);
     }
     CHECK(thing->count == 24);
     CHECK(!festrt_thing_empty(thing));
     /* Names ignore case, and the first spelling stays. */
-    CHECK(festrt_thing_has(thing, "NAME", 4) && festrt_thing_has(thing, "name", 4));
-    CHECK(!festrt_thing_has(thing, "nam", 3) && !festrt_thing_has(thing, "names", 5));
-    festrt_thing_set_text(thing, "NAME", 4, "Robert", 6);
+    CHECK(festrt_thing_has(thing, "NAME", 4, 0) && festrt_thing_has(thing, "name", 4, 0));
+    CHECK(!festrt_thing_has(thing, "nam", 3, 0) && !festrt_thing_has(thing, "names", 5, 0));
+    festrt_thing_set_text(thing, "NAME", 4, "Robert", 6, 0);
     CHECK(thing->count == 24);
-    festrt_thing_get_text(thing, "name", 4, &text);
+    festrt_thing_get_text(thing, "name", 4, &text, 0);
     CHECK(text.length == 6 && memcmp(text.data, "Robert", 6) == 0);
     /* A property's own text can be set back into it. */
-    festrt_thing_set_text(thing, "name", 4, thing->properties[0].value.text.data + 2, 4);
-    festrt_thing_get_text(thing, "name", 4, &text);
+    festrt_thing_set_text(thing, "name", 4, thing->properties[0].value.text.data + 2, 4, 0);
+    festrt_thing_get_text(thing, "name", 4, &text, 0);
     CHECK(text.length == 4 && memcmp(text.data, "bert", 4) == 0);
 
     /* Each type as each type. */
-    festrt_thing_get_text(thing, "age", 3, &text);
+    festrt_thing_get_text(thing, "age", 3, &text, 0);
     CHECK(text.length == 2 && memcmp(text.data, "42", 2) == 0);
-    festrt_thing_get_text(thing, "ratio", 5, &text);
+    festrt_thing_get_text(thing, "ratio", 5, &text, 0);
     CHECK(text.length == 3 && memcmp(text.data, "2.5", 3) == 0);
-    festrt_thing_get_text(thing, "ok", 2, &text);
+    festrt_thing_get_text(thing, "ok", 2, &text, 0);
     CHECK(text.length == 4 && memcmp(text.data, "true", 4) == 0);
-    festrt_thing_get_text(thing, "missing", 7, &text);
+    festrt_thing_get_text(thing, "missing", 7, &text, 0);
     CHECK(text.length == 0);
     CHECK(festrt_thing_get_integer(thing, "age", 3, 0) == 42);
     CHECK(festrt_thing_get_decimal(thing, "age", 3, 0) == 42.0);
     CHECK(festrt_thing_get_decimal(thing, "ratio", 5, 0) == 2.5);
     CHECK(festrt_thing_get_boolean(thing, "ok", 2, 0));
-    festrt_thing_set_text(thing, "t", 1, "17", 2);
+    festrt_thing_set_text(thing, "t", 1, "17", 2, 0);
     CHECK(festrt_thing_get_integer(thing, "t", 1, 0) == 17);
     CHECK(festrt_thing_get_decimal(thing, "T", 1, 0) == 17.0);
 
     /* Against a number: exactly for two integers, as decimals otherwise. */
-    festrt_thing_set_bits(thing, "big", 3, 2, UINT64_C(9007199254740993));
+    festrt_thing_set_bits(thing, "big", 3, 2, UINT64_C(9007199254740993), 0);
     CHECK(festrt_thing_compare_number(thing, "big", 3, UINT64_C(9007199254740993), false, 0) == 0);
     CHECK(festrt_thing_compare_number(thing, "big", 3, UINT64_C(9007199254740992), false, 0) == 1);
     CHECK(festrt_thing_compare_number(thing, "age", 3, 43, false, 0) == -1);
@@ -510,9 +509,9 @@ static void things_at_run_time(void)
     CHECK(festrt_thing_compare_number(thing, "ratio", 5, bits_of(2.5), true, 0) == 0);
     CHECK(festrt_thing_compare_number(thing, "t", 1, 17, false, 0) == 0);
     CHECK(festrt_thing_compare_number(thing, "t", 1, bits_of(17.5), true, 0) == -1);
-    festrt_thing_set_text(thing, "t", 1, "1.5", 3);
+    festrt_thing_set_text(thing, "t", 1, "1.5", 3, 0);
     CHECK(festrt_thing_compare_number(thing, "t", 1, 1, false, 0) == 1);
-    festrt_thing_set_bits(thing, "nan", 3, 3, bits_of(0.0 / 0.0));
+    festrt_thing_set_bits(thing, "nan", 3, 3, bits_of(0.0 / 0.0), 0);
     CHECK(festrt_thing_compare_number(thing, "nan", 3, 1, false, 0) == 2);
     CHECK(festrt_thing_compare_number(thing, "age", 3, bits_of(0.0 / 0.0), true, 0) == 2);
 
@@ -527,11 +526,11 @@ static void things_at_run_time(void)
 
     /* Assigning again starts empty; JSON keeps the order and escapes. */
     festrt_thing_assign(&thing);
-    festrt_thing_set_text(thing, "a", 1, "x\"y", 3);
-    festrt_thing_set_bits(thing, "b", 1, 2, (uint64_t)-5);
-    festrt_thing_set_bits(thing, "c", 1, 3, bits_of(1.0 / 0.0));
-    festrt_thing_set_bits(thing, "d", 1, 4, 0);
-    festrt_thing_set_bits(thing, "a", 1, 3, bits_of(0.5));
+    festrt_thing_set_text(thing, "a", 1, "x\"y", 3, 0);
+    festrt_thing_set_bits(thing, "b", 1, 2, (uint64_t)-5, 0);
+    festrt_thing_set_bits(thing, "c", 1, 3, bits_of(1.0 / 0.0), 0);
+    festrt_thing_set_bits(thing, "d", 1, 4, 0, 0);
+    festrt_thing_set_bits(thing, "a", 1, 3, bits_of(0.5), 0);
     json_is(thing, "{\"a\":0.5,\"b\":-5,\"c\":null,\"d\":false}");
     festrt_thing_assign(&thing);
     json_is(thing, "{}");
@@ -542,9 +541,12 @@ static void things_at_run_time(void)
           fnb_property_word("\xc3\xa9t\xc3\xa9", 5));
     CHECK(!fnb_property_word("", 0) && !fnb_property_word("9a", 2) &&
           !fnb_property_word("-a", 2) && !fnb_property_word("a b", 3) &&
-          !fnb_property_word("a.b", 3) && !fnb_property_word("Memory", 6) &&
+          !fnb_property_word("a..b", 4) && !fnb_property_word("a.", 2) &&
+          !fnb_property_word(".a", 2) && !fnb_property_word("a.and", 5) &&
+          !fnb_property_word("Memory", 6) &&
           !fnb_property_word("has", 3) && !fnb_property_word("a'b", 3));
-    CHECK(fnb_property_word("andy", 4) && fnb_property_word("an", 2));
+    CHECK(fnb_property_word("andy", 4) && fnb_property_word("an", 2) &&
+          fnb_property_word("a.b", 3) && fnb_property_word("address.geo.lat", 15));
 }
 
 
@@ -629,7 +631,8 @@ static void groups_of_things(void)
                  "\"position of\" gives an integer, but $t is text.");
     source_fails(USERS "set $u from $u\n", 3,
                  "a thing takes its properties one at a time, as in \"set name of $user to "
-                 "Bob\", or comes from \"index … of\" a group.");
+                 "Bob\", comes from \"index … of\" a group, or is read from JSON text with "
+                 "\"from\".");
 
     compiles(LITERAL_USERS "add get memory 2 as a thing to memory 1\n"
                            "assign memory 3 as an integer\n"
@@ -668,12 +671,20 @@ static void groups_of_things(void)
     literal_fails(LITERAL_USERS "for each thing in memory 1 as memory 3 at memory 4 do extract "
                                 "index 1 of memory 1 to memory 2\n",
                   3, "memory 1 is being looped over, so it can't change here.");
+    literal_fails(LITERAL_USERS "for each thing in memory 1 as memory 3 at memory 4 do set "
+                                "memory 1 from get all of memory 2 as a group\n",
+                  3, "memory 1 is being looped over, so it can't change here.");
+    literal_fails(LITERAL_USERS "assign memory 5 as text\n"
+                                "for each thing in memory 1 as memory 3 at memory 4 do set "
+                                "memory 1 from get memory 5 as text\n",
+                  4, "memory 1 is being looped over, so it can't change here.");
     literal_fails(LITERAL_USERS "assign memory 3 as text\n"
                                 "set memory 3 to position of memory 2 in memory 1\n",
                   4, "\"position of\" gives an integer, but memory 3 is text.");
     literal_fails(LITERAL_USERS "set memory 2 to x\n", 3,
                   "a thing takes its properties one at a time, as in \"set name of memory 1 as "
-                  "text to Bob\", or comes from \"index … of\" a group.");
+                  "text to Bob\", comes from \"index … of\" a group, or is read from JSON text "
+                  "with \"from\".");
 
     /* Files made by hand: memory 1 a thing, 2 an integer, 3 text, and
      * memory 4 a group of things, memory 5 a group of integers. */
@@ -758,6 +769,36 @@ static void groups_of_things(void)
     fnb_use_slot(&writer, 7);
     rejected("app.fnb, instruction 6: memory 4 is being looped over, and can't change here.");
 
+    /* Reading into a group changes it too, from a property or from JSON
+     * text, wherever the text comes from. */
+    for (int way = 0; way < 4; way++) {
+        for (int looped = 0; looped < 2; looped++) {
+            GROUPS();
+            if (looped) {
+                EMIT(OP_FOR_EACH, (unsigned)FNB_THING << FNB_GROUP_ITEM_SHIFT, 4, 6, 7);
+            }
+            if (way == 0) {
+                EMIT(OP_GET_PROPERTY + FNB_GROUP, 0, 4, fnb_property(&writer, 1, "all", 3));
+            } else if (way == 1) {
+                EMIT(OP_CONVERT_PAIR(FNB_TEXT, FNB_GROUP), 0, 4, 3);
+            } else if (way == 2) {
+                EMIT(OP_CONVERT_PAIR(FNB_TEXT, FNB_GROUP), FNB_VALUE_CONSTANT, 4,
+                     fnb_text(&writer, "[]", 2));
+            } else {
+                EMIT(OP_CONVERT_PAIR(FNB_TEXT, FNB_GROUP), PROPERTY, 4,
+                     fnb_property(&writer, 1, "all", 3));
+            }
+            if (looped) {
+                fnb_emit(&writer, OP_END, 0, NULL, 0);
+                fnb_use_slot(&writer, 7);
+                rejected("app.fnb, instruction 6: memory 4 is being looped over, and can't "
+                         "change here.");
+            } else {
+                CHECK(load());
+            }
+        }
+    }
+
     /* The runtime: a group and a slot hold the same thing. */
     FestGroup group = {NULL, 0, 0, 0, 0};
     FestThing *one = NULL, *two = NULL, *seen = NULL;
@@ -766,15 +807,15 @@ static void groups_of_things(void)
     festrt_group_assign(&group, 6);
     festrt_thing_assign(&one);
     festrt_thing_assign(&two);
-    festrt_thing_set_bits(one, "id", 2, 2, 1);
-    festrt_thing_set_bits(two, "id", 2, 2, 2);
+    festrt_thing_set_bits(one, "id", 2, 2, 1, 0);
+    festrt_thing_set_bits(two, "id", 2, 2, 2, 0);
     festrt_group_add_thing(&group, one);
     festrt_group_add_thing(&group, two);
     festrt_group_add_thing(&group, NULL); /* nothing to add */
     festrt_group_add_text(&group, "x", 1);
     festrt_group_add_bits(&group, 5);
     CHECK(festrt_group_count(&group) == 2 && one->references == 2);
-    festrt_thing_set_bits(one, "seen", 4, 4, 1); /* seen through the group too */
+    festrt_thing_set_bits(one, "seen", 4, 4, 1, 0); /* seen through the group too */
     festkit_json_group(&group, &text);
     const char *expected = "[{\"id\":1,\"seen\":true},{\"id\":2}]";
     CHECK(text.length == strlen(expected) && memcmp(text.data, expected, text.length) == 0);

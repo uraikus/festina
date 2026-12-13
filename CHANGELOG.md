@@ -32,6 +32,12 @@ All notable changes to Festina are tracked here. Dates are in
 
 ### Added
 
+- **Reading and writing JSON** (decisions.md #429). `set $user from
+  $text` reads a JSON object into a thing and `set $users from $text`
+  an array into a group; `set $text from $user` writes it back, and
+  `respond with $user` sends it as `application/json`. A property can
+  hold a thing or a group, and `city of address of $user` reads a
+  property of a property.
 - **Groups of things** (decisions.md #428). `assign $users as a group
   of things`, `add $user to $users`, `set $first from index 1 of
   $users`, `extract index 1 of $users to $kept`, `set $n to position

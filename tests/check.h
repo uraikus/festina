@@ -48,5 +48,6 @@ void test_contexts(void);
 void test_http(void);
 void test_groups(void);
 void test_things(void);
+void test_json(void);
 
 #endif

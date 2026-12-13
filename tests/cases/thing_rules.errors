@@ -4,12 +4,9 @@ thing_rules.fest, line 7: "set" needs "to" or "from" after the property.
 thing_rules.fest, line 8: "set" needs a value after "to".
 thing_rules.fest, line 9: a property's name is one word of letters, digits, "_" and "-", and not a word that conditions use, such as "and".
 thing_rules.fest, line 10: a property's name is one word of letters, digits, "_" and "-", and not a word that conditions use, such as "and".
-thing_rules.fest, line 11: "a thing or a group as a property" can't be transpiled yet.
-thing_rules.fest, line 12: "a thing or a group as a property" can't be transpiled yet.
 thing_rules.fest, line 13: "a property set from a property" can't be transpiled yet.
-thing_rules.fest, line 14: this value can't be transpiled yet.
 thing_rules.fest, line 15: $t is text, and only a thing has properties.
-thing_rules.fest, line 16: a property is read into text, a number or a boolean, but $f is a file.
+thing_rules.fest, line 16: a property is read into text, a number, a boolean, a thing or a group, but $f is a file.
 thing_rules.fest, line 17: this condition can't be transpiled yet.
 thing_rules.fest, line 18: $t is text, and only a thing has properties.
 thing_rules.fest, line 19: $t is text, and only a thing or a group can be empty.

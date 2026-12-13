@@ -1,0 +1,6 @@
+assign $user as a thing
+assign $group as a group of things
+add $user to $group
+print before
+set friends of $user from $group
+print never

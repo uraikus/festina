@@ -1103,6 +1103,16 @@ void festkit_http_respond(FestContext *context, const char *data, uint64_t lengt
     }
 }
 
+void festkit_http_respond_json(FestContext *context, const char *data, uint64_t length)
+{
+    Connection *connection = festrt_context_data(context);
+    if (connection != NULL && !connection->responded) {
+        respond(connection, connection->status != 0 ? connection->status : 200,
+                "application/json", data, (size_t)length);
+        responded(connection);
+    }
+}
+
 void festkit_http_respond_status(FestContext *context, int64_t status)
 {
     Connection *connection = festrt_context_data(context);

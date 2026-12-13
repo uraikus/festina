@@ -1,0 +1,6 @@
+json_rules.fest, line 6: a property's name is one word of letters, digits, "_" and "-", and not a word that conditions use, such as "and".
+json_rules.fest, line 7: a property's name is one word of letters, digits, "_" and "-", and not a word that conditions use, such as "and".
+json_rules.fest, line 8: $text is text, and only a thing has properties.
+json_rules.fest, line 9: $text is text, and only a thing has properties.
+json_rules.fest, line 10: a property is read into text, a number, a boolean, a thing or a group, but $f is a file.
+json_rules.fest, line 11: this value can't be transpiled yet.

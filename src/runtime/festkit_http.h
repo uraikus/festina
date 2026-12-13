@@ -58,6 +58,9 @@ void festkit_http_set_status(FestContext *context, int64_t status, uint32_t loca
 void festkit_http_set_header(FestContext *context, const char *name, uint64_t name_length,
                              const char *value, uint64_t value_length);
 void festkit_http_respond(FestContext *context, const char *data, uint64_t length);
+/* The same, for a body that is JSON: its type is application/json unless
+ * the program set one. */
+void festkit_http_respond_json(FestContext *context, const char *data, uint64_t length);
 void festkit_http_respond_status(FestContext *context, int64_t status);
 /* `respond with file`: `start` returns whether the caller must pause while
  * the file is read, and `finish` sends it, or 404 or 500. */

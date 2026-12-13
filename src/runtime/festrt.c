@@ -190,10 +190,21 @@ static size_t item_size(const FestGroup *group)
     return group->item == 1 ? sizeof(FestText) : group->item == 4 ? 1 : 8;
 }
 
-static void thing_release(FestThing *thing, bool zero);
+static void thing_release_deep(FestThing *thing, bool zero, unsigned depth);
+static void group_release(FestGroup *group, bool zero, unsigned depth);
+
+static void thing_release(FestThing *thing, bool zero)
+{
+    thing_release_deep(thing, zero, 0);
+}
+
+_Noreturn void festrt_fail_nesting(uint32_t location)
+{
+    fail(location, "things and groups are nested too deeply.");
+}
 
 /* Lets go of what the item at `at` holds. */
-static void item_release(const FestGroup *group, void *at, bool zero)
+static void item_release(const FestGroup *group, void *at, bool zero, unsigned depth)
 {
     if (group->item == 1) {
         if (zero) {
@@ -203,8 +214,34 @@ static void item_release(const FestGroup *group, void *at, bool zero)
     } else if (group->item == 6) {
         FestThing *thing;
         memcpy(&thing, at, sizeof thing);
-        thing_release(thing, zero);
+        thing_release_deep(thing, zero, depth + 1);
+    } else if (group->item == 7) {
+        FestGroup *inner;
+        memcpy(&inner, at, sizeof inner);
+        group_release(inner, zero, depth + 1);
+        free(inner);
     }
+}
+
+/* Frees what the group holds, zeroing it first when asked. */
+static void group_release(FestGroup *group, bool zero, unsigned depth)
+{
+    if (depth > FESTRT_NESTING_MOST) {
+        festrt_fail_nesting(0);
+    }
+    for (uint64_t i = 0; i < group->count; i++) {
+        item_release(group, (char *)group->items + i * item_size(group), zero, depth);
+    }
+    if (zero) {
+        volatile char *bytes = group->items;
+        for (uint64_t i = 0; i < group->capacity * item_size(group); i++) {
+            bytes[i] = 0;
+        }
+    }
+    free(group->items);
+    group->items = NULL;
+    group->count = 0;
+    group->capacity = 0;
 }
 
 void festrt_group_assign(FestGroup *group, uint32_t item)
@@ -323,7 +360,7 @@ void festrt_group_remove(FestGroup *group, int64_t place, uint32_t location)
     }
     size_t size = item_size(group);
     char *at = (char *)group->items + ((uint64_t)place - 1) * size;
-    item_release(group, at, false);
+    item_release(group, at, false, 0);
     memmove(at, at + size, (size_t)(group->count - (uint64_t)place) * size);
     group->count--;
 }
@@ -353,54 +390,99 @@ bool festrt_group_next(const FestGroup *group, int64_t *index, void *item, uint3
 
 void festrt_group_free(FestGroup *group)
 {
-    for (uint64_t i = 0; i < group->count; i++) {
-        item_release(group, (char *)group->items + i * item_size(group), false);
-    }
-    free(group->items);
-    group->items = NULL;
-    group->count = 0;
-    group->capacity = 0;
+    group_release(group, false, 0);
 }
 
 void festrt_group_clear(FestGroup *group)
 {
-    for (uint64_t i = 0; i < group->count; i++) {
-        item_release(group, (char *)group->items + i * item_size(group), true);
+    group_release(group, true, 0);
+}
+
+void festrt_group_add_group(FestGroup *group, FestGroup *item)
+{
+    if (group->item == 7 && item != NULL) {
+        memcpy(group_grow(group), &item, sizeof item);
     }
-    group->count = 0;
-    volatile char *bytes = group->items;
-    for (uint64_t i = 0; i < group->capacity * item_size(group); i++) {
-        bytes[i] = 0;
+}
+
+static void group_copy(FestGroup *into, const FestGroup *from, unsigned depth, uint32_t location)
+{
+    if (depth > FESTRT_NESTING_MOST) {
+        festrt_fail_nesting(location);
     }
-    festrt_group_free(group);
+    group_release(into, false, 0);
+    if (into->item == 0) {
+        into->item = from->item;
+    }
+    for (uint64_t i = 0; i < from->count; i++) {
+        const char *at = (const char *)from->items + i * item_size(from);
+        if (from->item == 1) {
+            const FestText *text = (const FestText *)(const void *)at;
+            festrt_group_add_text(into, text->data, text->length);
+        } else if (from->item == 6) {
+            FestThing *thing;
+            memcpy(&thing, at, sizeof thing);
+            festrt_group_add_thing(into, thing);
+        } else if (from->item == 7) {
+            const FestGroup *inner;
+            memcpy(&inner, at, sizeof inner);
+            FestGroup *copy = calloc(1, sizeof *copy);
+            if (copy == NULL) {
+                fail(location, "the program ran out of memory.");
+            }
+            group_copy(copy, inner, depth + 1, location);
+            festrt_group_add_group(into, copy);
+        } else if (from->item == 4) {
+            festrt_group_add_bits(into, *(const unsigned char *)at);
+        } else {
+            uint64_t bits;
+            memcpy(&bits, at, sizeof bits);
+            festrt_group_add_bits(into, bits);
+        }
+    }
+}
+
+void festrt_group_copy(FestGroup *into, const FestGroup *from, uint32_t location)
+{
+    if (into != from) {
+        group_copy(into, from, 0, location);
+    }
 }
 
 /* ---- Things ---- */
 
-static void property_release(FestProperty *property, bool zero)
+/* Lets go of a property's value and leaves it with none. */
+static void value_release(FestProperty *property, bool zero, unsigned depth)
 {
     if (property->type == 1) {
         if (zero) {
             festrt_text_clear(&property->value.text);
         }
         festrt_text_free(&property->value.text);
+    } else if (property->type == 6) {
+        thing_release_deep(property->value.thing, zero, depth + 1);
+    } else if (property->type == 7) {
+        group_release(property->value.group, zero, depth + 1);
+        free(property->value.group);
     }
-    if (zero) {
-        volatile char *bytes = (volatile char *)&property->value;
-        for (size_t i = 0; i < sizeof property->value; i++) {
-            bytes[i] = 0;
-        }
+    volatile char *bytes = (volatile char *)&property->value;
+    for (size_t i = 0; i < sizeof property->value; i++) {
+        bytes[i] = 0;
     }
-    free(property->name);
+    property->type = 0;
 }
 
-static void thing_release(FestThing *thing, bool zero)
+static void thing_release_deep(FestThing *thing, bool zero, unsigned depth)
 {
     if (thing == NULL || --thing->references > 0) {
         return;
     }
+    if (depth > FESTRT_NESTING_MOST) {
+        festrt_fail_nesting(0);
+    }
     for (uint64_t i = 0; i < thing->count; i++) {
-        property_release(&thing->properties[i], zero);
+        value_release(&thing->properties[i], zero, depth);
+        free(thing->properties[i].name);
     }
     free(thing->properties);
     free(thing);
@@ -445,31 +527,71 @@ static bool same_name(const FestProperty *property, const char *name, uint64_t l
     return true;
 }
 
-static FestProperty *property_of(const FestThing *thing, const char *name, uint64_t length)
+/* The property of that name, ignoring case. Two that differ only in case,
+ * which JSON can bring, can't be told apart, so reading either stops the
+ * program (3.21). */
+static FestProperty *property_named(const FestThing *thing, const char *name, uint64_t length,
+                                    uint32_t location)
 {
-    if (thing == NULL) {
-        return NULL;
-    }
-    for (uint64_t i = 0; i < thing->count; i++) {
-        if (same_name(&thing->properties[i], name, length)) {
-            return &thing->properties[i];
+    FestProperty *found = NULL;
+    for (uint64_t i = 0; thing != NULL && i < thing->count; i++) {
+        if (!same_name(&thing->properties[i], name, length)) {
+            continue;
         }
+        if (found != NULL) {
+            size_t size = (size_t)found->length + thing->properties[i].length + 96;
+            char *message = malloc(size);
+            if (message == NULL) {
+                fail(location, "the program ran out of memory.");
+            }
+            snprintf(message, size,
+                     "the thing has both \"%.*s\" and \"%.*s\", which differ only in case.",
+                     (int)found->length, found->name, (int)thing->properties[i].length,
+                     thing->properties[i].name);
+            fail(location, message);
+        }
+        found = &thing->properties[i];
     }
-    return NULL;
+    return found;
 }
 
-/* The property to set: the one of that name, emptied, or a new one that
- * keeps the name as it was first written. */
-static FestProperty *property_for(FestThing *thing, const char *name, uint64_t length)
+/* Follows a path such as `address.city` to the thing that holds its last
+ * name, which `*name` and `*length` are moved to. NULL when a name on the
+ * way is missing; a name on the way that holds anything but a thing stops
+ * the program. */
+static FestThing *resolve(const FestThing *thing, const char **name, uint64_t *length,
+                          uint32_t location)
 {
-    FestProperty *property = property_of(thing, name, length);
-    if (property != NULL) {
-        if (property->type == 1) {
-            festrt_text_free(&property->value.text);
+    FestThing *at = (FestThing *)(uintptr_t)thing;
+    for (;;) {
+        const char *dot = at != NULL ? memchr(*name, '.', (size_t)*length) : NULL;
+        if (dot == NULL) {
+            return at;
         }
-        memset(&property->value, 0, sizeof property->value);
-        return property;
+        uint64_t part = (uint64_t)(dot - *name);
+        const FestProperty *property = property_named(at, *name, part, location);
+        if (property != NULL && property->type != 6) {
+            char message[400];
+            snprintf(message, sizeof message, "\"%.*s\" holds no thing, so it has no \"%.*s\".",
+                     (int)(part < 120 ? part : 120), *name,
+                     (int)(*length - part - 1 < 120 ? *length - part - 1 : 120), dot + 1);
+            fail(location, message);
+        }
+        at = property != NULL ? property->value.thing : NULL;
+        *length -= part + 1;
+        *name = dot + 1;
     }
+}
+
+static FestProperty *property_of(const FestThing *thing, const char *name, uint64_t length,
+                                 uint32_t location)
+{
+    const FestThing *holder = resolve(thing, &name, &length, location);
+    return property_named(holder, name, length, location);
+}
+
+static FestProperty *property_new(FestThing *thing, const char *name, uint64_t length)
+{
     if (thing->count == thing->capacity) {
         uint64_t capacity = thing->capacity ? thing->capacity * 2 : 4;
         FestProperty *grown = capacity > SIZE_MAX / sizeof *grown
@@ -485,16 +607,216 @@ static FestProperty *property_for(FestThing *thing, const char *name, uint64_t l
     if (copy == NULL) {
         fail(0, "the program ran out of memory.");
     }
-    memcpy(copy, name, length);
-    property = &thing->properties[thing->count++];
+    if (length > 0) {
+        memcpy(copy, name, length);
+    }
+    FestProperty *property = &thing->properties[thing->count++];
     memset(property, 0, sizeof *property);
     property->name = copy;
     property->length = (uint32_t)length;
     return property;
 }
 
+/* The property to set: the one the path names, emptied, or a new one that
+ * keeps the name as it was first written. A path whose way is missing
+ * stops the program. */
+static FestProperty *property_for(FestThing *thing, const char *name, uint64_t length,
+                                  uint32_t location)
+{
+    const char *whole = name;
+    uint64_t whole_length = length;
+    FestThing *holder = resolve(thing, &name, &length, location);
+    if (holder == NULL) {
+        char message[200];
+        snprintf(message, sizeof message, "\"%.*s\" can't be set: part of it is missing.",
+                 (int)(whole_length < 120 ? whole_length : 120), whole);
+        fail(location, message);
+    }
+    FestProperty *property = property_named(holder, name, length, location);
+    if (property != NULL) {
+        value_release(property, false, 0);
+        return property;
+    }
+    return property_new(holder, name, length);
+}
+
+FestProperty *festrt_thing_add(FestThing *thing, const char *name, uint64_t name_length)
+{
+    for (uint64_t i = 0; i < thing->count; i++) {
+        FestProperty *property = &thing->properties[i];
+        if (property->length == name_length &&
+            (name_length == 0 || memcmp(property->name, name, name_length) == 0)) {
+            value_release(property, false, 0);
+            return property;
+        }
+    }
+    return property_new(thing, name, name_length);
+}
+
+/* Whether `target` is `thing` or is held somewhere inside it. */
+static bool group_holds(const FestGroup *group, const FestThing *target, unsigned depth,
+                        uint32_t location);
+
+static bool thing_holds(const FestThing *thing, const FestThing *target, unsigned depth,
+                        uint32_t location)
+{
+    if (thing == target) {
+        return true;
+    }
+    if (depth > FESTRT_NESTING_MOST) {
+        festrt_fail_nesting(location);
+    }
+    for (uint64_t i = 0; thing != NULL && i < thing->count; i++) {
+        const FestProperty *property = &thing->properties[i];
+        if ((property->type == 6 &&
+             thing_holds(property->value.thing, target, depth + 1, location)) ||
+            (property->type == 7 &&
+             group_holds(property->value.group, target, depth + 1, location))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool group_holds(const FestGroup *group, const FestThing *target, unsigned depth,
+                        uint32_t location)
+{
+    if (depth > FESTRT_NESTING_MOST) {
+        festrt_fail_nesting(location);
+    }
+    for (uint64_t i = 0; (group->item == 6 || group->item == 7) && i < group->count; i++) {
+        const void *item;
+        memcpy(&item, (const char *)group->items + i * sizeof item, sizeof item);
+        if (group->item == 6 ? thing_holds(item, target, depth + 1, location)
+                             : group_holds(item, target, depth + 1, location)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void festrt_thing_set_thing(FestThing *thing, const char *name, uint64_t name_length,
+                            FestThing *value, uint32_t location)
+{
+    if (thing == NULL || value == NULL) {
+        return;
+    }
+    const char *last = name;
+    uint64_t last_length = name_length;
+    FestThing *holder = resolve(thing, &last, &last_length, location);
+    if (holder != NULL && thing_holds(value, holder, 0, location)) {
+        fail(location, "a thing can't hold itself.");
+    }
+    value->references++; /* before the old value goes, which may be this one */
+    FestProperty *property = property_for(thing, name, name_length, location);
+    property->type = 6;
+    property->value.thing = value;
+}
+
+void festrt_thing_set_group(FestThing *thing, const char *name, uint64_t name_length,
+                            const FestGroup *value, uint32_t location)
+{
+    if (thing == NULL) {
+        return;
+    }
+    const char *last = name;
+    uint64_t last_length = name_length;
+    FestThing *holder = resolve(thing, &last, &last_length, location);
+    if (holder != NULL && group_holds(value, holder, 0, location)) {
+        fail(location, "a thing can't hold itself.");
+    }
+    FestGroup *copy = calloc(1, sizeof *copy);
+    if (copy == NULL) {
+        fail(location, "the program ran out of memory.");
+    }
+    group_copy(copy, value, 0, location);
+    FestProperty *property = property_for(thing, name, name_length, location);
+    property->type = 7;
+    property->value.group = copy;
+}
+
+static const char *kind_name(uint32_t type)
+{
+    return type == 1   ? "text"
+           : type == 2 ? "an integer"
+           : type == 3 ? "a decimal"
+           : type == 4 ? "a boolean"
+           : type == 6 ? "a thing"
+           : type == 7 ? "a group"
+                       : "nothing";
+}
+
+static const char *items_name(uint32_t type)
+{
+    return type == 1   ? "text"
+           : type == 2 ? "integers"
+           : type == 3 ? "decimals"
+           : type == 4 ? "booleans"
+           : type == 6 ? "things"
+           : type == 7 ? "groups"
+                       : "nothing";
+}
+
+void festrt_thing_get_thing(const FestThing *thing, const char *name, uint64_t name_length,
+                            FestThing **slot, uint32_t location)
+{
+    const FestProperty *property = property_of(thing, name, name_length, location);
+    if (property == NULL) {
+        festrt_thing_assign(slot);
+        return;
+    }
+    if (property->type != 6) {
+        char message[200];
+        snprintf(message, sizeof message, "\"%.*s\" is %s, not a thing.",
+                 (int)(name_length < 120 ? name_length : 120), name, kind_name(property->type));
+        fail(location, message);
+    }
+    FestThing *value = property->value.thing;
+    value->references++;
+    thing_release(*slot, false);
+    *slot = value;
+}
+
+void festrt_thing_get_group(const FestThing *thing, const char *name, uint64_t name_length,
+                            FestGroup *group, uint32_t location)
+{
+    const FestProperty *property = property_of(thing, name, name_length, location);
+    char message[240];
+    if (property == NULL) {
+        group_release(group, false, 0);
+        return;
+    }
+    if (property->type != 7) {
+        snprintf(message, sizeof message, "\"%.*s\" is %s, not a group.",
+                 (int)(name_length < 120 ? name_length : 120), name, kind_name(property->type));
+        fail(location, message);
+    }
+    const FestGroup *value = property->value.group;
+    if (value->count > 0 && group->item != 0 && value->item != group->item &&
+        !(group->item == 3 && value->item == 2)) {
+        snprintf(message, sizeof message, "\"%.*s\" holds %s, but the group holds %s.",
+                 (int)(name_length < 120 ? name_length : 120), name, items_name(value->item),
+                 items_name(group->item));
+        fail(location, message);
+    }
+    if (group->item == 3 && value->item == 2) {
+        /* Whole numbers go into a group of decimals as decimals. */
+        group_release(group, false, 0);
+        for (uint64_t i = 0; i < value->count; i++) {
+            int64_t whole;
+            memcpy(&whole, (const char *)value->items + i * 8, sizeof whole);
+            double decimal = (double)whole;
+            uint64_t bits;
+            memcpy(&bits, &decimal, sizeof bits);
+            festrt_group_add_bits(group, bits);
+        }
+        return;
+    }
+    group_copy(group, value, 0, location);
+}
+
 void festrt_thing_set_text(FestThing *thing, const char *name, uint64_t name_length,
-                           const char *data, uint64_t length)
+                           const char *data, uint64_t length, uint32_t location)
 {
     if (thing == NULL) {
         return;
@@ -502,18 +824,18 @@ void festrt_thing_set_text(FestThing *thing, const char *name, uint64_t name_len
     /* The text may be this property's own, which setting it frees. */
     FestText copy = {NULL, 0, 0};
     festrt_text_set(&copy, data, length);
-    FestProperty *property = property_for(thing, name, name_length);
+    FestProperty *property = property_for(thing, name, name_length, location);
     property->type = 1;
     property->value.text = copy;
 }
 
 void festrt_thing_set_bits(FestThing *thing, const char *name, uint64_t name_length,
-                           uint32_t type, uint64_t bits)
+                           uint32_t type, uint64_t bits, uint32_t location)
 {
     if (thing == NULL || type < 2 || type > 4) {
         return;
     }
-    FestProperty *property = property_for(thing, name, name_length);
+    FestProperty *property = property_for(thing, name, name_length, location);
     property->type = type;
     if (type == 4) {
         property->value.boolean = bits != 0;
@@ -523,9 +845,9 @@ void festrt_thing_set_bits(FestThing *thing, const char *name, uint64_t name_len
 }
 
 void festrt_thing_get_text(const FestThing *thing, const char *name, uint64_t name_length,
-                           FestText *into)
+                           FestText *into, uint32_t location)
 {
-    const FestProperty *property = property_of(thing, name, name_length);
+    const FestProperty *property = property_of(thing, name, name_length, location);
     festrt_text_set(into, "", 0);
     if (property == NULL) {
         return;
@@ -540,16 +862,25 @@ void festrt_thing_get_text(const FestThing *thing, const char *name, uint64_t na
     case 3:
         festrt_append_decimal(into, property->value.decimal);
         break;
-    default:
+    case 4:
         festrt_append_boolean(into, property->value.boolean);
         break;
+    default: {
+        /* A thing or a group has no text of its own. */
+        char message[240];
+        snprintf(message, sizeof message,
+                 "\"%.*s\" is %s, so it can't be read as text or a number. Read it into a "
+                 "slot of its own type first.",
+                 (int)(name_length < 120 ? name_length : 120), name, kind_name(property->type));
+        fail(location, message);
+    }
     }
 }
 
 int64_t festrt_thing_get_integer(const FestThing *thing, const char *name,
                                  uint64_t name_length, uint32_t location)
 {
-    const FestProperty *property = property_of(thing, name, name_length);
+    const FestProperty *property = property_of(thing, name, name_length, location);
     if (property != NULL && property->type == 2) {
         return property->value.integer;
     }
@@ -557,7 +888,7 @@ int64_t festrt_thing_get_integer(const FestThing *thing, const char *name,
         return festrt_decimal_to_integer(property->value.decimal, location);
     }
     FestText text = {NULL, 0, 0};
-    festrt_thing_get_text(thing, name, name_length, &text);
+    festrt_thing_get_text(thing, name, name_length, &text, location);
     int64_t value = festrt_text_to_integer(text.data, text.length, location);
     festrt_text_free(&text);
     return value;
@@ -566,7 +897,7 @@ int64_t festrt_thing_get_integer(const FestThing *thing, const char *name,
 double festrt_thing_get_decimal(const FestThing *thing, const char *name, uint64_t name_length,
                                 uint32_t location)
 {
-    const FestProperty *property = property_of(thing, name, name_length);
+    const FestProperty *property = property_of(thing, name, name_length, location);
     if (property != NULL && property->type == 3) {
         return property->value.decimal;
     }
@@ -574,7 +905,7 @@ double festrt_thing_get_decimal(const FestThing *thing, const char *name, uint64
         return (double)property->value.integer;
     }
     FestText text = {NULL, 0, 0};
-    festrt_thing_get_text(thing, name, name_length, &text);
+    festrt_thing_get_text(thing, name, name_length, &text, location);
     double value = festrt_text_to_decimal(text.data, text.length, location);
     festrt_text_free(&text);
     return value;
@@ -583,12 +914,12 @@ double festrt_thing_get_decimal(const FestThing *thing, const char *name, uint64
 bool festrt_thing_get_boolean(const FestThing *thing, const char *name, uint64_t name_length,
                               uint32_t location)
 {
-    const FestProperty *property = property_of(thing, name, name_length);
+    const FestProperty *property = property_of(thing, name, name_length, location);
     if (property != NULL && property->type == 4) {
         return property->value.boolean;
     }
     FestText text = {NULL, 0, 0};
-    festrt_thing_get_text(thing, name, name_length, &text);
+    festrt_thing_get_text(thing, name, name_length, &text, location);
     bool value = festrt_text_to_boolean(text.data, text.length, location);
     festrt_text_free(&text);
     return value;
@@ -598,7 +929,7 @@ int32_t festrt_thing_compare_number(const FestThing *thing, const char *name,
                                     uint64_t name_length, uint64_t bits, bool decimal,
                                     uint32_t location)
 {
-    const FestProperty *property = property_of(thing, name, name_length);
+    const FestProperty *property = property_of(thing, name, name_length, location);
     int64_t whole = 0;
     double other;
     bool is_whole = false;
@@ -608,7 +939,7 @@ int32_t festrt_thing_compare_number(const FestThing *thing, const char *name,
     } else if (property == NULL || property->type != 3) {
         /* Text, a boolean or nothing: the number its text spells. */
         FestText text = {NULL, 0, 0};
-        festrt_thing_get_text(thing, name, name_length, &text);
+        festrt_thing_get_text(thing, name, name_length, &text, location);
         is_whole = festrt_parse_integer(text.data, (size_t)text.length, &whole);
         double spelled = is_whole ? 0 : festrt_text_to_decimal(text.data, text.length, location);
         festrt_text_free(&text);
@@ -628,9 +959,10 @@ int32_t festrt_thing_compare_number(const FestThing *thing, const char *name,
     return value < other ? -1 : value > other ? 1 : value == other ? 0 : 2;
 }
 
-bool festrt_thing_has(const FestThing *thing, const char *name, uint64_t name_length)
+bool festrt_thing_has(const FestThing *thing, const char *name, uint64_t name_length,
+                      uint32_t location)
 {
-    return property_of(thing, name, name_length) != NULL;
+    return property_of(thing, name, name_length, location) != NULL;
 }
 
 bool festrt_thing_empty(const FestThing *thing)

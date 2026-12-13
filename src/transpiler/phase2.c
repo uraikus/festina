@@ -41,6 +41,7 @@ typedef struct {
     size_t from, to;    /* VALUE_LITERAL: its tokens */
     unsigned source;    /* VALUE_ENV: an FNB_SOURCE code */
     bool named;         /* VALUE_ENV: the source has a name */
+    size_t names_end;   /* a property: where its names end and its thing's slot starts */
 } Value;
 
 typedef struct {
@@ -320,7 +321,9 @@ static int read_get(Phase2 *p, const char *line, const Token *tokens, size_t fro
 /* Whether tokens[at] can name a property; reports it when not. */
 static bool property_word(Phase2 *p, size_t at)
 {
-    if (fnb_property_word(p->line + p->tokens[at].start, p->tokens[at].length)) {
+    const Token *name = &p->tokens[at];
+    if (fnb_property_word(p->line + name->start, name->length) &&
+        memchr(p->line + name->start, '.', name->length) == NULL) {
         return true;
     }
     error(p, "a property's name is one word of letters, digits, \"_\" and \"-\", and not a "
@@ -328,10 +331,35 @@ static bool property_word(Phase2 *p, size_t at)
     return false;
 }
 
+/* Whether the names in tokens[from..slot_from), with `of` after each, make
+ * a path a property can have; reports it when not. */
+static bool property_names(Phase2 *p, size_t from, size_t slot_from)
+{
+    char path[256];
+    for (size_t at = from; at < slot_from; at += 2) {
+        if (!property_word(p, at)) {
+            return false;
+        }
+    }
+    if (property_path(p->line, p->tokens, from, slot_from, path) == 0) {
+        error(p, "the names of a property of a property are 255 bytes at most together.");
+        return false;
+    }
+    return true;
+}
+
+/* The operand that names the property whose names are checked already. */
+static uint64_t property_operand(Phase2 *p, uint32_t thing, size_t from, size_t slot_from)
+{
+    char path[256];
+    size_t length = property_path(p->line, p->tokens, from, slot_from, path);
+    return fnb_property(&p->writer, thing, path, length);
+}
+
 /* Reads the value in tokens[from..to), which holds at least one token. */
 static Value read_value(Phase2 *p, size_t from, size_t to, bool after_from)
 {
-    Value value = {VALUE_BAD, 0, TYPE_NONE, LITERAL_TEXT, from, to, 0, false};
+    Value value = {VALUE_BAD, 0, TYPE_NONE, LITERAL_TEXT, from, to, 0, false, 0};
     size_t n = to - from;
     const Token *first = &p->tokens[from];
 
@@ -350,9 +378,10 @@ static Value read_value(Phase2 *p, size_t from, size_t to, bool after_from)
             wanted = type_from_words(p->line, p->tokens, thing_at + 3, to);
         }
         if (wanted != TYPE_TEXT && wanted != TYPE_INTEGER && wanted != TYPE_DECIMAL &&
-            wanted != TYPE_BOOLEAN) {
+            wanted != TYPE_BOOLEAN && wanted != TYPE_THING && wanted != TYPE_GROUP) {
             error(p, ".festl reads a property with \"get <name> of memory %lu as <type>\", "
-                     "with text, an integer, a decimal or a boolean as the type.",
+                     "with text, an integer, a decimal, a boolean, a thing or a group as the "
+                     "type.",
                   (unsigned long)value.slot);
             return value;
         }
@@ -364,7 +393,7 @@ static Value read_value(Phase2 *p, size_t from, size_t to, bool after_from)
                   (unsigned long)value.slot, type_name(thing));
             return value;
         }
-        if (!property_word(p, from + 1)) {
+        if (!property_names(p, from + 1, thing_at)) {
             return value;
         }
         value.kind = VALUE_ENV;
@@ -372,6 +401,7 @@ static Value read_value(Phase2 *p, size_t from, size_t to, bool after_from)
         value.source = FNB_SOURCE_PROPERTY;
         value.named = true;
         value.from = from + 1;
+        value.names_end = thing_at;
         return value;
     }
     if (n == 2 && slot_in(p->line, p->tokens, to, from, &value.slot)) {
@@ -421,7 +451,7 @@ static uint64_t env_name(Phase2 *p, const Value *value)
     }
     const Token *name = &p->tokens[value->from];
     if (value->source == FNB_SOURCE_PROPERTY) {
-        return fnb_property(&p->writer, value->slot, p->line + name->start, name->length);
+        return property_operand(p, value->slot, value->from, value->names_end);
     }
     return fnb_text(&p->writer, p->line + name->start, name->length);
 }
@@ -893,7 +923,7 @@ static bool statement_respond(Phase2 *p)
             error(p, "\"respond with file\" needs a path.");
             return false;
         }
-        Value path = {VALUE_LITERAL, 0, TYPE_TEXT, LITERAL_TEXT, 3, p->count, 0, false};
+        Value path = {VALUE_LITERAL, 0, TYPE_TEXT, LITERAL_TEXT, 3, p->count, 0, false, 0};
         emit1(p, OP_RESPOND_FILE, 0, literal_text(p, &path));
         return false;
     }
@@ -948,21 +978,23 @@ static void statement_set_the(Phase2 *p)
  * of the type the line names. */
 static void set_property(Phase2 *p)
 {
-    uint32_t thing;
+    uint32_t thing = 0;
     SlotType held;
-    size_t connector = 5;
+    size_t at = 1; /* where the thing's slot starts, after the names */
+    is_property_read(p->line, p->tokens, 1, p->count, &at);
+    size_t connector = at + 2;
     while (connector < p->count && !word_at(p, connector, "to") &&
            !word_at(p, connector, "from")) {
         connector++;
     }
     SlotType type = TYPE_NONE;
-    if (slot_at(p, 3, &thing) && word_at(p, 5, "as") && connector < p->count) {
-        type = type_from_words(p->line, p->tokens, 6, connector);
+    if (slot_at(p, at, &thing) && word_at(p, at + 2, "as") && connector < p->count) {
+        type = type_from_words(p->line, p->tokens, at + 3, connector);
     }
     if (type != TYPE_TEXT && type != TYPE_INTEGER && type != TYPE_DECIMAL &&
-        type != TYPE_BOOLEAN) {
+        type != TYPE_BOOLEAN && type != TYPE_THING && type != TYPE_GROUP) {
         error(p, ".festl sets a property with \"set <name> of memory 1 as <type> to <value>\", "
-                 "with text, an integer, a decimal or a boolean as the type.");
+                 "with text, an integer, a decimal, a boolean, a thing or a group as the type.");
         return;
     }
     if (connector + 1 >= p->count) {
@@ -978,7 +1010,7 @@ static void set_property(Phase2 *p)
               type_name(held));
         return;
     }
-    if (!property_word(p, 1)) {
+    if (!property_names(p, 1, at)) {
         return;
     }
     Value value = read_value(p, connector + 1, p->count, false);
@@ -991,9 +1023,7 @@ static void set_property(Phase2 *p)
             given = type_name(value.type);
             break;
         }
-        emit2(p, opcode, 0, fnb_property(&p->writer, thing, p->line + p->tokens[1].start,
-                                         p->tokens[1].length),
-              value.slot);
+        emit2(p, opcode, 0, property_operand(p, thing, 1, at), value.slot);
         return;
     case VALUE_ENV:
         if (value.source == FNB_SOURCE_PROPERTY) {
@@ -1004,11 +1034,16 @@ static void set_property(Phase2 *p)
             given = "text";
             break;
         }
-        emit2(p, opcode, source_flags(&value),
-              fnb_property(&p->writer, thing, p->line + p->tokens[1].start, p->tokens[1].length),
+        emit2(p, opcode, source_flags(&value), property_operand(p, thing, 1, at),
               env_name(p, &value));
         return;
     case VALUE_LITERAL:
+        if (type == TYPE_THING || type == TYPE_GROUP) {
+            given = value.shape == LITERAL_INTEGER   ? "an integer"
+                    : value.shape == LITERAL_DECIMAL ? "a decimal"
+                                                     : shape_name(value.shape);
+            break;
+        }
         if (type != TYPE_TEXT && shape_type(value.shape) != type &&
             !(type == TYPE_DECIMAL && value.shape == LITERAL_INTEGER)) {
             given = value.shape == LITERAL_INTEGER   ? "an integer"
@@ -1017,10 +1052,7 @@ static void set_property(Phase2 *p)
             break;
         }
         if (literal_constant(p, &value, thing, type, &constant)) {
-            emit2(p, opcode, FNB_VALUE_CONSTANT,
-                  fnb_property(&p->writer, thing, p->line + p->tokens[1].start,
-                               p->tokens[1].length),
-                  constant);
+            emit2(p, opcode, FNB_VALUE_CONSTANT, property_operand(p, thing, 1, at), constant);
         }
         return;
     case VALUE_BAD:
@@ -1191,13 +1223,40 @@ static bool statement_set(Phase2 *p, uint32_t *target)
         }
         return false;
     }
-    if (type == TYPE_GROUP) {
-        error(p, "a group takes its items one at a time, with \"add\".");
-        return false;
-    }
-    if (type == TYPE_THING) {
-        error(p, "a thing takes its properties one at a time, as in \"set name of memory 1 as "
-                 "text to Bob\", or comes from \"index … of\" a group.");
+    if (type == TYPE_GROUP || type == TYPE_THING) {
+        /* A thing or a group is read from JSON text with `from`, or from
+         * a property that holds one (3.21). */
+        const char *how =
+            type == TYPE_GROUP
+                ? "a group takes its items one at a time, with \"add\", or is read from JSON "
+                  "text with \"from\"."
+                : "a thing takes its properties one at a time, as in \"set name of memory 1 as "
+                  "text to Bob\", comes from \"index … of\" a group, or is read from JSON text "
+                  "with \"from\".";
+        unsigned read = OP_CONVERT_PAIR(code_of(TYPE_TEXT), code_of(type));
+        if (!from) {
+            error(p, "%s", how);
+            return false;
+        }
+        if (type == TYPE_GROUP && !not_looped_over(p, slot)) {
+            return false;
+        }
+        Value json = read_value(p, 4, p->count, true);
+        if (json.kind == VALUE_READ && json.type == TYPE_TEXT) {
+            emit2(p, read, 0, slot, json.slot);
+        } else if (json.kind == VALUE_ENV && json.source == FNB_SOURCE_PROPERTY &&
+                   json.type == type) {
+            emit2(p, OP_GET_PROPERTY + code_of(type), 0, slot, env_name(p, &json));
+        } else if (json.kind == VALUE_ENV && json.type == TYPE_TEXT) {
+            emit2(p, read, source_flags(&json), slot, env_name(p, &json));
+        } else if (json.kind == VALUE_ENV) {
+            error(p, "memory %lu is %s, but this line reads the property as %s.",
+                  (unsigned long)slot, type_name(type), type_name(json.type));
+        } else if (json.kind == VALUE_LITERAL) {
+            emit2(p, read, FNB_VALUE_CONSTANT, slot, literal_text(p, &json));
+        } else if (json.kind != VALUE_BAD) {
+            error(p, "%s", how);
+        }
         return false;
     }
     Value value = read_value(p, 4, p->count, from);
@@ -1308,13 +1367,8 @@ static bool statement_show(Phase2 *p, size_t at, unsigned base)
             break;
         }
         if (value.type == TYPE_GROUP || value.type == TYPE_THING) {
-            if (base != 0) {
-                not_yet(p, value.type == TYPE_GROUP ? "respond with a group"
-                                                    : "respond with a thing");
-            } else {
-                emit1(p, value.type == TYPE_GROUP ? OP_PRINT_GROUP : OP_PRINT_THING, 0,
-                      value.slot);
-            }
+            emit1(p, base + (value.type == TYPE_GROUP ? OP_PRINT_GROUP : OP_PRINT_THING), 0,
+                  value.slot);
             break;
         }
         emit1(p,
@@ -1649,7 +1703,7 @@ static void statement_write(Phase2 *p, Keyword verb)
                       (verb == KW_WRITE ? (unsigned)FNB_WRITE : (unsigned)FNB_APPEND) * 16u +
                       code_of(type);
     if (to_path) {
-        Value path = {VALUE_LITERAL, 0, TYPE_NONE, LITERAL_TEXT, to + 2, p->count, 0, false};
+        Value path = {VALUE_LITERAL, 0, TYPE_NONE, LITERAL_TEXT, to + 2, p->count, 0, false, 0};
         emit2(p, opcode, FNB_VALUE_CONSTANT, literal_text(p, &path), slot);
         return;
     }
@@ -1770,7 +1824,7 @@ static void open_route(Phase2 *p, const Token *tokens, size_t at)
     if (tokens[at].kind != TOKEN_QUOTED) {
         error(p, "%s", needs);
     } else {
-        Value path = {VALUE_LITERAL, 0, TYPE_TEXT, LITERAL_TEXT, at, at + 1, 0, false};
+        Value path = {VALUE_LITERAL, 0, TYPE_TEXT, LITERAL_TEXT, at, at + 1, 0, false, 0};
         const Token *saved = p->tokens;
         p->tokens = tokens;
         uint64_t packed = literal_text(p, &path);

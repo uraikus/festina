@@ -16,39 +16,50 @@ typedef struct {
 
 /* A group: values of one type, in order (specification.md 3.19). Compiled
  * code keeps this layout in its slots. */
-typedef struct {
+typedef struct FestGroup {
     void *items;       /* FestText for text; 8 bytes each for integers and decimals; 1 for
-                          booleans; a FestThing pointer for things */
+                          booleans; a FestThing pointer for things; a FestGroup pointer,
+                          the group's own, for groups */
     uint64_t count;
     uint64_t capacity; /* in items */
     uint32_t item;     /* the type code of what it holds: 1 text, 2 integer, 3 decimal,
-                          4 boolean, 6 thing */
+                          4 boolean, 6 thing, 7 group; 0 while a group read from JSON
+                          is empty and so holds no type yet */
     uint32_t reserved;
 } FestGroup;
+
+struct FestThing;
+struct FestGroup;
 
 /* One property of a thing: a name and a value that carries its own type
  * (specification.md 3.19). */
 typedef struct {
     char *name;
     uint32_t length;
-    uint32_t type; /* 1 text, 2 integer, 3 decimal, 4 boolean */
+    uint32_t type; /* 1 text, 2 integer, 3 decimal, 4 boolean, 6 thing, 7 group */
     union {
         FestText text;
         int64_t integer;
         double decimal;
         bool boolean;
+        struct FestThing *thing; /* counted: this property is one of its holders */
+        struct FestGroup *group; /* the property's own */
     } value;
 } FestProperty;
 
 /* A thing: properties in the order they were first set. A slot holds a
  * pointer to one, and nothing when it has none. Things are counted, so
  * one that a group and a slot both hold lives until both let go. */
-typedef struct {
+typedef struct FestThing {
     uint64_t references;
     FestProperty *properties;
     uint64_t count;
     uint64_t capacity;
 } FestThing;
+
+/* How deep things and groups may sit inside one another. Past this, the
+ * runtime stops the program instead of running out of stack. */
+#define FESTRT_NESTING_MOST 1000
 
 /* ---- Setup ---- */
 
@@ -190,14 +201,49 @@ void festrt_thing_clear(FestThing **slot);
 /* Sets a property, replacing one of the same name; names ignore case.
  * `bits` is an integer, the 8 bytes of a decimal, or 0 or 1. */
 void festrt_thing_set_text(FestThing *thing, const char *name, uint64_t name_length,
-                           const char *data, uint64_t length);
+                           const char *data, uint64_t length, uint32_t location);
 void festrt_thing_set_bits(FestThing *thing, const char *name, uint64_t name_length,
-                           uint32_t type, uint64_t bits);
+                           uint32_t type, uint64_t bits, uint32_t location);
+/* A name may be a path, outermost first with dots between, as in
+ * `address.city`: each name but the last is a property that holds a thing.
+ * One that is missing makes the whole read missing; one that holds
+ * anything else stops the program.
+ *
+ * Sets a property to a thing, which the property then holds along with
+ * whoever held it before, or to a copy of a group. Fails when the thing
+ * would come to hold itself. */
+void festrt_thing_set_thing(FestThing *thing, const char *name, uint64_t name_length,
+                            FestThing *value, uint32_t location);
+void festrt_thing_set_group(FestThing *thing, const char *name, uint64_t name_length,
+                            const FestGroup *value, uint32_t location);
+/* Makes the slot hold the thing a property holds; a missing property
+ * gives a new thing with no properties. Fails for any other type. */
+void festrt_thing_get_thing(const FestThing *thing, const char *name, uint64_t name_length,
+                            FestThing **slot, uint32_t location);
+/* Fills the group, which keeps its item type, with a copy of the group a
+ * property holds; a missing property leaves it empty. Fails when the
+ * property is no group, or holds another type of item. */
+void festrt_thing_get_group(const FestThing *thing, const char *name, uint64_t name_length,
+                            FestGroup *group, uint32_t location);
+/* Adds a property under exactly this spelling, as reading JSON does: one
+ * spelled the same is replaced, and one that differs only in case stays
+ * beside it. Returns the property, its value zeroed and its type 0, for
+ * the caller to fill. */
+FestProperty *festrt_thing_add(FestThing *thing, const char *name, uint64_t name_length);
+/* Empties `into`, which keeps its item type when it has one, and fills it
+ * with a copy of `from`: text copied, things shared, groups copied. */
+void festrt_group_copy(FestGroup *into, const FestGroup *from, uint32_t location);
+/* Adds a group at the end of a group of groups, which then owns it; the
+ * caller's pointer came from malloc. */
+void festrt_group_add_group(FestGroup *group, FestGroup *item);
+/* Stops the program: `what` is nested too deeply. */
+_Noreturn void festrt_fail_nesting(uint32_t location);
+
 /* Reads a property as a type. One of that type is given as it is, and an
  * integer and a decimal convert as numbers do; any other goes through
  * its text, and fails as text would. A missing property is empty text. */
 void festrt_thing_get_text(const FestThing *thing, const char *name, uint64_t name_length,
-                           FestText *into);
+                           FestText *into, uint32_t location);
 int64_t festrt_thing_get_integer(const FestThing *thing, const char *name,
                                  uint64_t name_length, uint32_t location);
 double festrt_thing_get_decimal(const FestThing *thing, const char *name, uint64_t name_length,
@@ -213,7 +259,8 @@ bool festrt_thing_get_boolean(const FestThing *thing, const char *name, uint64_t
 int32_t festrt_thing_compare_number(const FestThing *thing, const char *name,
                                     uint64_t name_length, uint64_t bits, bool decimal,
                                     uint32_t location);
-bool festrt_thing_has(const FestThing *thing, const char *name, uint64_t name_length);
+bool festrt_thing_has(const FestThing *thing, const char *name, uint64_t name_length,
+                      uint32_t location);
 bool festrt_thing_empty(const FestThing *thing);
 
 void festrt_print_text(const char *data, uint64_t length);
