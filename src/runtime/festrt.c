@@ -23,6 +23,8 @@ void festrt_set_source(const char *file, bool lines)
 }
 
 static void run_contexts(void);
+static void write_out_files_quietly(void);
+static int exit_status = 0;
 
 int32_t festrt_run(void (*program)(void), const char *file, bool lines)
 {
@@ -32,6 +34,11 @@ int32_t festrt_run(void (*program)(void), const char *file, bool lines)
     program();
     run_contexts();
     fflush(stdout);
+    if (exit_status != 0) {
+        /* The main program failed and `on error` took the failure (3.22). */
+        write_out_files_quietly();
+        exit(exit_status);
+    }
     return 0;
 }
 
@@ -1920,6 +1927,7 @@ typedef struct FestJob {
 typedef struct {
     uint64_t block;
     uint64_t running; /* runs of it this context started that haven't ended */
+    char *failed;     /* what the first of them to fail said, until a wait takes it */
 } FestStarted;
 
 struct FestContext {
@@ -1937,6 +1945,8 @@ struct FestContext {
     void *data;        /* what a kit attached to it, and to what it starts */
     int64_t changed_rows; /* by its most recent query */
     bool catching;        /* it is inside an attempt */
+    char *error_message;  /* an `on error` run: the failure it was started for */
+    uint32_t error_line;
     void (*ended)(void *data); /* called when it ends; only the context the
                                   kit started has one */
     FestContext *next; /* in the ready queue, or among those waiting for a lock
@@ -2031,6 +2041,7 @@ static FestStarted *started_of(FestContext *context, uint64_t block, bool make)
     FestStarted *made = &context->started[context->started_count++];
     made->block = block;
     made->running = 0;
+    made->failed = NULL;
     return made;
 }
 
@@ -2049,6 +2060,91 @@ static bool let_one_start(void)
     return true;
 }
 
+/* ---- `on error` (specification.md 3.22) ---- */
+
+static void (*error_block)(void *parent, void *outer) = NULL;
+static FestContext *error_parent = NULL;
+static void *error_outer = NULL;
+/* What the next context to start is an `on error` run for. */
+static char *starting_error = NULL;
+static uint32_t starting_error_line = 0;
+
+void festrt_on_error(FestContext *parent, void (*block)(void *parent, void *outer), void *outer)
+{
+    error_parent = parent;
+    error_block = block;
+    error_outer = outer;
+}
+
+void festrt_error_text(const FestContext *context, FestText *text, bool line)
+{
+    if (line) {
+        text->length = 0;
+        festrt_append_integer(text, context != NULL ? (int64_t)context->error_line : 0);
+    } else {
+        const char *message =
+            context != NULL && context->error_message != NULL ? context->error_message : "";
+        festrt_text_set(text, message, strlen(message));
+    }
+}
+
+static void unlock_all(FestContext *context);
+
+void festrt_uncaught(FestContext *context, uint32_t kind)
+{
+    if (!failing) {
+        return;
+    }
+    char *message = failure_message;
+    uint32_t line = failure_location;
+    failure_message = NULL;
+    failing = false;
+    catching = false; /* what goes wrong from here is no attempt's */
+    if (error_block == NULL) {
+        fatal(line, message); /* no `on error` has been reached yet */
+    }
+    if (context != NULL) {
+        unlock_all(context);
+    }
+    if (kind == 0) {
+        exit_status = 1;
+    } else if (kind == 1 && context != NULL && context->parent != NULL) {
+        FestStarted *started = started_of(context->parent, context->block, false);
+        if (started != NULL && started->failed == NULL) {
+            size_t size = strlen(message) + 1;
+            started->failed = malloc(size);
+            if (started->failed == NULL) {
+                fatal(0, "out of memory.");
+            }
+            memcpy(started->failed, message, size);
+        }
+    }
+    /* The block runs until it first has to wait, and takes the message. */
+    starting_error = message;
+    starting_error_line = line;
+    error_block(error_parent, error_outer);
+    catching = false;
+}
+
+void festrt_wait_failed(FestContext *context, uint64_t block, uint32_t location)
+{
+    FestStarted *started = context != NULL ? started_of(context, block, false) : NULL;
+    if (started == NULL || started->failed == NULL) {
+        return;
+    }
+    char *said = started->failed;
+    started->failed = NULL;
+    size_t size = strlen(said) + 64;
+    char *message = malloc(size);
+    if (message == NULL) {
+        fatal(0, "out of memory.");
+    }
+    snprintf(message, size, "the block this line waited for failed: %s", said);
+    free(said);
+    fail(location, message);
+    free(message);
+}
+
 FestContext *festrt_context_start(FestContext *parent, void *handle, uint64_t block)
 {
     FestContext *context = calloc(1, sizeof *context);
@@ -2058,6 +2154,9 @@ FestContext *festrt_context_start(FestContext *parent, void *handle, uint64_t bl
     context->handle = handle;
     context->parent = parent;
     context->block = block;
+    context->error_message = starting_error;
+    context->error_line = starting_error_line;
+    starting_error = NULL;
     if (starting_data != NULL || starting_ended != NULL) {
         context->data = starting_data;
         context->ended = starting_ended;
@@ -2152,7 +2251,11 @@ void festrt_context_end(FestContext *context)
             make_ready(parent);
         }
     }
+    for (size_t i = 0; i < context->started_count; i++) {
+        free(context->started[i].failed);
+    }
     free(context->started);
+    free(context->error_message);
     free(context);
     live_contexts--;
     if (live_contexts <= FESTRT_RUNS_MOST) {
@@ -2254,6 +2357,17 @@ bool festrt_lock(FestContext *context, void **slots, uint64_t count)
     }
     lock_last = context;
     return true;
+}
+
+/* Gives back every lock the context holds: its work has ended early. */
+static void unlock_all(FestContext *context)
+{
+    for (size_t at = held_count; at > 0; at--) {
+        if (at <= held_count && held_by[at - 1] == context) {
+            void *slot = held[at - 1];
+            festrt_unlock(context, &slot, 1);
+        }
+    }
 }
 
 void festrt_unlock_own(FestContext *context, void **slots, uint64_t count)

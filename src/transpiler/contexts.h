@@ -44,6 +44,10 @@ typedef enum {
     CONTEXT_SET_AFTER_RESPONSE,  /* the http code or a header set after the response */
     CONTEXT_REQUEST_TWICE,       /* a second `on request`; `other_index` is the first */
     CONTEXT_REQUEST_INSIDE,      /* `on request` inside another block */
+    /* The rules of `on error` (3.22). */
+    CONTEXT_ERROR_TWICE,         /* a second `on error`; `other_index` is the first */
+    CONTEXT_ERROR_INSIDE,        /* `on error` inside another block */
+    CONTEXT_ERROR_OUTSIDE,       /* the failure's message or line read outside it */
     CONTEXT_PORT_UNANSWERED,     /* a port is opened, at `index`, in a program with
                                     no `on request` */
     CONTEXT_ROUTE_INSIDE,        /* `on route` inside another block */
@@ -89,6 +93,10 @@ typedef struct {
                              included, plus where it sits; 0 outside it */
     size_t request_at;    /* the ON_REQUEST instruction, once one has been read */
     bool has_request;
+    size_t error_frame; /* how many contexts are open in `on error`, itself included; 0
+                           outside it */
+    size_t error_at;    /* the ON_ERROR instruction, once one has been read */
+    bool has_error;
     bool has_port;
     bool in_route;   /* the block being answered in is a route's */
     bool has_route, has_use;

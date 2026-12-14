@@ -730,8 +730,8 @@ static void environment(void)
                   (uint64_t)900 << 32, 0);
     ENV_CONDITION(condition, OP_COMPARE_AS(FNB_EQUALS, FNB_INTEGER) | left_env, name, 2);
     ENV_CONDITION(condition, equals_text | left_env | FNB_LEFT_CONSTANT, name, 1);
-    ENV_CONDITION(condition, equals_text | (UINT64_C(12) << FNB_LEFT_SOURCE_SHIFT), name, 1);
-    ENV_CONDITION(condition, equals_text | (UINT64_C(12) << FNB_RIGHT_SOURCE_SHIFT), 1, name);
+    ENV_CONDITION(condition, equals_text | (UINT64_C(14) << FNB_LEFT_SOURCE_SHIFT), name, 1);
+    ENV_CONDITION(condition, equals_text | (UINT64_C(14) << FNB_RIGHT_SOURCE_SHIFT), 1, name);
     ENV_CONDITION(condition, equals_text | (UINT64_C(1) << 28), 1, 1);
     ENV_CONDITION("app.fnb, instruction 2: its text lies outside the file.",
                   equals_text | right_env, 1, (uint64_t)900 << 32);

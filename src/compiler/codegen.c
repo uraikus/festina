@@ -31,6 +31,7 @@ typedef struct {
     LLVMValueRef item_text;  /* FOR_EACH over text or things: the item's storage, let go
                                 of where the loop ends */
     bool item_thing;         /* that item is a thing */
+    bool error;               /* ON_ERROR: the function is handed to libfestrt */
     bool attempt;             /* ATTEMPT (3.22) */
     LLVMBasicBlockRef caught; /* ATTEMPT: where a failure inside it goes */
 } Frame;
@@ -69,6 +70,10 @@ typedef struct {
     LLVMValueRef outer;   /* a block's parameter: pointers to the storage it
                              reaches in the contexts around it */
     LLVMBasicBlockRef cleanup, suspend;
+    unsigned kind; /* 0 the main program, 1 a non-blocking block, 2 a request's or a
+                      route's block, 3 the `on error` block */
+    LLVMBasicBlockRef failed; /* where a failure no attempt catches goes; made when
+                                 first needed */
     Capture *captures;
     size_t capture_count, capture_capacity;
     Owned *owned;
@@ -122,7 +127,8 @@ typedef struct {
     size_t cleared_count;
     Frame *frames;
     size_t frame_count, frame_capacity;
-    bool attempts; /* the program has an ATTEMPT */
+    bool attempts; /* the program has an ATTEMPT or an ON_ERROR */
+    bool on_error; /* the program has an ON_ERROR */
     Attempt *attempt_list;
     size_t attempt_count, attempt_capacity;
     /* Text made for one instruction, such as an environment variable's
@@ -515,6 +521,11 @@ static LLVMValueRef source_text(CompilerContext *ctx, unsigned source, uint64_t 
     LLVMValueRef text = temporary_text(ctx);
     if (source == FNB_SOURCE_ENV) {
         CALL(ctx, "festrt_env_get", nothing(ctx), text, name_data, name_length, location(ctx));
+    } else if (source == FNB_SOURCE_ERROR_MESSAGE || source == FNB_SOURCE_ERROR_LINE) {
+        LLVMValueRef runtime = current(ctx)->runtime;
+        CALL(ctx, "festrt_error_text", nothing(ctx),
+             runtime != NULL ? runtime : LLVMConstNull(ctx->ptr), text,
+             LLVMConstInt(ctx->i1, source == FNB_SOURCE_ERROR_LINE, 0));
     } else {
         LLVMValueRef runtime = current(ctx)->runtime;
         CALL(ctx, "festkit_http_request_text", nothing(ctx),
@@ -580,27 +591,52 @@ static Frame *attempt_around(CompilerContext *ctx)
     return NULL;
 }
 
-/* Tells libfestrt whether the code that follows is inside an attempt. */
+/* Whether a failure outside every attempt is kept here for `on error`:
+ * anywhere in a program that has the block, but inside the block itself. */
+static bool handles_failures(CompilerContext *ctx)
+{
+    return ctx->on_error && current(ctx)->kind != 3;
+}
+
+/* Tells libfestrt whether the code that follows keeps its failures. */
 static void catch_as_here(CompilerContext *ctx)
 {
     if (ctx->attempts) {
         LLVMValueRef runtime = current(ctx)->runtime;
         CALL(ctx, "festrt_catch", nothing(ctx),
              runtime != NULL ? runtime : LLVMConstNull(ctx->ptr),
-             LLVMConstInt(ctx->i1, attempt_around(ctx) != NULL, 0));
+             LLVMConstInt(ctx->i1, attempt_around(ctx) != NULL || handles_failures(ctx), 0));
     }
+}
+
+/* Where a failure goes that is met here: the end of the attempt around
+ * this code, or, in a program with `on error`, the end of the function's
+ * work. NULL when a failure here stops the program. */
+static LLVMBasicBlockRef failure_goes(CompilerContext *ctx)
+{
+    Frame *attempt = attempt_around(ctx);
+    if (attempt != NULL) {
+        return attempt->caught;
+    }
+    if (!handles_failures(ctx)) {
+        return NULL;
+    }
+    Function *f = current(ctx);
+    if (f->failed == NULL) {
+        f->failed = LLVMAppendBasicBlockInContext(ctx->context, f->function, "failed");
+    }
+    return f->failed;
 }
 
 /* Inside an attempt, leaves it when the instruction before this failed. */
 static void leave_if_failed(CompilerContext *ctx)
 {
-    Frame *attempt = attempt_around(ctx);
-    if (attempt == NULL) {
+    LLVMBasicBlockRef goes = failure_goes(ctx);
+    if (goes == NULL) {
         return;
     }
     LLVMBasicBlockRef next = LLVMAppendBasicBlockInContext(ctx->context, ctx->function, "went");
-    LLVMBuildCondBr(ctx->builder, call(ctx, "festrt_failing", ctx->i1, NULL, 0),
-                    attempt->caught, next);
+    LLVMBuildCondBr(ctx->builder, call(ctx, "festrt_failing", ctx->i1, NULL, 0), goes, next);
     LLVMPositionBuilderAtEnd(ctx->builder, next);
 }
 
@@ -611,9 +647,9 @@ static void fail_if(CompilerContext *ctx, LLVMValueRef failed, const char *fail_
     LLVMBuildCondBr(ctx->builder, failed, fail, next);
     LLVMPositionBuilderAtEnd(ctx->builder, fail);
     CALL(ctx, fail_function, nothing(ctx), location(ctx));
-    Frame *attempt = attempt_around(ctx);
-    if (attempt != NULL) {
-        LLVMBuildBr(ctx->builder, attempt->caught); /* the failure is kept */
+    LLVMBasicBlockRef goes = failure_goes(ctx);
+    if (goes != NULL) {
+        LLVMBuildBr(ctx->builder, goes); /* the failure is kept */
     } else {
         LLVMBuildUnreachable(ctx->builder);
     }
@@ -651,6 +687,8 @@ static bool begin_function(CompilerContext *ctx, const char *name, bool coroutin
     f->serial = ++ctx->serials;
     f->block = ctx->index;
     f->coroutine = coroutine;
+    f->kind = block ? 1 : 0;
+    f->failed = NULL;
     LLVMTypeRef parameters[2] = {ctx->ptr, ctx->ptr}; /* the starter's context, and `outer` */
     f->function =
         declared != NULL
@@ -689,9 +727,11 @@ static bool begin_function(CompilerContext *ctx, const char *name, bool coroutin
         f->runtime = CALL(ctx, "festrt_context_start", ctx->ptr,
                           block ? LLVMGetParam(f->function, 0) : none, f->handle,
                           LLVMConstInt(ctx->i64, f->block, 0));
-        if (block && ctx->attempts) {
-            /* Whoever starts it may be inside an attempt; it is not. */
-            CALL(ctx, "festrt_catch", nothing(ctx), f->runtime, LLVMConstInt(ctx->i1, 0, 0));
+        if (ctx->attempts) {
+            /* Whoever starts it may be inside an attempt; it is not. With
+             * `on error`, a failure anywhere is kept. */
+            CALL(ctx, "festrt_catch", nothing(ctx), f->runtime,
+                 LLVMConstInt(ctx->i1, ctx->on_error, 0));
         }
         f->cleanup = LLVMAppendBasicBlockInContext(ctx->context, f->function, "cleanup");
         f->suspend = LLVMAppendBasicBlockInContext(ctx->context, f->function, "suspend");
@@ -731,6 +771,26 @@ static void pause_when(CompilerContext *ctx, LLVMValueRef needed)
 static void end_function(CompilerContext *ctx)
 {
     Function *f = current(ctx);
+    LLVMValueRef context = f->runtime != NULL ? f->runtime : LLVMConstNull(ctx->ptr);
+    if (ctx->attempts) {
+        /* Nothing asks after a failure from here on, so none is kept. */
+        CALL(ctx, "festrt_catch", nothing(ctx), context, LLVMConstInt(ctx->i1, 0, 0));
+    }
+    if (f->failed != NULL) {
+        /* A failure no attempt caught ends the function's work here: a
+         * request is answered 500, and `on error` runs (3.22). */
+        LLVMBasicBlockRef ending =
+            LLVMAppendBasicBlockInContext(ctx->context, f->function, "ending");
+        LLVMBuildBr(ctx->builder, ending);
+        LLVMPositionBuilderAtEnd(ctx->builder, f->failed);
+        CALL(ctx, "festrt_catch", nothing(ctx), context, LLVMConstInt(ctx->i1, 0, 0));
+        if (f->kind == 2) {
+            CALL(ctx, "festkit_http_respond_status", nothing(ctx), context, integer(ctx, 500));
+        }
+        CALL(ctx, "festrt_uncaught", nothing(ctx), context, LLVMConstInt(ctx->i32, f->kind, 0));
+        LLVMBuildBr(ctx->builder, ending);
+        LLVMPositionBuilderAtEnd(ctx->builder, ending);
+    }
     if (f->coroutine) {
         /* A context waits for the blocks it started before it ends (3.15):
          * they may still be using its slots. */
@@ -1802,7 +1862,25 @@ static void compile_on_request(CompilerContext *ctx, const FnbInstruction *instr
     if (frame != NULL) {
         frame->block = true;
         frame->request = true;
-        begin_function(ctx, "festina_request", true, true, NULL);
+        if (begin_function(ctx, "festina_request", true, true, NULL)) {
+            current(ctx)->kind = 2;
+        }
+    }
+}
+
+/* `on error`: its body is a function libfestrt starts for each failure
+ * that no attempt catches. A failure inside it stops the program. */
+static void compile_on_error(CompilerContext *ctx, const FnbInstruction *instruction)
+{
+    (void)instruction;
+    Frame *frame = open_frame(ctx);
+    if (frame != NULL) {
+        frame->block = true;
+        frame->error = true;
+        if (begin_function(ctx, "festina_on_error", true, true, NULL)) {
+            current(ctx)->kind = 3;
+            catch_as_here(ctx);
+        }
     }
 }
 
@@ -1829,6 +1907,7 @@ static void compile_on_route(CompilerContext *ctx, const FnbInstruction *instruc
         frame->route = true;
         if (begin_function(ctx, NULL, true, true, route->function)) {
             ctx->route = route;
+            current(ctx)->kind = 2;
         }
     }
 }
@@ -2042,6 +2121,11 @@ static void start_block(CompilerContext *ctx, const Frame *frame)
         }
     }
     free(captures);
+    if (frame->error) {
+        /* The main program waits for every run of it, as for any block. */
+        CALL(ctx, "festrt_on_error", nothing(ctx), runtime_of(ctx), function, outer);
+        return;
+    }
     if (frame->request) {
         ctx->request_function = function;
         ctx->request_outer = outer;
@@ -2077,6 +2161,11 @@ static void compile_wait(CompilerContext *ctx, const FnbInstruction *instruction
     if (f->coroutine) {
         pause_when(ctx, CALL(ctx, "festrt_wait", ctx->i1, f->runtime,
                              integer(ctx, fnb_operand(instruction, 0))));
+        if (ctx->on_error) {
+            /* A block that failed makes the line that waits for it fail. */
+            CALL(ctx, "festrt_wait_failed", nothing(ctx), f->runtime,
+                 integer(ctx, fnb_operand(instruction, 0)), location(ctx));
+        }
     }
 }
 
@@ -2179,7 +2268,7 @@ static void end_attempt(CompilerContext *ctx, const Frame *frame)
             /* Inside another context: only where it ends matters. */
             if (opcode == OP_IF || opcode == OP_WHILE || opcode == OP_FOR_EACH ||
                 opcode == OP_ATTEMPT || opcode == OP_NONBLOCKING || opcode == OP_ON_REQUEST ||
-                opcode == OP_ON_ROUTE) {
+                opcode == OP_ON_ROUTE || opcode == OP_ON_ERROR) {
                 opened++;
             } else if (opcode == OP_END) {
                 if (opened == 0) {
@@ -2190,7 +2279,8 @@ static void end_attempt(CompilerContext *ctx, const Frame *frame)
             }
             continue;
         }
-        if (opcode == OP_NONBLOCKING || opcode == OP_ON_REQUEST || opcode == OP_ON_ROUTE) {
+        if (opcode == OP_NONBLOCKING || opcode == OP_ON_REQUEST || opcode == OP_ON_ROUTE ||
+                opcode == OP_ON_ERROR) {
             depth = 1;
             opened = 0;
         } else if ((opcode & 0xFF00) == OP_MEMORY_ASSIGN || opcode == OP_FOR_EACH) {
@@ -2222,7 +2312,7 @@ static void end_attempt(CompilerContext *ctx, const Frame *frame)
             if (depth > 0) {
                 if (opcode == OP_IF || opcode == OP_WHILE || opcode == OP_FOR_EACH ||
                     opcode == OP_ATTEMPT || opcode == OP_NONBLOCKING ||
-                    opcode == OP_ON_REQUEST || opcode == OP_ON_ROUTE) {
+                    opcode == OP_ON_REQUEST || opcode == OP_ON_ROUTE || opcode == OP_ON_ERROR) {
                     opened++;
                 } else if (opcode == OP_END) {
                     if (opened == 0) {
@@ -2233,7 +2323,8 @@ static void end_attempt(CompilerContext *ctx, const Frame *frame)
                 }
                 continue;
             }
-            if (opcode == OP_NONBLOCKING || opcode == OP_ON_REQUEST || opcode == OP_ON_ROUTE) {
+            if (opcode == OP_NONBLOCKING || opcode == OP_ON_REQUEST || opcode == OP_ON_ROUTE ||
+                opcode == OP_ON_ERROR) {
                 depth = 1;
                 opened = 0;
             }
@@ -2432,6 +2523,7 @@ static const InstructionHandler instruction_table[TABLE_SIZE] = {
     [OP_UNSAFE_QUERY_ROWS] = compile_query,
     [OP_CHANGED_ROWS] = compile_changed_rows,
     [OP_ATTEMPT] = compile_attempt,
+    [OP_ON_ERROR] = compile_on_error,
     [OP_ATTEMPT_MESSAGE] = compile_attempt_read,
     [OP_ATTEMPT_LINE] = compile_attempt_read,
     [OP_PRINT_ATTEMPT_MESSAGE] = compile_attempt_read,
@@ -2498,9 +2590,13 @@ LLVMModuleRef compile_program(LLVMContextRef context, const FnbProgram *program,
     /* A program with any concurrency instruction is a coroutine from its
      * first line; one with none is a plain function, as it always was. */
     bool concurrent = false;
-    for (size_t i = 0; i < program->instruction_count && !concurrent; i++) {
-        unsigned family = fnb_instruction(program, i).opcode >> 8;
-        concurrent = family == (OP_NONBLOCKING >> 8) || family == (OP_OPEN_PORT >> 8);
+    for (size_t i = 0; i < program->instruction_count; i++) {
+        uint16_t opcode = fnb_instruction(program, i).opcode;
+        unsigned family = opcode >> 8;
+        concurrent = concurrent || family == (OP_NONBLOCKING >> 8) ||
+                     family == (OP_OPEN_PORT >> 8) || opcode == OP_ON_ERROR;
+        ctx.on_error = ctx.on_error || opcode == OP_ON_ERROR;
+        ctx.attempts = ctx.attempts || opcode == OP_ATTEMPT || opcode == OP_ON_ERROR;
     }
 
     ctx.module = LLVMModuleCreateWithNameInContext("festina", context);
@@ -2561,9 +2657,6 @@ LLVMModuleRef compile_program(LLVMContextRef context, const FnbProgram *program,
         ctx.route_count = 0;
     }
 
-    for (size_t i = 0; i < program->instruction_count && !ctx.attempts; i++) {
-        ctx.attempts = fnb_instruction(program, i).opcode == OP_ATTEMPT;
-    }
     for (ctx.index = 0; ctx.index < program->instruction_count; ctx.index++) {
         FnbInstruction instruction = fnb_instruction(program, ctx.index);
         /* The loader accepts only opcodes it knows; a missing handler here

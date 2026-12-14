@@ -1,0 +1,18 @@
+comment The on error block and what reads a failure inside it.
+assign $seen as an integer
+on error start
+    assign $text as text
+    assign $where as an integer
+    print the message
+    print the line
+    set $text to the message
+    if the line equals '3' then print line three
+    attempt set $where from the line
+    if attempt failed then print message of attempt
+    lock $seen
+    add 1 to $seen
+    unlock $seen
+    free $where
+    free $text
+end
+print ready

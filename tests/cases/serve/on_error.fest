@@ -1,0 +1,29 @@
+comment a server with on error: a request that fails gets 500, and the next is answered
+assign $failures as an integer
+on error start
+    lock $failures
+    add 1 to $failures
+    unlock $failures
+end
+open port get FESTINA_TEST_HTTP_PORT from env
+
+on route '/number/:n' start
+    assign $n as an integer
+    set $n from the n parameter
+    respond with $n
+    free $n
+end
+on request start
+    if the path equals '/failures' then start
+        lock $failures
+        respond with $failures
+        unlock $failures
+    end
+    else if the path equals '/json' then start
+        assign $body as a thing
+        set $body from the body
+        respond with $body
+        free $body
+    end
+    else use route
+end

@@ -90,5 +90,16 @@ void test_attempts(void)
 
     festrt_catch(NULL, false);
     CHECK(!festrt_failing());
+
+    /* `on error`: with no failure kept there is nothing to hand over, a
+     * context that is no run of the block reads an empty failure, and a
+     * wait with no context finds nothing failed. */
+    festrt_uncaught(NULL, 0);
+    festrt_error_text(NULL, &text, false);
+    CHECK(text.length == 0);
+    festrt_error_text(NULL, &text, true);
+    CHECK(text.length == 1 && text.data[0] == '0');
+    festrt_wait_failed(NULL, 3, 21);
+    CHECK(!festrt_failing());
     festrt_text_free(&text);
 }

@@ -70,7 +70,8 @@
     F(festkit_sqlite_begin) F(festkit_sqlite_sql) F(festkit_sqlite_text)                 \
     F(festkit_sqlite_integer) F(festkit_sqlite_decimal) F(festkit_sqlite_boolean)        \
     F(festkit_sqlite_run) F(festrt_catch) F(festrt_failing) F(festrt_take_failure)       \
-    F(festrt_unlock_own)
+    F(festrt_unlock_own) F(festrt_on_error) F(festrt_uncaught) F(festrt_error_text)      \
+    F(festrt_wait_failed)
 
 static char *copy_text(const char *text)
 {

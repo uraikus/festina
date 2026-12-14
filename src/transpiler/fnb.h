@@ -48,7 +48,10 @@ typedef enum {
  * constants: one byte of length, then the name. The value is read as the
  * type the instruction works on. */
 #define FNB_SOURCE_PROPERTY 11
-#define FNB_SOURCE_LAST 11
+/* Inside ON_ERROR: the failure the block was started for (3.22). */
+#define FNB_SOURCE_ERROR_MESSAGE 12
+#define FNB_SOURCE_ERROR_LINE 13
+#define FNB_SOURCE_LAST 13
 #define FNB_VALUE_SOURCE_SHIFT 4
 #define FNB_VALUE_SOURCE_MASK 0x00F0
 #define FNB_VALUE_FROM_ENV (FNB_SOURCE_ENV << FNB_VALUE_SOURCE_SHIFT)
@@ -169,6 +172,7 @@ typedef enum {
     /* Error handling (3.22). What reads an attempt names it by the index
      * of its ATTEMPT instruction, as WAIT names a block. */
     OP_ATTEMPT = 0x1001,         /* opens an attempt, which END closes */
+    OP_ON_ERROR = 0x1002,        /* opens the block for failures no attempt catches */
     OP_ATTEMPT_FAILED = 0x1011,  /* a condition whose left operand is an attempt (5.4) */
     OP_ATTEMPT_MESSAGE = 0x1021, /* a text slot, then the attempt */
     OP_ATTEMPT_LINE = 0x1022,    /* an integer slot, then the attempt */
@@ -278,6 +282,9 @@ typedef enum { FNB_USE_READ, FNB_USE_WRITE, FNB_USE_ASSIGN, FNB_USE_RELEASE } Fn
 /* Whether the instruction reads a property of the request, and whether
  * `name` can be the name of a header or a parameter. */
 bool fnb_reads_request(uint16_t opcode, uint16_t flags, const uint64_t *operands, size_t count);
+/* Whether it reads the message or the line of the failure an ON_ERROR runs
+ * for (3.22). */
+bool fnb_reads_error(uint16_t opcode, uint16_t flags, const uint64_t *operands, size_t count);
 bool fnb_request_name(const char *name, size_t length);
 
 /* Calls `visit` for each slot an instruction reads or changes. The slots

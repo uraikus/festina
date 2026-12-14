@@ -14,9 +14,10 @@ static char seen[1024];
 static const char *events_of(const char *source)
 {
     static const char *const names[] = {"if",      "else",       "while", "for",       "background",
-                                        "attempt", "request",    "route", "other",     "statement",
-                                        "end",     "IF",         "WHILE", "FOR",       "BACKGROUND",
-                                        "ATTEMPT", "REQUEST",    "ROUTE", "OTHER"};
+                                        "attempt", "request",    "error", "route",     "other",
+                                        "statement", "end",      "IF",    "WHILE",     "FOR",
+                                        "BACKGROUND", "ATTEMPT", "REQUEST", "ERROR",   "ROUTE",
+                                        "OTHER"};
     BlockTracker tracker;
     TokenList tokens;
     blocks_init(&tracker, "app.fest", NULL);
@@ -79,7 +80,8 @@ static void block_forms(void)
               "request+ / statement / end REQUEST / ");
     CHECK_STR(events_of("on route '/a' start\nrespond with 1\nend\n"),
               "route+ / statement / end ROUTE / ");
-    CHECK_STR(events_of("on error start\nprint 1\nend\n"), "other / statement / end OTHER / ");
+    CHECK_STR(events_of("on error start\nprint 1\nend\n"), "error+ / statement / end ERROR / ");
+    CHECK_STR(events_of("on timer start\nprint 1\nend\n"), "other / statement / end OTHER / ");
     /* A block still open where the file ends is closed there. */
     CHECK_STR(events_of("while $a less than 3 do start\nif $a equals 1 then start\n"),
               "while+ / if+ / IF WHILE ");

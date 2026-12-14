@@ -32,6 +32,11 @@ All notable changes to Festina are tracked here. Dates are in
 
 ### Added
 
+- **`on error`** (decisions.md #432). A program with an `on error`
+  block no longer stops at a failure no attempt catches: the block runs
+  with `the message` and `the line`, a request gets status 500, a
+  failed non-blocking block ends and makes `wait for` on it fail, and a
+  failed main program skips its rest and ends with exit code 1.
 - **Attempts** (decisions.md #431). `attempt start … end`, or
   `attempt` and one statement, runs statements that may fail without
   stopping the program; `if attempt failed`, `message of attempt` and

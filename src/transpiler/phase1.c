@@ -2114,6 +2114,7 @@ bool transpile_phase1_mapped(const char *file, const char *source, size_t length
                 case BLOCK_CLOSE_NONBLOCKING:
                 case BLOCK_CLOSE_ATTEMPT:
                 case BLOCK_CLOSE_REQUEST:
+                case BLOCK_CLOSE_ERROR:
                 case BLOCK_CLOSE_ROUTE:
                 case BLOCK_CLOSE_OTHER:
                     open_pop(&p);
@@ -2144,9 +2145,11 @@ bool transpile_phase1_mapped(const char *file, const char *source, size_t length
                     put_text(&p.buffer, "\n");
                     break;
                 case BLOCK_REQUEST:
+                case BLOCK_ERROR:
                     p.concurrent = true;
                     open_push(&p, OPEN_CONTEXT);
-                    put_text(&p.buffer, "on request start\n");
+                    put_text(&p.buffer, event->kind == BLOCK_ERROR ? "on error start\n"
+                                                                   : "on request start\n");
                     break;
                 case BLOCK_NONBLOCKING:
                 case BLOCK_ATTEMPT:

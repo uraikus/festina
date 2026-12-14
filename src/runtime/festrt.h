@@ -355,6 +355,24 @@ _Noreturn void festrt_fatal(uint32_t location, const char *message);
  * the running context, or NULL in a program with none. A context that
  * pauses inside an attempt is inside it again when it goes on. */
 void festrt_catch(FestContext *context, bool on);
+/* `on error` (3.22). The program hands over its block, as a function that
+ * is started like any block's, with the context that waits for it and what
+ * it reaches of that context's slots. */
+void festrt_on_error(FestContext *parent, void (*block)(void *parent, void *outer), void *outer);
+/* The failure the context kept was caught by no attempt: its work ends
+ * here. The failure is taken, the locks the context holds are given back,
+ * and the `on error` block runs in a context of its own, which holds the
+ * message and the line. `kind` says what failed: 0 the main program, whose
+ * exit code becomes 1; 1 a non-blocking block, which whoever waits for it
+ * will find failed; 2 a request's or a route's block. With no `on error`
+ * block handed over yet, it stops the program with the message. */
+void festrt_uncaught(FestContext *context, uint32_t kind);
+/* Inside `on error`: `the message` when `line` is false, `the line`, as
+ * text, when it is true. */
+void festrt_error_text(const FestContext *context, FestText *text, bool line);
+/* After a wait for `block`: fails when a run of it failed, with that
+ * failure's message after `the block this line waited for failed: `. */
+void festrt_wait_failed(FestContext *context, uint64_t block, uint32_t location);
 /* Gives back those of the slots that the context holds locked: what an
  * attempt that failed between a lock and its unlock does (3.22). */
 void festrt_unlock_own(FestContext *context, void **slots, uint64_t count);

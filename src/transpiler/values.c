@@ -208,7 +208,10 @@ unsigned value_source(const char *line, const Token *tokens, size_t from, size_t
     } properties[] = {{"method", FNB_SOURCE_METHOD},     {"path", FNB_SOURCE_PATH},
                       {"query", FNB_SOURCE_QUERY},       {"protocol", FNB_SOURCE_PROTOCOL},
                       {"body", FNB_SOURCE_BODY},         {"address", FNB_SOURCE_ADDRESS},
-                      {"port", FNB_SOURCE_PORT}};
+                      {"port", FNB_SOURCE_PORT},
+                      /* Inside `on error`: the failure it runs for (3.22). */
+                      {"message", FNB_SOURCE_ERROR_MESSAGE},
+                      {"line", FNB_SOURCE_ERROR_LINE}};
     *name = to;
     if (is_env_read(line, tokens, from, to)) {
         *name = from + 1;

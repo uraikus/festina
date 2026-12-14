@@ -219,6 +219,7 @@ static const OpcodeInfo opcodes[] = {
     {OP_CHANGED_ROWS, "CHANGED_ROWS", FORM_SLOT, FNB_INTEGER, 0, 0, 0},
 
     {OP_ATTEMPT, "ATTEMPT", FORM_NONE, 0, 0, 0, 0},
+    {OP_ON_ERROR, "ON_ERROR", FORM_NONE, 0, 0, 0, 0},
     {OP_ATTEMPT_MESSAGE, "ATTEMPT_MESSAGE", FORM_SLOT_ATTEMPT, FNB_TEXT, 0, 0, 0},
     {OP_ATTEMPT_LINE, "ATTEMPT_LINE", FORM_SLOT_ATTEMPT, FNB_INTEGER, 0, 0, 0},
     {OP_PRINT_ATTEMPT_MESSAGE, "PRINT_ATTEMPT_MESSAGE", FORM_ATTEMPT, 0, 0, 0, 0},
@@ -393,7 +394,35 @@ void fnb_slot_uses(uint16_t opcode, uint16_t flags, const uint64_t *operands, si
 /* Whether a value source is a property of the request being answered. */
 static bool from_request(unsigned source)
 {
-    return source > FNB_SOURCE_ENV && source != FNB_SOURCE_PROPERTY;
+    return source > FNB_SOURCE_ENV && source < FNB_SOURCE_PROPERTY;
+}
+
+/* Whether it is the message or the line of the failure an ON_ERROR runs for. */
+static bool from_error(unsigned source)
+{
+    return source == FNB_SOURCE_ERROR_MESSAGE || source == FNB_SOURCE_ERROR_LINE;
+}
+
+bool fnb_reads_error(uint16_t opcode, uint16_t flags, const uint64_t *operands, size_t count)
+{
+    const OpcodeInfo *info = info_of(opcode);
+    if (info == NULL) {
+        return false;
+    }
+    if (info->form != FORM_CONDITIONS) {
+        return from_error((flags & ENV) >> FNB_VALUE_SOURCE_SHIFT);
+    }
+    for (size_t i = 0; i + 2 < count; i += FNB_CONDITION_OPERANDS) {
+        uint64_t comparison = operands[i];
+        if (comparison != OP_INPUT_REMAINS && comparison != OP_ENV_HAS &&
+            comparison != OP_HAS_PROPERTY && comparison != OP_IS_EMPTY &&
+            comparison != OP_ATTEMPT_FAILED &&
+            (from_error((unsigned)((comparison >> FNB_LEFT_SOURCE_SHIFT) & 0xF)) ||
+             from_error((unsigned)((comparison >> FNB_RIGHT_SOURCE_SHIFT) & 0xF)))) {
+            return true;
+        }
+    }
+    return false;
 }
 
 bool fnb_reads_request(uint16_t opcode, uint16_t flags, const uint64_t *operands, size_t count)
@@ -409,6 +438,7 @@ bool fnb_reads_request(uint16_t opcode, uint16_t flags, const uint64_t *operands
         uint64_t comparison = operands[i];
         if (comparison != OP_INPUT_REMAINS && comparison != OP_ENV_HAS &&
             comparison != OP_HAS_PROPERTY && comparison != OP_IS_EMPTY &&
+            comparison != OP_ATTEMPT_FAILED &&
             (from_request((unsigned)((comparison >> FNB_LEFT_SOURCE_SHIFT) & 0xF)) ||
              from_request((unsigned)((comparison >> FNB_RIGHT_SOURCE_SHIFT) & 0xF)))) {
             return true;
@@ -1068,6 +1098,16 @@ static void context_problem(void *context, ContextProblem problem, size_t index,
         diagnostics_add_plain(l->out, HERE "a program has one ON_REQUEST, outside every block.",
                               file, at);
         break;
+    case CONTEXT_ERROR_TWICE:
+    case CONTEXT_ERROR_INSIDE:
+        diagnostics_add_plain(l->out, HERE "a program has one ON_ERROR, outside every block.",
+                              file, at);
+        break;
+    case CONTEXT_ERROR_OUTSIDE:
+        diagnostics_add_plain(l->out, HERE "%s reads a failure, and belongs inside ON_ERROR, "
+                                           "and not in a block inside it.",
+                              file, at, l->info->name);
+        break;
     }
 }
 
@@ -1189,7 +1229,7 @@ static bool check_operands(Loader *l)
         }
         return true;
     }
-    if (opcode == OP_NONBLOCKING || opcode == OP_ON_REQUEST) {
+    if (opcode == OP_NONBLOCKING || opcode == OP_ON_REQUEST || opcode == OP_ON_ERROR) {
         if (!open_block(l, OPEN_CONTEXT, 0, 0, 0)) {
             return false;
         }

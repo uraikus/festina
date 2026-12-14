@@ -1,0 +1,12 @@
+comment a failure inside on error stops the program
+assign $n as an integer
+on error start
+    assign $zero as an integer
+    print on error runs
+    divide $zero by 0
+    print not reached
+    free $zero
+end
+print before
+divide $n by 0
+print not reached either

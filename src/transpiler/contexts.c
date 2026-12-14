@@ -27,6 +27,7 @@ struct ContextBlock {
     uint32_t first_child; /* the blocks it starts itself, as contexts; 0 ends the list */
     uint32_t next_sibling;
     bool multi; /* a new run can start while an earlier one is still going */
+    bool error;   /* the `on error` block: a run for each failure nothing catches */
     bool request; /* the `on request` block: a run for each request, from its
                      `end` until the program stops */
     size_t open_from; /* where the range still open began, or NOWHERE */
@@ -326,6 +327,9 @@ static void close_block(Contexts *c, ContextFrame *frame)
         c->request_frame = 0;
         c->in_route = false;
     }
+    if (block->error) {
+        c->error_frame = 0;
+    }
     /* A context waits for the blocks it started before it ends. */
     for (uint32_t child = block->first_child; child != 0;
          child = c->blocks[child - 1].next_sibling) {
@@ -454,6 +458,31 @@ static void open_request(Contexts *c, ContextFrame *frame)
     }
 }
 
+/* `on error`: a block that runs once for each failure no attempt catches,
+ * from the line it ends on until the program stops, and so many at once
+ * (3.22). */
+static void open_error(Contexts *c, ContextFrame *frame)
+{
+    if (c->has_error) {
+        report(c, CONTEXT_ERROR_TWICE, c->now, 0, 0, c->error_at);
+    } else if (frame->context != 0 || c->open_count > frame->open_base) {
+        report(c, CONTEXT_ERROR_INSIDE, c->now, 0, 0, 0);
+    }
+    size_t before = c->block_count;
+    open_block(c, frame);
+    if (c->block_count > before) {
+        c->blocks[before].error = true;
+        c->blocks[before].multi = true;
+        if (c->error_frame == 0) {
+            c->error_frame = c->frame_count;
+        }
+    }
+    if (!c->has_error) {
+        c->has_error = true;
+        c->error_at = c->now;
+    }
+}
+
 /* `on route`: a block that answers the requests `use route` hands it, so
  * it runs as they do: many at once, until the program stops. */
 static void open_route(Contexts *c, ContextFrame *frame)
@@ -544,6 +573,10 @@ void contexts_instruction(Contexts *c, size_t index, uint16_t opcode, uint16_t f
     if (c->request_frame == 0 && fnb_reads_request(opcode, flags, operands, count)) {
         report(c, CONTEXT_THE_OUTSIDE, index, 0, 0, 0);
     }
+    if (c->frame_count != c->error_frame && fnb_reads_error(opcode, flags, operands, count)) {
+        /* The failure belongs to the run of `on error` it was started for. */
+        report(c, CONTEXT_ERROR_OUTSIDE, index, 0, 0, 0);
+    }
     switch (opcode) {
     case OP_OPEN_PORT:
         if (!c->has_port) {
@@ -555,6 +588,10 @@ void contexts_instruction(Contexts *c, size_t index, uint16_t opcode, uint16_t f
     case OP_ON_REQUEST:
         c->used = true;
         open_request(c, frame);
+        break;
+    case OP_ON_ERROR:
+        c->used = true;
+        open_error(c, frame);
         break;
     case OP_ON_ROUTE:
         c->used = true;

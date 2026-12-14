@@ -1,0 +1,17 @@
+assign memory 1 as an integer
+on error start
+    assign memory 2 as text
+    assign memory 3 as an integer
+    print the message
+    print the line
+    set memory 2 to the message
+    if the line equals '3' then print line three
+    attempt set memory 3 from the line
+    if attempt failed then print message of attempt
+    lock memory 1
+    add 1 to memory 1
+    unlock memory 1
+    free memory 3
+    free memory 2
+end
+print ready

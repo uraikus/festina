@@ -15,6 +15,7 @@ typedef enum {
     FRAME_NONBLOCKING,
     FRAME_ATTEMPT,
     FRAME_REQUEST,
+    FRAME_ERROR,
     FRAME_ROUTE,
     FRAME_OTHER
 } FrameKind;
@@ -103,6 +104,7 @@ static void close_top(BlockTracker *t, size_t line)
               : frame->kind == FRAME_NONBLOCKING ? BLOCK_CLOSE_NONBLOCKING
               : frame->kind == FRAME_ATTEMPT     ? BLOCK_CLOSE_ATTEMPT
               : frame->kind == FRAME_REQUEST     ? BLOCK_CLOSE_REQUEST
+              : frame->kind == FRAME_ERROR       ? BLOCK_CLOSE_ERROR
               : frame->kind == FRAME_ROUTE       ? BLOCK_CLOSE_ROUTE
               : frame->kind == FRAME_OTHER       ? BLOCK_CLOSE_OTHER
                                                  : BLOCK_CLOSE_IF,
@@ -376,12 +378,21 @@ void blocks_line(BlockTracker *t, size_t line_number, const char *line, const To
         bool request = match.keyword == KW_ON && start == 2 && token_is(line, &tokens[1], "request");
         /* And `on route <path> start`. */
         bool route = match.keyword == KW_ON && start == 3 && token_is(line, &tokens[1], "route");
+        /* And `on error start` (3.22). */
+        bool error = match.keyword == KW_ON && start == 2 && token_is(line, &tokens[1], "error");
         event(t,
-              request ? BLOCK_REQUEST : route ? BLOCK_ROUTE : start < count ? BLOCK_OTHER
-                                                                             : BLOCK_STATEMENT,
-              line_number, route ? 2 : 0, route ? 3 : count, request || route);
+              request ? BLOCK_REQUEST
+              : error ? BLOCK_ERROR
+              : route ? BLOCK_ROUTE
+              : start < count ? BLOCK_OTHER
+                              : BLOCK_STATEMENT,
+              line_number, route ? 2 : 0, route ? 3 : count, request || route || error);
         if (start < count) {
-            BlockFrame *frame = push(t, request ? FRAME_REQUEST : route ? FRAME_ROUTE : FRAME_OTHER,
+            BlockFrame *frame = push(t,
+                                     request ? FRAME_REQUEST
+                                     : error ? FRAME_ERROR
+                                     : route ? FRAME_ROUTE
+                                             : FRAME_OTHER,
                                      line_number);
             if (frame != NULL) {
                 read_start(t, frame, line_number, line, tokens, count, start);

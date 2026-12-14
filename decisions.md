@@ -1300,6 +1300,32 @@ The tests run every failure the runtime and the kits can report twice: once in a
 
 **Found by the checks.** `print` of a property that could not be read printed an empty line before the attempt was left; compiled code now leaves before the instruction uses what a failed read gave. "The last attempt" was first taken as the last to start, which the round trip through FNB showed to disagree with the reverser.
 
+432. ON ERROR
+
+Asked for: "Go ahead with \"on error\"", the second half of error handling after #431.
+
+**Built.**
+
+- `on error start … end`, once in a program, at the top level.
+- Inside it, `the message` and `the line` of the failure the run was started for.
+- After a failure no attempt catches, in a program that has the block: a request's or a route's block answers 500 with an empty body and the server carries on; a non-blocking block ends, its locks are given back, and `wait for` on it fails in the waiting context, which an attempt can catch; the main program skips its rest, what is still running carries on, and the program ends with exit code 1. Festina prints nothing itself.
+- A failure inside `on error` stops the program with its message, unless an attempt in the block catches it.
+
+**How it is built.** It rests on #431. In a program with ON\_ERROR the runtime keeps every failure, not only those inside attempts, and compiled code asks after every instruction. Outside an attempt the check jumps to the end of the function's work: one extra block per function, which answers 500 where the function is a request's, hands the failure to `libfestrt`, and then ends the way the function always ends, so what its slots hold is released by the code that already did that. `libfestrt` starts the `on error` function as it starts any block, as a child of the main program, which therefore waits for every run of it. A program without ON\_ERROR compiles exactly as before.
+
+**Readings I took, for the owner to confirm.**
+
+- `on error` takes failures from the line it ends on, as `on request` answers requests from the line it ends on. A failure above it stops the program, so the block belongs at the top. The other choices are to require it to come first, or to make it apply from the program's first line wherever it is written.
+- The wait for a failed block fails with `the block this line waited for failed: <the block's message>`. The specification's example is `block load failed: …`, with the block's label, and FNB keeps no labels. Keeping them would be a change to NONBLOCKING worth making on its own: the reverser would then write the program's real labels too.
+- `the line` is text, as every property read with `the` is; `set $n from the line` makes it a number. `line of attempt` is an integer.
+- `the message` and `the line` are read in the block itself, not in a non-blocking block inside it, since they belong to that run. A request's properties have the same rule.
+- Several runs of `on error` can be going at once, so a slot the block shares with the program needs a lock, by the rule `on request` already follows.
+- Exit code 1 is for a failure of the main program. A failed block or request that `on error` took leaves the exit code alone.
+- A failure after a request has been answered leaves that answer as it was; `on error` still runs.
+- A block nobody waits for, when it fails, just ends.
+
+**Changed on the way.** `festrt_run` now ends the process with the exit code when the main program failed, after writing out open files, as a failure that stops the program does.
+
 ## Questions settled while the specification was drafted
 
 Every question raised during drafting, by topic, with where its answer lives in specification.md.

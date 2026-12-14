@@ -2607,6 +2607,21 @@ static void context_problem(void *context, ContextProblem problem, size_t index,
     case CONTEXT_REQUEST_INSIDE:
         diagnostics_add(p->out, p->file, line, "\"on request\" can't be inside another block.");
         break;
+    case CONTEXT_ERROR_TWICE: {
+        size_t first = other_index < p->writer.line_count ? p->writer.lines[other_index] : 0;
+        diagnostics_add(p->out, p->file, line,
+                        "a program has one \"on error\" block, and it is on line %lu.",
+                        (unsigned long)first);
+        break;
+    }
+    case CONTEXT_ERROR_INSIDE:
+        diagnostics_add(p->out, p->file, line, "\"on error\" can't be inside another block.");
+        break;
+    case CONTEXT_ERROR_OUTSIDE:
+        diagnostics_add(p->out, p->file, line,
+                        "\"the message\" and \"the line\" are a failure's, and can only be "
+                        "read inside \"on error\", outside any block inside it.");
+        break;
     case CONTEXT_PORT_UNANSWERED:
         diagnostics_add(p->out, p->file, line,
                         "a program that opens a port needs an \"on request\" block to answer "
@@ -2768,8 +2783,9 @@ static void compile_events(Phase2 *p, const BlockTracker *blocks, const Token *t
             open_attempt(p, tokens, event->from, event->to);
             break;
         case BLOCK_REQUEST:
+        case BLOCK_ERROR:
             open_push(p, OPEN_CONTEXT, 0, 0, 0);
-            emit(p, OP_ON_REQUEST, 0, NULL, 0);
+            emit(p, event->kind == BLOCK_ERROR ? OP_ON_ERROR : OP_ON_REQUEST, 0, NULL, 0);
             flow_block(&p->flow);
             break;
         case BLOCK_ROUTE:
@@ -2781,6 +2797,7 @@ static void compile_events(Phase2 *p, const BlockTracker *blocks, const Token *t
         case BLOCK_CLOSE_NONBLOCKING:
         case BLOCK_CLOSE_ATTEMPT:
         case BLOCK_CLOSE_REQUEST:
+        case BLOCK_CLOSE_ERROR:
         case BLOCK_CLOSE_ROUTE: {
             size_t written = p->writer.current_line;
             p->line_number = event->line; /* where the block ended */

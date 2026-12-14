@@ -70,8 +70,8 @@ arithmetic, input, files, environment variables, `free`, `clear`, `if`,
 `on request`, `respond` and routes, on text, numbers, booleans,
 things with properties, and groups of any of them, read from JSON
 and written as JSON, SQLite databases with `connect` and `query`, and
-`attempt` for statements that may fail. HTTPS, PostgreSQL and
-`on error` are not built yet, and serving runs on Linux only so far. The language is defined in
+`attempt` and `on error` for what may fail. HTTPS and PostgreSQL are
+not built yet, and serving runs on Linux only so far. The language is defined in
 [specification.md](specification.md), and the build order is in
 [todo.md](todo.md).
 

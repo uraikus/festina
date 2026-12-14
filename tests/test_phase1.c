@@ -227,7 +227,7 @@ static void errors(void)
 
 static void not_built_yet(void)
 {
-    fails("on error start\nend\n", 1, "\"on\" can't be transpiled yet.");
+    fails("on timer start\nend\n", 1, "\"on\" can't be transpiled yet.");
     fails("connect to postgres app\n", 1, "\"connect to postgres\" can't be transpiled yet.");
     fails("assign $a as text\nset $a to get random uuid\n", 2,
           "\"get\" starts a kind of value that can't be transpiled yet. If it is meant as text, "

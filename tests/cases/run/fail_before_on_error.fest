@@ -1,0 +1,7 @@
+comment a failure above the on error block is not its to take
+assign $n as an integer
+print before
+divide $n by 0
+on error start
+    print not reached
+end

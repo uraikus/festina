@@ -1199,6 +1199,94 @@ static void attempts(void)
 #undef LITERAL_SLOTS
 }
 
+/* `on error` (specification.md 3.22) through each pass. */
+static void on_error(void)
+{
+    gives("on error start\n    print the message\n    print the line\nend\n",
+          "on error start\n    print the message\n    print the line\nend\n");
+    compiles("assign memory 1 as text\non error start\n    assign memory 2 as text\n"
+             "    set memory 2 to the line\n    if the message equals 'x' then print the line\n"
+             "    free memory 2\nend\n");
+#define OUTSIDE "\"the message\" and \"the line\" are a failure's, and can only be read "     \
+                "inside \"on error\", outside any block inside it."
+    literal_fails("print the message\n", 1, OUTSIDE);
+    literal_fails("on error start\n    print x\nend\nprint the line\n", 4, OUTSIDE);
+    literal_fails("on error start\n    without blocking print the line\nend\n", 2, OUTSIDE);
+    literal_fails("on error start\n    print x\nend\nwithout blocking print the line\n", 4,
+                  OUTSIDE);
+    /* Two runs of the block can meet, so what they share is locked. */
+    source_fails("assign $n as an integer\non error start\n    add 1 to $n\nend\n", 3,
+                 "$n can be used by another context at the same time, so lock it first.");
+    literal_fails("on request start\n    respond with the message\nend\n", 2, OUTSIDE);
+    literal_fails("on error start\n    print x\nend\non error start\n    print y\nend\n", 4,
+                  "a program has one \"on error\" block, and it is on line 1.");
+    literal_fails("without blocking start\n    on error start\n        print x\n    end\nend\n",
+                  2, "\"on error\" can't be inside another block.");
+    literal_fails("on error start\n    respond with x\nend\n", 2,
+                  "\"respond\" only works inside \"on request\".");
+    source_fails("assign $n as an integer\non error start\n    add 1 to $n\nend\nadd 1 to $n\n",
+                 3, "$n can be used by another context at the same time, so lock it first.");
+
+    /* Files built by hand. Slots: 1 a thing, 2 an integer, 3 text. */
+    unsigned message = FNB_SOURCE_ERROR_MESSAGE << FNB_VALUE_SOURCE_SHIFT;
+    unsigned line = FNB_SOURCE_ERROR_LINE << FNB_VALUE_SOURCE_SHIFT;
+    begin();
+    fnb_emit(&writer, OP_ON_ERROR, 0, NULL, 0);
+    EMIT(OP_PRINT_TEXT, message, 0);
+    EMIT(OP_PRINT_TEXT, line, 0);
+    EMIT(OP_IF, 0,
+         OP_COMPARE_AS(FNB_EQUALS, FNB_TEXT) | ((uint64_t)FNB_SOURCE_ERROR_LINE << FNB_LEFT_SOURCE_SHIFT) |
+             ((uint64_t)FNB_SOURCE_ERROR_MESSAGE << FNB_RIGHT_SOURCE_SHIFT),
+         0, 0);
+    fnb_emit(&writer, OP_END, 0, NULL, 0);
+    fnb_emit(&writer, OP_END, 0, NULL, 0);
+    CHECK(load());
+
+#define BELONGS(name)                                                                    \
+    "app.fnb, instruction %d: " name " reads a failure, and belongs inside ON_ERROR, and " \
+    "not in a block inside it."
+    begin();
+    EMIT(OP_PRINT_TEXT, message, 0);
+    rejected("app.fnb, instruction 3: PRINT_TEXT reads a failure, and belongs inside ON_ERROR, "
+             "and not in a block inside it.");
+    begin();
+    fnb_emit(&writer, OP_ON_ERROR, 0, NULL, 0);
+    fnb_emit(&writer, OP_NONBLOCKING, 0, NULL, 0);
+    EMIT(OP_PRINT_TEXT, line, 0);
+    rejected("app.fnb, instruction 5: PRINT_TEXT reads a failure, and belongs inside ON_ERROR, "
+             "and not in a block inside it.");
+    begin();
+    fnb_emit(&writer, OP_ON_ERROR, 0, NULL, 0);
+    fnb_emit(&writer, OP_END, 0, NULL, 0);
+    EMIT(OP_IF, 0,
+         OP_COMPARE_AS(FNB_EQUALS, FNB_TEXT) | ((uint64_t)FNB_SOURCE_ERROR_LINE << FNB_LEFT_SOURCE_SHIFT) |
+             FNB_RIGHT_CONSTANT,
+         0, fnb_text(&writer, "3", 1));
+    rejected("app.fnb, instruction 5: IF reads a failure, and belongs inside ON_ERROR, and not "
+             "in a block inside it.");
+    begin();
+    fnb_emit(&writer, OP_ON_ERROR, 0, NULL, 0);
+    EMIT(OP_PRINT_TEXT, message, 1); /* the message has no name */
+    rejected("app.fnb, instruction 4: the instruction is damaged.");
+    begin();
+    fnb_emit(&writer, OP_ON_ERROR, 0, NULL, 0);
+    fnb_emit(&writer, OP_END, 0, NULL, 0);
+    fnb_emit(&writer, OP_ON_ERROR, 0, NULL, 0);
+    fnb_emit(&writer, OP_END, 0, NULL, 0);
+    rejected("app.fnb, instruction 5: a program has one ON_ERROR, outside every block.");
+    begin();
+    fnb_emit(&writer, OP_NONBLOCKING, 0, NULL, 0);
+    fnb_emit(&writer, OP_ON_ERROR, 0, NULL, 0);
+    fnb_emit(&writer, OP_END, 0, NULL, 0);
+    fnb_emit(&writer, OP_END, 0, NULL, 0);
+    rejected("app.fnb, instruction 4: a program has one ON_ERROR, outside every block.");
+    begin();
+    EMIT(OP_ON_ERROR, 0, 1);
+    rejected("app.fnb, instruction 3: ON_ERROR has the wrong number of operands.");
+#undef BELONGS
+#undef OUTSIDE
+}
+
 void test_things(void)
 {
     diagnostics_init(&diagnostics);
@@ -1212,6 +1300,7 @@ void test_things(void)
     groups_of_things();
     databases();
     attempts();
+    on_error();
     fnb_writer_free(&writer);
     diagnostics_free(&diagnostics);
     free(bytes);

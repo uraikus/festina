@@ -886,14 +886,14 @@ on error start
 end
 ```
 
-Inside `on error`, `the message` and `the line` give the uncaught failure's details, the same ones `message of attempt` and `line of attempt` give for an attempt.
+Inside `on error`, `the message` and `the line` give the uncaught failure's details, the same ones `message of attempt` and `line of attempt` give for an attempt. Like every property read with `the`, both are text (3.16), so the line goes into a number with `set $n from the line`. They belong to the run of the block that was started for the failure, so they are read in the block itself and not in a non-blocking block inside it: `"the message" and "the line" are a failure's, and can only be read inside "on error", outside any block inside it.`
 
-A program has at most one `on error` block, and each uncaught failure runs it once, in its own context. A failure inside `on error` itself stops the program. Without `on error`, an uncaught failure stops the program, as before (7).
+A program has at most one `on error` block, at the top level like `on request`, and each uncaught failure runs it once, in its own context. It takes failures from the line it ends on: one that happens above it stops the program as before, so the block goes at the top. Several runs can be going at once, so a slot the block shares with the rest of the program is locked, as in `on request` (3.15). A failure inside `on error` itself stops the program, unless an attempt inside the block catches it. Without `on error`, an uncaught failure stops the program, as before (7).
 
 **After an uncaught failure.** With `on error`, the work that failed ends and the rest carries on:
 
-- **In a request handler,** the client gets status 500 right away, with an empty body, and the server keeps handling other requests.
-- **In a non-blocking block,** that block ends. A `wait for` on it then fails in the waiting context, with a message such as `block load failed: query failed: no such table: orders`, and `attempt wait for load` can catch that, so a waiting block never carries on with half-loaded data.
+- **In a request handler,** the client gets status 500 right away, with an empty body, and the server keeps handling other requests. A route's block is the same. A failure after the response has been sent leaves that response as it was.
+- **In a non-blocking block,** that block ends, and the locks it holds are given back. A `wait for` on it then fails in the waiting context, with the block's message after `the block this line waited for failed: `, as in `the block this line waited for failed: query failed: no such table: orders.`, and `attempt wait for load` can catch that, so a waiting block never carries on with half-loaded data. A block nobody waits for just ends.
 - **In the main program,** the rest of it is skipped, while open ports and running blocks carry on. When nothing is left, the program ends with exit code 1, so scripts and CI still see that something went wrong.
 - **Messages.** With `on error`, Festina prints nothing itself; the block decides what to log. Without it, the first uncaught failure prints its message and stops the program (7).
 
@@ -1423,7 +1423,7 @@ This is the master list of FNB opcodes; the dispatch table and every example fol
 | Concurrency | 0x0C | NONBLOCKING 1, WAIT 2, LOCK 3, UNLOCK 4 |
 | Network | 0x0D | OPEN\_PORT 0x01, ON\_REQUEST 0x02, SET\_STATUS 0x05, SET\_HEADER 0x06; RESPOND\_TEXT 0x11, RESPOND\_TEXT\_CONSTANT 0x12, RESPOND\_TEXT\_PARTS 0x13, RESPOND\_INTEGER 0x14, RESPOND\_DECIMAL 0x15 and RESPOND\_BOOLEAN 0x16, each 0x0910 above the PRINT opcode for the same value; RESPOND\_FILE 0x19, RESPOND\_STATUS 0x1A; ON\_ROUTE 0x03, USE\_ROUTE 0x04 |
 | Database | 0x0F | CONNECT\_SQLITE 0x01, DISCONNECT 0x03; QUERY 0x11, QUERY\_ROWS 0x12, UNSAFE\_QUERY 0x13, UNSAFE\_QUERY\_ROWS 0x14; CHANGED\_ROWS 0x21. 0x02 is kept for CONNECT\_POSTGRES |
-| Error handling | 0x10 | ATTEMPT 0x01; ATTEMPT\_FAILED 0x11; ATTEMPT\_MESSAGE 0x21, ATTEMPT\_LINE 0x22, PRINT\_ATTEMPT\_MESSAGE 0x23, PRINT\_ATTEMPT\_LINE 0x24 |
+| Error handling | 0x10 | ATTEMPT 0x01, ON\_ERROR 0x02; ATTEMPT\_FAILED 0x11; ATTEMPT\_MESSAGE 0x21, ATTEMPT\_LINE 0x22, PRINT\_ATTEMPT\_MESSAGE 0x23, PRINT\_ATTEMPT\_LINE 0x24 |
 | Things and groups | 0x0E | GROUP\_ADD\_ plus the type of the value, numbered by type code: GROUP\_ADD\_TEXT is 0x0E01 and GROUP\_ADD\_BOOLEAN 0x0E04; GROUP\_ADD\_THING 0x06; GROUP\_REMOVE 0x11, GROUP\_COUNT 0x12, GROUP\_INDEX 0x13, GROUP\_EXTRACT 0x14, GROUP\_POSITION 0x15; SET\_PROPERTY\_ plus the type of the value, from SET\_PROPERTY\_TEXT 0x21 to SET\_PROPERTY\_BOOLEAN 0x24, then SET\_PROPERTY\_THING 0x26 and SET\_PROPERTY\_GROUP 0x27; GET\_PROPERTY\_THING 0x46 and GET\_PROPERTY\_GROUP 0x47; HAS\_PROPERTY 0x31 and IS\_EMPTY 0x32, inside an IF or WHILE |
 
 The other families, and the rest of this one, get their numbers when they are built.
@@ -1463,7 +1463,7 @@ The other families, and the rest of this one, get their numbers when they are bu
 | QUERY, UNSAFE\_QUERY | The SQL as text parts, as PRINT\_TEXT\_PARTS has them: a constant part is SQL, and a slot part is a value where it stands |
 | QUERY\_ROWS, UNSAFE\_QUERY\_ROWS | The slot of a group of things, which takes the rows, then the parts |
 | CHANGED\_ROWS | An integer slot, which takes the count |
-| ATTEMPT | None; END closes it |
+| ATTEMPT, ON\_ERROR | None; END closes it |
 | ATTEMPT\_FAILED | Only as a condition of an IF or WHILE (5.4): the opcode, the index of an ATTEMPT instruction, and zero |
 | ATTEMPT\_MESSAGE, ATTEMPT\_LINE | A text slot, or an integer slot, which takes the value; then the index of an ATTEMPT instruction |
 | PRINT\_ATTEMPT\_MESSAGE, PRINT\_ATTEMPT\_LINE | The index of an ATTEMPT instruction |
@@ -1654,6 +1654,8 @@ report.fest, line 12: can't convert 'abc' to an integer.
 | `disconnect` with anything after it | `"disconnect" stands alone.` |
 | Reading an attempt where none has ended, by a label none carries, from inside it, or from another context | `no attempt ends above this line in the same context.`, `no attempt labeled "load" starts above this line.`, `the attempt "load" has not ended here, so there is nothing to read yet.` or `the attempt "load" is in another context, and only its own can read it.` |
 | Two attempts with one label | `the label "load" is already used by the attempt on line 3.` |
+| A second `on error`, or one inside a block | `a program has one "on error" block, and it is on line 3.` or `"on error" can't be inside another block.` |
+| `the message` or `the line` outside `on error`, or in a block inside it | `"the message" and "the line" are a failure's, and can only be read inside "on error", outside any block inside it.` |
 | An attempt's message or line set into a slot of another type | `an attempt's message is text, but $n is an integer.` or `an attempt's line is an integer, but $name is text.` |
 | `respond` or `use route` inside an attempt | `"respond" can't be inside an attempt. Respond after it, so that no failure can come after the response.` or `"use route" can't be inside an attempt, since the route responds.` |
 | `stop loop` for a loop outside the attempt it is in | `"stop loop" can't leave an attempt: an attempt is left through its end.` |
@@ -1720,6 +1722,8 @@ In these messages a loop's own item and index are named `"this"` and `"this inde
 | A group added to, removed from, freed or cleared inside a FOR\_EACH over it | `memory 1 is being looped over, and can't change here.` |
 | A QUERY\_ROWS whose group doesn't hold things | `memory 1 is a group of an integer, but QUERY_ROWS gives things.` |
 | What reads an attempt naming none that ended above it in its context | `it names no attempt that ended above it in this context.` |
+| A second ON\_ERROR, or one inside a block | `a program has one ON_ERROR, outside every block.` |
+| The failure's message or line read outside ON\_ERROR, or in a block inside it | `PRINT_TEXT reads a failure, and belongs inside ON_ERROR, and not in a block inside it.` |
 | A response, a route's turn or a STOP\_LOOP that would leave, inside an attempt | `RESPOND_TEXT can't be inside an attempt.` or `STOP_LOOP can't leave an attempt.` |
 | A STOP\_LOOP that names no WHILE or FOR\_EACH open around it in its context | `STOP_LOOP names no loop around it.` |
 | A group freed or cleared while a slot that shows one of its things is assigned | `memory 1 shows a thing of memory 4, and is freed before it.` |
@@ -1746,6 +1750,7 @@ In these messages a loop's own item and index are named `"this"` and `"this inde
 | A query the database refuses | `query failed: no such table: userz.`; the last part is the database's own message |
 | A query with more than one statement, with no SQL, or with a value where SQL takes none | `query failed: a query runs one statement, and this SQL has more than one.`, `query failed: there is no SQL to run.` or `query failed: a value can only stand where SQL expects a value.` |
 | A row with a column of bytes that are no text | `query failed: column "photo" holds bytes that are no text, which can't be read yet.` |
+| Waiting for a block that failed, in a program with `on error` | `the block this line waited for failed: can't read notes.txt: it doesn't exist.` |
 | Things and groups inside one another more than 1,000 deep | `things and groups are nested too deeply.` |
 | Reading input when none remains | `there is no more input to read.` |
 | Every context waiting, with nothing left that could end a wait | `the program is waiting for something that can never happen.` |
@@ -1768,6 +1773,8 @@ The Festina compiler, written in C, turns FNB instructions into LLVM IR; it neve
 **Attempts.** ATTEMPT opens a block that ends at its END. FNB keeps no labels: what reads an attempt names it by the index of its ATTEMPT instruction, as WAIT names a block, and the loader checks that the attempt has ended above the instruction, in the same context. A .festl file written back from FNB gives an attempt a label, `attempt_1` for the first attempt and so on, only where a line reads one that is not the last to have ended.
 
 Inside an attempt, the compiler follows each instruction with a check that jumps to the attempt's end, and `libfestrt` hands the failure back to compiled code instead of stopping the program: the function that met the failure keeps its message, returns at once, and leaves what it was given usable. There is no unwinding and no `setjmp`. Compiled code tells `libfestrt` when it enters and leaves an attempt, and a context that pauses inside one is inside it again when it goes on. Where a failed attempt ends, it takes the message and the line into its own storage, in the frame of the function it sits in; frees the slots assigned inside it and the items of loops inside it; and gives back the locks the context took inside it. Code outside attempts compiles exactly as before, so attempts cost nothing where they aren't used; the one exception is that a program with any attempt no longer tells LLVM that the two arithmetic failures never return.
+
+**On error.** ON\_ERROR opens a block that compiles to a function of its own, like ON\_REQUEST, and is handed to `libfestrt` where its END is. In a program that has one, failures are kept everywhere but inside that block, and every instruction is followed by the check: outside an attempt it jumps to the end of the function's work, which answers 500 for a request's or a route's block, hands the failure to `libfestrt`, and ends as the function would have, releasing what its slots hold. `libfestrt` gives back the context's locks, notes a failed block for whoever waits for it, sets the exit code to 1 for the main program, and starts the `on error` function in a new context that holds the message and the line. The message and the line are value sources 12 and 13, read like a request's properties. A program without ON\_ERROR compiles as before.
 
 **Tasks.** Each task compiles to one private function, with its own slots in that function's frame. The O2 pipeline copies a task's body into the lines that run it wherever that is faster, so a small task costs no call, and a task run from only one line is always copied in. The transpiler never copies tasks itself, which keeps executables small and lets LLVM choose.
 
@@ -2080,11 +2087,11 @@ Run it from source with `festina example.fest` or from FNB with `festina example
 | PostgreSQL encryption | Remote: required and checked as sslmode=verify-full; local: encrypted when offered; sslmode and sslrootcert honoured; --allow-unencrypted-postgres for an unencrypted remote connection |
 | Compiling attempts | A check after each instruction inside an attempt; the runtime keeps the failure and returns; no unwinding or setjmp; zero cost outside attempts |
 | Attempts | attempt start … end, with an optional label, or attempt \<statement> on one line |
-| Uncaught failures | on error, at most one per program, runs once per uncaught failure in its own context, with the for details; with it, the failed work ends and the program carries on |
+| Uncaught failures | on error, at most one per program, runs once per uncaught failure in its own context, with the message and the line as its details; takes failures from the line it ends on; with it, the failed work ends and the program carries on |
 | Error details | if attempt \[label\] failed; message of attempt and line of attempt for an attempt; the message and the line inside on error |
 | Which attempt | Without a label, the last to have ended above the line in the same context; with one, that attempt, from below its end in its own context |
 | Slots and attempts | A slot an attempt assigns or frees is assigned on some paths only after it, unless it was unassigned before and is again at the end; the attempt frees what such a slot holds when it fails |
 | Attempt scope | Every run-time failure in its own context, innermost first; not non-blocking blocks; no rollback; locks released; maybe-set slots; respond only after an attempt |
 | Responding | respond never fails: a gone client is ignored, a missing file is 404, an unreadable one 500 |
-| After an uncaught failure | With on error: request gets 500; wait for a failed block fails (catchable); main program's rest skipped, exit code 1 once nothing is left; Festina prints nothing itself |
+| After an uncaught failure | With on error: request gets 500; a failed block's locks are given back; wait for a failed block fails (catchable), with the block's message after "the block this line waited for failed:"; main program's rest skipped, exit code 1 once nothing is left; Festina prints nothing itself |
 | Queries and requests in lines | query, unsafe query and request are dual, and inner after from or of; attempt and without blocking take start or a dual opcode other than if |

@@ -421,7 +421,8 @@ static void put_source_read(Reverser *r, unsigned source, uint64_t packed, unsig
         [FNB_SOURCE_METHOD] = "the method",     [FNB_SOURCE_PATH] = "the path",
         [FNB_SOURCE_QUERY] = "the query",       [FNB_SOURCE_PROTOCOL] = "the protocol",
         [FNB_SOURCE_BODY] = "the body",         [FNB_SOURCE_ADDRESS] = "the address",
-        [FNB_SOURCE_PORT] = "the port",
+        [FNB_SOURCE_PORT] = "the port",         [FNB_SOURCE_ERROR_MESSAGE] = "the message",
+        [FNB_SOURCE_ERROR_LINE] = "the line",
     };
     if (source == FNB_SOURCE_ENV) {
         put_env_read(r, packed);
@@ -972,6 +973,7 @@ static bool opens_block(const Reverser *r, size_t index)
     uint16_t opcode = fnb_instruction(r->program, index).opcode;
     return opcode == OP_IF || opcode == OP_WHILE || opcode == OP_FOR_EACH ||
            opcode == OP_NONBLOCKING || opcode == OP_ON_REQUEST || opcode == OP_ON_ROUTE ||
+           opcode == OP_ON_ERROR ||
            opcode == OP_ATTEMPT;
 }
 
@@ -1040,7 +1042,8 @@ static bool pair_blocks(Reverser *r)
         size_t context = SIZE_MAX;
         for (size_t k = open_count; k > 0 && context == SIZE_MAX; k--) {
             uint16_t opener = fnb_instruction(r->program, open[k - 1]).opcode;
-            if (opener == OP_NONBLOCKING || opener == OP_ON_REQUEST || opener == OP_ON_ROUTE) {
+            if (opener == OP_NONBLOCKING || opener == OP_ON_REQUEST || opener == OP_ON_ROUTE ||
+                opener == OP_ON_ERROR) {
                 context = open[k - 1];
             }
         }
@@ -1126,6 +1129,7 @@ static bool pair_blocks(Reverser *r)
         r->end_at[i] = SIZE_MAX;
         if (opcode == OP_IF || opcode == OP_WHILE || opcode == OP_FOR_EACH ||
             opcode == OP_NONBLOCKING || opcode == OP_ON_REQUEST || opcode == OP_ON_ROUTE ||
+           opcode == OP_ON_ERROR ||
             opcode == OP_ATTEMPT) {
             open[depth++] = i;
         } else if (opcode == OP_ELSE && depth > 0) {
@@ -1193,6 +1197,7 @@ static void write_program(Reverser *r)
             break;
         }
         case OP_ON_REQUEST:
+        case OP_ON_ERROR:
         case OP_ON_ROUTE: {
             if (r->end_at[i] == SIZE_MAX) {
                 break; /* the loader rules this out */
@@ -1203,7 +1208,8 @@ static void write_program(Reverser *r)
                 put_literal(r, fnb_operand(&instruction, 0), false); /* always in quotes */
                 put_text(&r->output, " start\n");
             } else {
-                put_text(&r->output, "on request start\n");
+                put_text(&r->output, instruction.opcode == OP_ON_ERROR ? "on error start\n"
+                                                                       : "on request start\n");
             }
             Frame *frame = &r->frames[r->frame_count++];
             frame->end = r->end_at[i];
