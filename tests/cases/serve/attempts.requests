@@ -1,0 +1,6 @@
+# a body that is no JSON gets an answer, and the server carries on
+POST / HTTP/1.1\r\nContent-Length: 7\r\n\r\n{"age":
+# an age that is no number
+POST / HTTP/1.1\r\nContent-Length: 14\r\n\r\n{"age": "old"}
+# a row the database refuses: the first insert stays, as nothing is rolled back
+POST / HTTP/1.1\r\nContent-Length: 11\r\n\r\n{"age": 30}

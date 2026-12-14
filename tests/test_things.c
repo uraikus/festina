@@ -992,6 +992,213 @@ static void databases(void)
 #undef LITERAL_ROWS
 }
 
+/* Attempts (specification.md 3.22): the statements through each pass. */
+static void attempts(void)
+{
+#define SLOTS "assign $n as an integer\nassign $text as text\n"
+#define LITERAL_SLOTS "assign memory 1 as an integer\nassign memory 2 as text\n"
+    /* A label is written in lowercase, as .festl keeps them. */
+    gives(SLOTS "attempt start Load\n    set $n from $text\nend LOAD\n"
+                "if attempt LOAD failed then print MESSAGE OF ATTEMPT Load\n"
+                "set $n to Line of attempt\n",
+          LITERAL_SLOTS "attempt start load\n    set memory 1 from get memory 2 as text\n"
+                        "end load\nif attempt load failed then print message of attempt load\n"
+                        "set memory 1 to line of attempt\n");
+    /* A slot with no type yet takes what it is set to. */
+    gives("assign $m\nassign $l\nattempt print hi\nset $m to message of attempt\n"
+          "set $l to line of attempt\n",
+          "assign memory 1 as text\nassign memory 2 as an integer\nattempt print hi\n"
+          "set memory 1 to message of attempt\nset memory 2 to line of attempt\n");
+    source_fails(SLOTS "attempt print hi\nset $n to message of attempt\n", 4,
+                 "$n is an integer but received text.");
+    source_fails(SLOTS "attempt print hi\nset $text to line of attempt\n", 4,
+                 "an attempt's line is an integer, but $text is text.");
+    source_fails(SLOTS "print message of attempt\n", 3,
+                 "no attempt ends above this line in the same context.");
+    source_fails(SLOTS "attempt start\n    if attempt failed then print early\nend\n", 4,
+                 "no attempt ends above this line in the same context.");
+    /* A slot an attempt changes is known of no longer, unless it was
+     * unassigned before the attempt and is again where it ends. */
+    source_fails("attempt start\n    assign $a as text\nend\nprint $a\n", 4,
+                 "$a might not be assigned here.");
+    source_fails("assign $a as text\nattempt free $a\nprint $a\n", 3,
+                 "$a might not be assigned here.");
+    source_fails("assign $a as text\nattempt start\n    free $a\n    assign $a as text\nend\n"
+                 "print $a\n",
+                 6, "$a might not be assigned here.");
+    source_fails("attempt assign $a as text\nassign $a as text\n", 2,
+                 "$a might already be assigned here.");
+    gives("attempt start\n    assign $a as text\n    free $a\nend\nassign $a as an integer\n",
+          "attempt start\n    assign memory 1 as text\n    free memory 1\nend\n"
+          "assign memory 1 as an integer\n");
+
+    compiles(LITERAL_SLOTS "attempt set memory 1 from get memory 2 as text\n"
+                           "if attempt failed then print message of attempt\n"
+                           "attempt start a\n    attempt start b\n        print x\n    end b\n"
+                           "end a\nprint line of attempt\nprint line of attempt a\n"
+                           "print message of attempt b\nset memory 2 to message of attempt b\n"
+                           "set memory 1 to line of attempt a\n"
+                           "while attempt a failed do print again\n");
+    literal_fails("if attempt failed then print x\n", 1,
+                  "no attempt ends above this line in the same context.");
+    literal_fails("print line of attempt\n", 1,
+                  "no attempt ends above this line in the same context.");
+    literal_fails("attempt print x\nif attempt a failed then print x\n", 2,
+                  "no attempt labeled \"a\" starts above this line.");
+    literal_fails("attempt start a\n    print line of attempt a\nend a\n", 2,
+                  "the attempt \"a\" has not ended here, so there is nothing to read yet.");
+    literal_fails("attempt start a\n    print x\nend a\nattempt start a\n    print x\nend a\n", 4,
+                  "the label \"a\" is already used by the attempt on line 1.");
+    literal_fails("attempt start a\n    print x\nend a\nwithout blocking print message of "
+                  "attempt a\n",
+                  4, "the attempt \"a\" is in another context, and only its own can read it.");
+    literal_fails("without blocking start\n    attempt print x\nend\n"
+                  "if attempt failed then print x\n",
+                  4,
+                  "no attempt ends above this line in the same context.");
+    literal_fails(LITERAL_SLOTS "attempt print x\nset memory 1 to message of attempt\n", 4,
+                  "an attempt's message is text, but memory 1 is an integer.");
+    literal_fails(LITERAL_SLOTS "attempt print x\nset memory 2 to line of attempt\n", 4,
+                  "an attempt's line is an integer, but memory 2 is text.");
+    literal_fails(LITERAL_SLOTS "while get memory 1 as an integer less than 3 do start\n"
+                                "    attempt stop loop\nend\n",
+                  4, "\"stop loop\" can't leave an attempt: an attempt is left through its "
+                     "end.");
+    literal_fails("on request start\n    attempt respond with hi\nend\n", 2,
+                  "\"respond\" can't be inside an attempt. Respond after it, so that no "
+                  "failure can come after the response.");
+    literal_fails("on request start\n    attempt use route\nend\n", 2,
+                  "\"use route\" can't be inside an attempt, since the route responds.");
+    literal_fails("attempt start\n    assign memory 1 as text\nend\nprint get memory 1 as text\n",
+                  4, "memory 1 might not be assigned here.");
+    literal_fails("assign memory 1 as text\nattempt free memory 1\nfree memory 1\n", 3,
+                  "memory 1 might not be assigned here.");
+
+    /* Files built by hand. Slots: 1 a thing, 2 an integer, 3 text. */
+#define ATTEMPT()                                                                        \
+    do {                                                                                 \
+        begin();                                                                         \
+        fnb_emit(&writer, OP_ATTEMPT, 0, NULL, 0);                                       \
+        fnb_emit(&writer, OP_END, 0, NULL, 0);                                           \
+    } while (0)
+    ATTEMPT(); /* the attempt is instruction 3 */
+    EMIT(OP_IF, 0, OP_ATTEMPT_FAILED, 3, 0);
+    fnb_emit(&writer, OP_END, 0, NULL, 0);
+    EMIT(OP_ATTEMPT_MESSAGE, 0, 3, 3);
+    EMIT(OP_ATTEMPT_LINE, 0, 2, 3);
+    EMIT(OP_PRINT_ATTEMPT_MESSAGE, 0, 3);
+    EMIT(OP_PRINT_ATTEMPT_LINE, 0, 3);
+    CHECK(load());
+
+#define NAMES_NONE "app.fnb, instruction 5: it names no attempt that ended above it in this " \
+                   "context."
+    ATTEMPT();
+    EMIT(OP_PRINT_ATTEMPT_LINE, 0, 4); /* an END, not an attempt */
+    rejected(NAMES_NONE);
+    ATTEMPT();
+    EMIT(OP_PRINT_ATTEMPT_MESSAGE, 0, 9); /* below this line */
+    rejected(NAMES_NONE);
+    ATTEMPT();
+    EMIT(OP_ATTEMPT_MESSAGE, 0, 3, 0);
+    rejected(NAMES_NONE);
+    ATTEMPT();
+    EMIT(OP_ATTEMPT_LINE, 0, 2, 5);
+    rejected(NAMES_NONE);
+    ATTEMPT();
+    EMIT(OP_IF, 0, OP_ATTEMPT_FAILED, 2, 0);
+    rejected(NAMES_NONE);
+    ATTEMPT();
+    EMIT(OP_IF, 0, OP_ATTEMPT_FAILED, 3, 1);
+    rejected("app.fnb, instruction 5: its condition is damaged.");
+    ATTEMPT();
+    EMIT(OP_ATTEMPT_MESSAGE, 0, 2, 3);
+    rejected("app.fnb, instruction 5: memory 2 is an integer, but ATTEMPT_MESSAGE needs "
+             "text.");
+    ATTEMPT();
+    EMIT(OP_ATTEMPT_LINE, 0, 3, 3);
+    rejected("app.fnb, instruction 5: memory 3 is text, but ATTEMPT_LINE needs an integer.");
+    ATTEMPT();
+    EMIT(OP_ATTEMPT_LINE, 0, 2);
+    rejected("app.fnb, instruction 5: ATTEMPT_LINE has the wrong number of operands.");
+    ATTEMPT();
+    EMIT(OP_PRINT_ATTEMPT_LINE, 0, 3, 3);
+    rejected("app.fnb, instruction 5: PRINT_ATTEMPT_LINE has the wrong number of operands.");
+    begin();
+    EMIT(OP_ATTEMPT, 0, 1);
+    rejected("app.fnb, instruction 3: ATTEMPT has the wrong number of operands.");
+    /* An attempt that is still open, and one in another context. */
+    begin();
+    fnb_emit(&writer, OP_ATTEMPT, 0, NULL, 0);
+    EMIT(OP_PRINT_ATTEMPT_LINE, 0, 3);
+    rejected("app.fnb, instruction 4: it names no attempt that ended above it in this "
+             "context.");
+    ATTEMPT();
+    fnb_emit(&writer, OP_NONBLOCKING, 0, NULL, 0);
+    EMIT(OP_PRINT_ATTEMPT_LINE, 0, 3);
+    rejected("app.fnb, instruction 6: it names no attempt that ended above it in this "
+             "context.");
+    begin();
+    fnb_emit(&writer, OP_NONBLOCKING, 0, NULL, 0);
+    fnb_emit(&writer, OP_ATTEMPT, 0, NULL, 0);
+    fnb_emit(&writer, OP_END, 0, NULL, 0);
+    fnb_emit(&writer, OP_END, 0, NULL, 0);
+    EMIT(OP_PRINT_ATTEMPT_LINE, 0, 4);
+    rejected("app.fnb, instruction 7: it names no attempt that ended above it in this "
+             "context.");
+    /* Nothing leaves an attempt but through its end, and nothing responds
+     * inside one. */
+    begin();
+    EMIT(OP_WHILE, 0, OP_INPUT_REMAINS, 0, 0);
+    fnb_emit(&writer, OP_ATTEMPT, 0, NULL, 0);
+    EMIT(OP_STOP_LOOP, 0, 3);
+    rejected("app.fnb, instruction 5: STOP_LOOP can't leave an attempt.");
+    begin();
+    fnb_emit(&writer, OP_ATTEMPT, 0, NULL, 0);
+    EMIT(OP_STOP_LOOP, 0, 3);
+    rejected("app.fnb, instruction 4: STOP_LOOP can't leave an attempt.");
+    begin();
+    fnb_emit(&writer, OP_ON_REQUEST, 0, NULL, 0);
+    fnb_emit(&writer, OP_ATTEMPT, 0, NULL, 0);
+    EMIT(OP_RESPOND_TEXT, 0, 3);
+    rejected("app.fnb, instruction 5: RESPOND_TEXT can't be inside an attempt.");
+    begin();
+    fnb_emit(&writer, OP_ON_REQUEST, 0, NULL, 0);
+    fnb_emit(&writer, OP_ATTEMPT, 0, NULL, 0);
+    EMIT(OP_RESPOND_STATUS, FNB_VALUE_CONSTANT, 500);
+    rejected("app.fnb, instruction 5: RESPOND_STATUS can't be inside an attempt.");
+    begin();
+    fnb_emit(&writer, OP_ON_REQUEST, 0, NULL, 0);
+    fnb_emit(&writer, OP_ATTEMPT, 0, NULL, 0);
+    fnb_emit(&writer, OP_USE_ROUTE, 0, NULL, 0);
+    rejected("app.fnb, instruction 5: USE_ROUTE can't be inside an attempt.");
+    /* A slot an attempt frees is not known to be assigned after it. */
+    begin();
+    fnb_emit(&writer, OP_ATTEMPT, 0, NULL, 0);
+    EMIT(OP_MEMORY_FREE, 0, 3);
+    fnb_emit(&writer, OP_END, 0, NULL, 0);
+    EMIT(OP_PRINT_TEXT, 0, 3);
+    rejected("app.fnb, instruction 6: memory 3 might not be assigned here.");
+    begin();
+    fnb_emit(&writer, OP_ATTEMPT, 0, NULL, 0);
+    EMIT(OP_MEMORY_FREE, 0, 3);
+    EMIT(OP_MEMORY_ASSIGN + FNB_TEXT, 0, 3);
+    fnb_emit(&writer, OP_END, 0, NULL, 0);
+    EMIT(OP_PRINT_TEXT, 0, 3);
+    rejected("app.fnb, instruction 7: memory 3 might not be assigned here.");
+    begin();
+    fnb_emit(&writer, OP_ATTEMPT, 0, NULL, 0);
+    EMIT(OP_MEMORY_ASSIGN + FNB_TEXT, 0, 9);
+    EMIT(OP_MEMORY_FREE, 0, 9);
+    fnb_emit(&writer, OP_END, 0, NULL, 0);
+    EMIT(OP_MEMORY_ASSIGN + FNB_INTEGER, 0, 9);
+    fnb_use_slot(&writer, 9);
+    CHECK(load());
+#undef ATTEMPT
+#undef NAMES_NONE
+#undef SLOTS
+#undef LITERAL_SLOTS
+}
+
 void test_things(void)
 {
     diagnostics_init(&diagnostics);
@@ -1004,6 +1211,7 @@ void test_things(void)
     things_at_run_time();
     groups_of_things();
     databases();
+    attempts();
     fnb_writer_free(&writer);
     diagnostics_free(&diagnostics);
     free(bytes);

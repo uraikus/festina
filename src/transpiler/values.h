@@ -67,7 +67,9 @@ typedef enum {
     CONDITION_INPUT_SHAPE,   /* `input remains` with more beside it */
     CONDITION_THING_HAS,     /* `<thing> has <name>`: the thing is tokens[left_from..left_to)
                                 and the name tokens[right_from] */
-    CONDITION_THING_EMPTY    /* `<thing> is empty`: the thing is tokens[left_from..left_to) */
+    CONDITION_THING_EMPTY,   /* `<thing> is empty`: the thing is tokens[left_from..left_to) */
+    CONDITION_ATTEMPT_FAILED /* `attempt [label] failed`: the label, if any, is
+                                tokens[left_from..left_to) */
 } ConditionResult;
 
 /* Reads the comparison that starts at tokens[*at], inside a condition that

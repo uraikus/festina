@@ -84,6 +84,11 @@ void flow_while(Flow *flow);
 /* Opens a non-blocking block. Like a loop's body, it must leave every slot
  * as it found it. */
 void flow_block(Flow *flow);
+/* Opens an attempt (3.22). It may stop at any of its statements, so a slot
+ * it assigns or frees is assigned on some paths only once it closes,
+ * unless the slot was unassigned before it and is unassigned at its end:
+ * what such a slot holds when the attempt fails, the attempt frees. */
+void flow_attempt(Flow *flow);
 /* Whether the slot isn't assigned, or was assigned in the innermost open
  * non-blocking block: only then may that block assign or free it. */
 bool flow_owned(const Flow *flow, uint32_t slot);

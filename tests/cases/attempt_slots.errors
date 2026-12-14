@@ -1,0 +1,3 @@
+attempt_slots.fest, line 6: $inner might not be assigned here.
+attempt_slots.fest, line 7: $kept might not be assigned here.
+attempt_slots.fest, line 13: this value can't be transpiled yet.

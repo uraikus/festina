@@ -56,7 +56,7 @@ typedef struct {
 } Phase1;
 
 struct Open {
-    enum { OPEN_IF, OPEN_LOOP, OPEN_CONTEXT } kind;
+    enum { OPEN_IF, OPEN_LOOP, OPEN_CONTEXT, OPEN_ATTEMPT } kind;
     char label[64];       /* a loop's, in lowercase; empty for none */
     uint32_t item, index; /* a `for each` loop's own slots; 0 for others */
 };
@@ -488,6 +488,17 @@ static void statement_assign(Phase1 *p)
 static void statement_set_the(Phase1 *p);
 static bool group_of_things(Phase1 *p, uint32_t group, const char *what);
 static bool put_query(Phase1 *p, size_t at, bool unsafe);
+static bool reads_attempt(const Phase1 *p, size_t at);
+static void put_attempt_read(Phase1 *p, size_t at);
+
+/* Writes text in lowercase: a label, which .festl keeps that way. */
+static void put_lower(Buffer *buffer, const char *text, size_t length)
+{
+    for (size_t i = 0; i < length; i++) {
+        char c = (text[i] >= 'A' && text[i] <= 'Z') ? (char)(text[i] - 'A' + 'a') : text[i];
+        put(buffer, &c, 1);
+    }
+}
 static bool put_place(Phase1 *p, size_t from, size_t to, const char *what, uint32_t *group);
 
 /* set <name> of <thing> to <value>, or from <value>: the property takes
@@ -632,6 +643,23 @@ static bool statement_set(Phase1 *p)
                 put_slot(&p->buffer, group);
                 put_text(&p->buffer, "\n");
             }
+        }
+        return false;
+    }
+    if (!from && reads_attempt(p, connector + 1)) {
+        /* set <text> to message of attempt, set <integer> to line of attempt */
+        bool line = word_at(p, connector + 1, "line");
+        char name[128];
+        if (type != (line ? TYPE_INTEGER : TYPE_TEXT)) {
+            error(p, line ? "an attempt's line is an integer, but %s is %s."
+                          : "an attempt's message is text, but %s is %s.",
+                  slot_text(p, slot, name, sizeof name), type_name(type));
+        } else {
+            put_text(&p->buffer, "set ");
+            put_slot(&p->buffer, slot);
+            put_text(&p->buffer, " to ");
+            put_attempt_read(p, connector + 1);
+            put_text(&p->buffer, "\n");
         }
         return false;
     }
@@ -914,6 +942,30 @@ static void statement_open(Phase1 *p)
         put_text(&p->buffer, "\n");
     } else {
         p->buffer.length = mark;
+    }
+}
+
+/* ---- Attempts (specification.md 3.22) ---- */
+
+/* Whether tokens[at..count) are `message of attempt` or `line of attempt`,
+ * with a label or none. */
+static bool reads_attempt(const Phase1 *p, size_t at)
+{
+    return (p->count == at + 3 || p->count == at + 4) && word_at(p, at + 1, "of") &&
+           word_at(p, at + 2, "attempt") &&
+           (word_at(p, at, "message") || word_at(p, at, "line"));
+}
+
+/* Writes them in lowercase, as .festl keeps its words. Which attempt it
+ * is, and whether this line may read it, the pass that follows checks. */
+static void put_attempt_read(Phase1 *p, size_t at)
+{
+    p->concurrent = true;
+    for (size_t k = at; k < p->count; k++) {
+        put_lower(&p->buffer, p->line + p->tokens[k].start, p->tokens[k].length);
+        if (k + 1 < p->count) {
+            put_text(&p->buffer, " ");
+        }
     }
 }
 
@@ -1796,6 +1848,15 @@ static void put_condition(Phase1 *p, size_t from, size_t to)
         case CONDITION_INPUT_REMAINS:
             put_text(&p->buffer, "input remains");
             break;
+        case CONDITION_ATTEMPT_FAILED:
+            p->concurrent = true;
+            put_text(&p->buffer, "attempt ");
+            for (size_t k = term.left_from; k < term.left_to; k++) {
+                put_lower(&p->buffer, p->line + p->tokens[k].start, p->tokens[k].length);
+                put_text(&p->buffer, " ");
+            }
+            put_text(&p->buffer, "failed");
+            break;
         case CONDITION_THING_HAS:
         case CONDITION_THING_EMPTY:
             if (!put_thing_condition(p, &term, term.right_from < to)) {
@@ -1873,6 +1934,13 @@ static bool write_line(Phase1 *p)
     case KW_SET:
         return statement_set(p);
     case KW_PRINT:
+        if (reads_attempt(p, 1)) {
+            /* print message of attempt, print line of attempt */
+            put_text(&p->buffer, "print ");
+            put_attempt_read(p, 1);
+            put_text(&p->buffer, "\n");
+            return false;
+        }
         return statement_show(p, "print ", 1);
     case KW_OPEN:
         statement_open(p);
@@ -2044,6 +2112,7 @@ bool transpile_phase1_mapped(const char *file, const char *source, size_t length
                 case BLOCK_CLOSE_WHILE:
                 case BLOCK_CLOSE_FOR:
                 case BLOCK_CLOSE_NONBLOCKING:
+                case BLOCK_CLOSE_ATTEMPT:
                 case BLOCK_CLOSE_REQUEST:
                 case BLOCK_CLOSE_ROUTE:
                 case BLOCK_CLOSE_OTHER:
@@ -2080,9 +2149,13 @@ bool transpile_phase1_mapped(const char *file, const char *source, size_t length
                     put_text(&p.buffer, "on request start\n");
                     break;
                 case BLOCK_NONBLOCKING:
+                case BLOCK_ATTEMPT:
+                    /* An attempt's labels and what reads them are checked
+                     * as .festl is, by the pass that knows the contexts. */
                     p.concurrent = true;
-                    open_push(&p, OPEN_CONTEXT);
-                    put_text(&p.buffer, "without blocking ");
+                    open_push(&p, event->kind == BLOCK_ATTEMPT ? OPEN_ATTEMPT : OPEN_CONTEXT);
+                    put_text(&p.buffer,
+                             event->kind == BLOCK_ATTEMPT ? "attempt " : "without blocking ");
                     if (!event->starts) {
                         break;
                     }

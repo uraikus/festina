@@ -1268,6 +1268,38 @@ Asked for: "Go ahead And we can put attempt on error ahead of postgres", after #
 
 **Found by the checks.** An SQL comment after the statement was taken for a second statement; the kit now asks SQLite whether anything runnable follows. Bytes changed in a compiled file could give SQL with a quote that one line of .festl can't hold; the reverser now refuses it with a message.
 
+431. ATTEMPTS
+
+Asked for: "You can go ahead with attempt and on error". This entry is the first half, `attempt`; `on error` follows in its own.
+
+**Built.**
+
+- `attempt start … end`, with a label or none, and `attempt <statement>` on one line.
+- `if attempt failed` and `if attempt load failed`, alone or with `and`, and in `while`.
+- `print message of attempt`, `print line of attempt`, `set $problem to message of attempt` and `set $n to line of attempt`, each with a label or none.
+- Every run-time failure but two is caught: conversions, arithmetic, files, JSON, properties, places in a group, connecting and queries, and whatever a kit reports.
+
+**How a failure comes back.** The specification asks for no unwinding and no `setjmp`: the runtime hands the failure back and compiled code checks. Until now every failure in the runtime ended the process, so nothing after it had to make sense. Now `festrt_fail` returns when the program is inside an attempt, and each of the hundred or so places that call it returns straight after, leaving what it was given usable and letting go of what it had made. The JSON reader, which failed from deep inside itself, now passes the failure up through every function. Compiled code asks `festrt_failing` after each instruction of an attempt and jumps to the attempt's end. Outside an attempt nothing is asked and `festrt_fail` still never returns.
+
+The tests run every failure the runtime and the kits can report twice: once in a process of its own, which must stop with the message, and once inside an attempt, which must come back with the same message and leak nothing.
+
+**Where an attempt keeps what it caught.** In the frame of the function it sits in, which is why only its own context can read it, and why an attempt that was passed over reads as one that did not fail. FNB names an attempt by the index of its ATTEMPT instruction, as WAIT names a block, and keeps no labels; a file written back from FNB makes up `attempt_1` where it needs one.
+
+**Readings I took, for the owner to confirm.**
+
+- "The most recent attempt" is the last one to have ended above the line. After `attempt start` … `attempt …` … `end`, that is the outer one. An attempt can't be read from inside itself.
+- A slot an attempt assigns or frees can't be used after it, since the attempt may have stopped before or after that statement. The exception is a slot that is unassigned before the attempt and again at its end: the attempt frees whatever it holds when it fails. So `assign $scratch` and `free $scratch` inside an attempt work and leak nothing, and a slot that should outlive the attempt is assigned before it. The specification's "a slot first set inside an attempt counts as possibly set" says the same of the simple case; this fills in the rest.
+- `stop loop` can't leave an attempt for a loop around it. It would skip the attempt's end, where the attempt is closed.
+- `message of attempt` and `line of attempt` are read by instructions of their own, after `print` and after `set … to`, and not yet as values that can stand anywhere. `respond with message of attempt` needs a slot in between.
+- From a .fnb file the line is the instruction's number, as it is in a failure's own message.
+- A number whose conversion or arithmetic failed may be left as 0, where text, things and groups keep what they held.
+- Running out of memory and nesting more than 1,000 deep stop the program even inside an attempt.
+- A label is the attempt's own: a non-blocking block and an attempt may carry the same word.
+
+**Locks.** The runtime now records which context holds each lock, so that a failed attempt gives back the locks its own context took inside it and no others.
+
+**Found by the checks.** `print` of a property that could not be read printed an empty line before the attempt was left; compiled code now leaves before the instruction uses what a failed read gave. "The last attempt" was first taken as the last to start, which the round trip through FNB showed to disagree with the reverser.
+
 ## Questions settled while the specification was drafted
 
 Every question raised during drafting, by topic, with where its answer lives in specification.md.

@@ -39,14 +39,82 @@ int32_t festrt_run(void (*program)(void), const char *file, bool lines)
  * the program has printed so far. Location 0 means no line is known. */
 static void write_out_files_quietly(void);
 
-static _Noreturn void fail(uint32_t location, const char *message);
+static void fail(uint32_t location, const char *message);
+static _Noreturn void fatal(uint32_t location, const char *message);
 
-_Noreturn void festrt_fail(uint32_t location, const char *message)
+/* ---- Failures (specification.md 3.22 and 7) ----
+ *
+ * A failure stops the program, unless compiled code has said it is inside
+ * an attempt. Then the failure is kept, the function that met it returns
+ * at once, leaving what it was given in a state that can be used or freed,
+ * and compiled code, which asks after each instruction of an attempt,
+ * leaves the attempt. Nothing unwinds: every function that can fail
+ * returns by itself. Only the thread that runs the program fails this
+ * way. */
+static bool catching = false;
+static bool failing = false;
+static void context_catches(FestContext *context, bool on);
+static char *failure_message = NULL;
+static uint32_t failure_location = 0;
+
+void festrt_catch(FestContext *context, bool on)
+{
+    catching = on;
+    if (context != NULL) {
+        context_catches(context, on);
+    }
+}
+
+bool festrt_failing(void)
+{
+    return failing;
+}
+
+bool festrt_take_failure(FestText *message, int64_t *line)
+{
+    if (!failing) {
+        return false;
+    }
+    festrt_text_set(message, failure_message, strlen(failure_message));
+    *line = (int64_t)failure_location;
+    free(failure_message);
+    failure_message = NULL;
+    failing = false;
+    return true;
+}
+
+void festrt_fail(uint32_t location, const char *message)
 {
     fail(location, message);
 }
 
-static _Noreturn void fail(uint32_t location, const char *message)
+_Noreturn void festrt_fatal(uint32_t location, const char *message)
+{
+    fatal(location, message);
+}
+
+/* A failure an attempt can catch. It returns only inside an attempt, so
+ * whoever calls it returns straight after. */
+static void fail(uint32_t location, const char *message)
+{
+    if (!catching) {
+        fatal(location, message);
+    }
+    if (failing) {
+        return; /* the first failure is the one the attempt reports */
+    }
+    size_t size = strlen(message) + 1;
+    failure_message = malloc(size);
+    if (failure_message == NULL) {
+        fatal(location, "out of memory.");
+    }
+    memcpy(failure_message, message, size);
+    failure_location = location;
+    failing = true;
+}
+
+/* A failure that always stops the program. */
+static _Noreturn void fatal(uint32_t location, const char *message)
 {
     fflush(stdout);
     write_out_files_quietly(); /* what the program wrote stays written (3.8) */
@@ -83,7 +151,7 @@ static void reserve(FestText *text, uint64_t needed)
     }
     char *data = realloc(text->data, (size_t)capacity);
     if (data == NULL) {
-        fail(0, "out of memory.");
+        fatal(0, "out of memory.");
     }
     text->data = data;
     text->capacity = capacity;
@@ -200,7 +268,7 @@ static void thing_release(FestThing *thing, bool zero)
 
 _Noreturn void festrt_fail_nesting(uint32_t location)
 {
-    fail(location, "things and groups are nested too deeply.");
+    fatal(location, "things and groups are nested too deeply.");
 }
 
 /* Lets go of what the item at `at` holds. */
@@ -258,7 +326,7 @@ static void *group_grow(FestGroup *group)
         uint64_t capacity = group->capacity ? group->capacity * 2 : 8;
         void *items = capacity > SIZE_MAX / size ? NULL : realloc(group->items, capacity * size);
         if (items == NULL) {
-            fail(0, "the program ran out of memory.");
+            fatal(0, "the program ran out of memory.");
         }
         group->items = items;
         group->capacity = capacity;
@@ -325,6 +393,7 @@ void festrt_group_extract(FestGroup *group, int64_t place, FestThing **slot, uin
         snprintf(message, sizeof message, "the group has no item %lld: it holds %llu.",
                  (long long)place, (unsigned long long)(group->item == 6 ? group->count : 0));
         fail(location, message);
+        return;
     }
     /* The group's hold on the thing passes to the slot. */
     char *at = (char *)group->items + ((uint64_t)place - 1) * sizeof thing;
@@ -357,6 +426,7 @@ void festrt_group_remove(FestGroup *group, int64_t place, uint32_t location)
         snprintf(message, sizeof message, "the group has no item %lld: it holds %llu.",
                  (long long)place, (unsigned long long)group->count);
         fail(location, message);
+        return;
     }
     size_t size = item_size(group);
     char *at = (char *)group->items + ((uint64_t)place - 1) * size;
@@ -428,7 +498,7 @@ static void group_copy(FestGroup *into, const FestGroup *from, unsigned depth, u
             memcpy(&inner, at, sizeof inner);
             FestGroup *copy = calloc(1, sizeof *copy);
             if (copy == NULL) {
-                fail(location, "the program ran out of memory.");
+                fatal(location, "the program ran out of memory.");
             }
             group_copy(copy, inner, depth + 1, location);
             festrt_group_add_group(into, copy);
@@ -492,7 +562,7 @@ void festrt_thing_assign(FestThing **slot)
 {
     FestThing *thing = calloc(1, sizeof *thing);
     if (thing == NULL) {
-        fail(0, "the program ran out of memory.");
+        fatal(0, "the program ran out of memory.");
     }
     thing->references = 1;
     thing_release(*slot, false);
@@ -542,13 +612,15 @@ static FestProperty *property_named(const FestThing *thing, const char *name, ui
             size_t size = (size_t)found->length + thing->properties[i].length + 96;
             char *message = malloc(size);
             if (message == NULL) {
-                fail(location, "the program ran out of memory.");
+                fatal(location, "the program ran out of memory.");
             }
             snprintf(message, size,
                      "the thing has both \"%.*s\" and \"%.*s\", which differ only in case.",
                      (int)found->length, found->name, (int)thing->properties[i].length,
                      thing->properties[i].name);
             fail(location, message);
+            free(message);
+            return NULL; /* inside an attempt: as if it were missing */
         }
         found = &thing->properties[i];
     }
@@ -576,6 +648,7 @@ static FestThing *resolve(const FestThing *thing, const char **name, uint64_t *l
                      (int)(part < 120 ? part : 120), *name,
                      (int)(*length - part - 1 < 120 ? *length - part - 1 : 120), dot + 1);
             fail(location, message);
+            return NULL;
         }
         at = property != NULL ? property->value.thing : NULL;
         *length -= part + 1;
@@ -598,14 +671,14 @@ static FestProperty *property_new(FestThing *thing, const char *name, uint64_t l
                                   ? NULL
                                   : realloc(thing->properties, capacity * sizeof *grown);
         if (grown == NULL) {
-            fail(0, "the program ran out of memory.");
+            fatal(0, "the program ran out of memory.");
         }
         thing->properties = grown;
         thing->capacity = capacity;
     }
     char *copy = length > UINT32_MAX ? NULL : malloc(length ? length : 1);
     if (copy == NULL) {
-        fail(0, "the program ran out of memory.");
+        fatal(0, "the program ran out of memory.");
     }
     if (length > 0) {
         memcpy(copy, name, length);
@@ -619,7 +692,7 @@ static FestProperty *property_new(FestThing *thing, const char *name, uint64_t l
 
 /* The property to set: the one the path names, emptied, or a new one that
  * keeps the name as it was first written. A path whose way is missing
- * stops the program. */
+ * fails, and then there is no property: NULL. */
 static FestProperty *property_for(FestThing *thing, const char *name, uint64_t length,
                                   uint32_t location)
 {
@@ -631,8 +704,12 @@ static FestProperty *property_for(FestThing *thing, const char *name, uint64_t l
         snprintf(message, sizeof message, "\"%.*s\" can't be set: part of it is missing.",
                  (int)(whole_length < 120 ? whole_length : 120), whole);
         fail(location, message);
+        return NULL;
     }
     FestProperty *property = property_named(holder, name, length, location);
+    if (failing) {
+        return NULL;
+    }
     if (property != NULL) {
         value_release(property, false, 0);
         return property;
@@ -704,11 +781,19 @@ void festrt_thing_set_thing(FestThing *thing, const char *name, uint64_t name_le
     const char *last = name;
     uint64_t last_length = name_length;
     FestThing *holder = resolve(thing, &last, &last_length, location);
+    if (failing) {
+        return;
+    }
     if (holder != NULL && thing_holds(value, holder, 0, location)) {
         fail(location, "a thing can't hold itself.");
+        return;
     }
     value->references++; /* before the old value goes, which may be this one */
     FestProperty *property = property_for(thing, name, name_length, location);
+    if (property == NULL) {
+        value->references--; /* it failed, and nothing took the value */
+        return;
+    }
     property->type = 6;
     property->value.thing = value;
 }
@@ -722,15 +807,22 @@ void festrt_thing_set_group(FestThing *thing, const char *name, uint64_t name_le
     const char *last = name;
     uint64_t last_length = name_length;
     FestThing *holder = resolve(thing, &last, &last_length, location);
+    if (failing) {
+        return;
+    }
     if (holder != NULL && group_holds(value, holder, 0, location)) {
         fail(location, "a thing can't hold itself.");
+        return;
+    }
+    FestProperty *property = property_for(thing, name, name_length, location);
+    if (property == NULL) {
+        return;
     }
     FestGroup *copy = calloc(1, sizeof *copy);
     if (copy == NULL) {
-        fail(location, "the program ran out of memory.");
+        fatal(location, "the program ran out of memory.");
     }
     group_copy(copy, value, 0, location);
-    FestProperty *property = property_for(thing, name, name_length, location);
     property->type = 7;
     property->value.group = copy;
 }
@@ -761,6 +853,9 @@ void festrt_thing_get_thing(const FestThing *thing, const char *name, uint64_t n
                             FestThing **slot, uint32_t location)
 {
     const FestProperty *property = property_of(thing, name, name_length, location);
+    if (failing) {
+        return;
+    }
     if (property == NULL) {
         festrt_thing_assign(slot);
         return;
@@ -770,6 +865,7 @@ void festrt_thing_get_thing(const FestThing *thing, const char *name, uint64_t n
         snprintf(message, sizeof message, "\"%.*s\" is %s, not a thing.",
                  (int)(name_length < 120 ? name_length : 120), name, kind_name(property->type));
         fail(location, message);
+        return;
     }
     FestThing *value = property->value.thing;
     value->references++;
@@ -781,6 +877,9 @@ void festrt_thing_get_group(const FestThing *thing, const char *name, uint64_t n
                             FestGroup *group, uint32_t location)
 {
     const FestProperty *property = property_of(thing, name, name_length, location);
+    if (failing) {
+        return;
+    }
     char message[240];
     if (property == NULL) {
         group_release(group, false, 0);
@@ -790,6 +889,7 @@ void festrt_thing_get_group(const FestThing *thing, const char *name, uint64_t n
         snprintf(message, sizeof message, "\"%.*s\" is %s, not a group.",
                  (int)(name_length < 120 ? name_length : 120), name, kind_name(property->type));
         fail(location, message);
+        return;
     }
     const FestGroup *value = property->value.group;
     if (value->count > 0 && group->item != 0 && value->item != group->item &&
@@ -798,6 +898,7 @@ void festrt_thing_get_group(const FestThing *thing, const char *name, uint64_t n
                  (int)(name_length < 120 ? name_length : 120), name, items_name(value->item),
                  items_name(group->item));
         fail(location, message);
+        return;
     }
     if (group->item == 3 && value->item == 2) {
         /* Whole numbers go into a group of decimals as decimals. */
@@ -825,6 +926,10 @@ void festrt_thing_set_text(FestThing *thing, const char *name, uint64_t name_len
     FestText copy = {NULL, 0, 0};
     festrt_text_set(&copy, data, length);
     FestProperty *property = property_for(thing, name, name_length, location);
+    if (property == NULL) {
+        festrt_text_free(&copy);
+        return;
+    }
     property->type = 1;
     property->value.text = copy;
 }
@@ -836,6 +941,9 @@ void festrt_thing_set_bits(FestThing *thing, const char *name, uint64_t name_len
         return;
     }
     FestProperty *property = property_for(thing, name, name_length, location);
+    if (property == NULL) {
+        return;
+    }
     property->type = type;
     if (type == 4) {
         property->value.boolean = bits != 0;
@@ -848,6 +956,9 @@ void festrt_thing_get_text(const FestThing *thing, const char *name, uint64_t na
                            FestText *into, uint32_t location)
 {
     const FestProperty *property = property_of(thing, name, name_length, location);
+    if (failing) {
+        return;
+    }
     festrt_text_set(into, "", 0);
     if (property == NULL) {
         return;
@@ -881,6 +992,9 @@ int64_t festrt_thing_get_integer(const FestThing *thing, const char *name,
                                  uint64_t name_length, uint32_t location)
 {
     const FestProperty *property = property_of(thing, name, name_length, location);
+    if (failing) {
+        return 0;
+    }
     if (property != NULL && property->type == 2) {
         return property->value.integer;
     }
@@ -898,6 +1012,9 @@ double festrt_thing_get_decimal(const FestThing *thing, const char *name, uint64
                                 uint32_t location)
 {
     const FestProperty *property = property_of(thing, name, name_length, location);
+    if (failing) {
+        return 0;
+    }
     if (property != NULL && property->type == 3) {
         return property->value.decimal;
     }
@@ -915,6 +1032,9 @@ bool festrt_thing_get_boolean(const FestThing *thing, const char *name, uint64_t
                               uint32_t location)
 {
     const FestProperty *property = property_of(thing, name, name_length, location);
+    if (failing) {
+        return false;
+    }
     if (property != NULL && property->type == 4) {
         return property->value.boolean;
     }
@@ -930,6 +1050,9 @@ int32_t festrt_thing_compare_number(const FestThing *thing, const char *name,
                                     uint32_t location)
 {
     const FestProperty *property = property_of(thing, name, name_length, location);
+    if (failing) {
+        return 2;
+    }
     int64_t whole = 0;
     double other;
     bool is_whole = false;
@@ -1207,10 +1330,11 @@ static void fail_convert(uint32_t location, const char *data, uint64_t length,
     size_t size = (size_t)length + 64;
     char *message = malloc(size);
     if (message == NULL) {
-        fail(location, "out of memory.");
+        fatal(location, "out of memory.");
     }
     snprintf(message, size, "can't convert '%.*s' to %s.", (int)length, data, target);
     fail(location, message);
+    free(message);
 }
 
 int64_t festrt_text_to_integer(const char *data, uint64_t length, uint32_t location)
@@ -1218,6 +1342,7 @@ int64_t festrt_text_to_integer(const char *data, uint64_t length, uint32_t locat
     int64_t value = 0;
     if (!festrt_parse_integer(data, (size_t)length, &value)) {
         fail_convert(location, data, length, "an integer");
+        return 0;
     }
     return value;
 }
@@ -1227,6 +1352,7 @@ double festrt_text_to_decimal(const char *data, uint64_t length, uint32_t locati
     double value = 0;
     if (!festrt_parse_decimal(data, (size_t)length, &value)) {
         fail_convert(location, data, length, "a decimal");
+        return 0;
     }
     return value;
 }
@@ -1236,6 +1362,7 @@ bool festrt_text_to_boolean(const char *data, uint64_t length, uint32_t location
     bool value = false;
     if (!festrt_parse_boolean(data, (size_t)length, &value)) {
         fail_convert(location, data, length, "a boolean");
+        return false;
     }
     return value;
 }
@@ -1250,6 +1377,7 @@ int64_t festrt_decimal_to_integer(double value, uint32_t location)
         snprintf(message, sizeof message, "%.*s is too large for an integer.", (int)length,
                  number);
         fail(location, message);
+        return 0;
     }
     return (int64_t)value;
 }
@@ -1263,6 +1391,7 @@ void festrt_read_input_text(FestText *text, uint32_t location)
     int c = fgetc(stdin);
     if (c == EOF) {
         fail(location, "there is no more input to read.");
+        return;
     }
     while (c != EOF && c != '\n') {
         char byte = (char)c;
@@ -1360,6 +1489,7 @@ void festrt_env_get(FestText *text, const char *name, uint64_t length, uint32_t 
                  "the environment has both %.*s and %.*s, which differ only in case.", shown,
                  first, shown, second);
         fail(location, message);
+        return;
     }
     const char *value = found != NULL ? found + length + 1 : "";
     festrt_text_set(text, value, strlen(value));
@@ -1435,6 +1565,8 @@ static int open_path(const char *path, uint64_t length, uint32_t uses, uint32_t 
     char *resolved = festrt_resolve_path(path, length, getenv("HOME"), &problem);
     if (resolved == NULL) {
         fail(location, problem);
+        errno = EINVAL; /* inside an attempt: the failure is kept already */
+        return -1;
     }
     int descriptor = open_resolved(resolved, uses);
     int error = errno;
@@ -1509,7 +1641,7 @@ static bool read_all(int descriptor, FestText *text)
     FestText read_text = {NULL, 0, 0};
     int error = read_whole(descriptor, &read_text);
     if (error == ENOMEM) {
-        fail(0, "out of memory.");
+        fatal(0, "out of memory.");
     }
     if (error != 0) {
         errno = error;
@@ -1554,6 +1686,7 @@ static void write_out_files(uint32_t location)
     for (FestFile *file = open_files; file != NULL; file = file->next) {
         if (!write_out(file)) {
             fail_file(location, true, file->path, file->path_length, errno);
+            return;
         }
     }
 }
@@ -1608,7 +1741,7 @@ void festrt_file_set_path(FestFile *file, const char *path, uint64_t length)
     if (length > 0) {
         copy = malloc((size_t)length);
         if (copy == NULL) {
-            fail(0, "out of memory.");
+            fatal(0, "out of memory.");
         }
         memcpy(copy, path, (size_t)length);
     }
@@ -1652,18 +1785,20 @@ void festrt_file_clear(FestFile *file)
     festrt_file_free(file);
 }
 
-/* Opens the handle's file on its first use. */
-static void need_open(FestFile *file, bool writing, uint32_t location)
+/* Opens the handle's file on its first use. False when that failed. */
+static bool need_open(FestFile *file, bool writing, uint32_t location)
 {
     if (file->state & FILE_OPEN) {
-        return;
+        return true;
     }
     if (file->path == NULL) {
         fail(location, "this file slot has no path yet.");
+        return false;
     }
     int descriptor = open_path(file->path, file->path_length, file->state, location);
     if (descriptor < 0) {
         fail_file(location, writing, file->path, file->path_length, errno);
+        return false;
     }
     file->descriptor = descriptor;
     file->state |= FILE_OPEN;
@@ -1674,12 +1809,18 @@ static void need_open(FestFile *file, bool writing, uint32_t location)
         open_files->previous = file;
     }
     open_files = file;
+    return true;
 }
 
 void festrt_file_read(FestFile *file, FestText *text, uint32_t location)
 {
-    need_open(file, false, location);
+    if (!need_open(file, false, location)) {
+        return;
+    }
     write_out_files(location); /* a read sees everything written so far */
+    if (failing) {
+        return;
+    }
     if (!read_all(file->descriptor, text)) {
         fail_file(location, false, file->path, file->path_length, errno);
     }
@@ -1688,7 +1829,9 @@ void festrt_file_read(FestFile *file, FestText *text, uint32_t location)
 void festrt_file_write(FestFile *file, const char *data, uint64_t length, bool append,
                        uint32_t location)
 {
-    need_open(file, true, location);
+    if (!need_open(file, true, location)) {
+        return;
+    }
     /* An append goes to the end wherever the handle's position is. A
      * handle that is only appended to is opened so that every write does;
      * any other first writes out what it has gathered, then moves there. */
@@ -1696,6 +1839,7 @@ void festrt_file_write(FestFile *file, const char *data, uint64_t length, bool a
     if (append && !only_appends &&
         (!write_out(file) || (lseek(file->descriptor, 0, SEEK_END) < 0 && errno != ESPIPE))) {
         fail_file(location, true, file->path, file->path_length, errno);
+        return;
     }
     if (file->buffer == NULL) {
         file->buffer = malloc(FESTRT_FILE_BUFFER); /* without one, writes go straight out */
@@ -1703,6 +1847,7 @@ void festrt_file_write(FestFile *file, const char *data, uint64_t length, bool a
     if (file->buffer != NULL && length < FESTRT_FILE_BUFFER) {
         if (file->buffered + length > FESTRT_FILE_BUFFER && !write_out(file)) {
             fail_file(location, true, file->path, file->path_length, errno);
+            return;
         }
         if (length > 0) {
             memcpy(file->buffer + file->buffered, data, (size_t)length);
@@ -1720,9 +1865,13 @@ void festrt_path_read(const char *path, uint64_t path_length, FestText *text,
                       uint32_t location)
 {
     write_out_files(location); /* a read sees everything written so far */
+    if (failing) {
+        return;
+    }
     int descriptor = open_path(path, path_length, FESTRT_FILE_READ, location);
     if (descriptor < 0) {
         fail_file(location, false, path, path_length, errno);
+        return;
     }
     bool ok = read_all(descriptor, text);
     int error = errno;
@@ -1738,10 +1887,14 @@ void festrt_path_write(const char *path, uint64_t path_length, const char *data,
     /* Writes through handles come first, so the order on disk is the order
      * of the program's statements. */
     write_out_files(location);
+    if (failing) {
+        return;
+    }
     int descriptor = open_path(path, path_length, append ? FESTRT_FILE_APPEND : FESTRT_FILE_WRITE,
                                location);
     if (descriptor < 0) {
         fail_file(location, true, path, path_length, errno);
+        return;
     }
     bool ok = write_all(descriptor, data, length);
     int error = errno;
@@ -1783,6 +1936,7 @@ struct FestContext {
     FestJob *job;      /* the file work it asked for, once done */
     void *data;        /* what a kit attached to it, and to what it starts */
     int64_t changed_rows; /* by its most recent query */
+    bool catching;        /* it is inside an attempt */
     void (*ended)(void *data); /* called when it ends; only the context the
                                   kit started has one */
     FestContext *next; /* in the ready queue, or among those waiting for a lock
@@ -1791,6 +1945,11 @@ struct FestContext {
 
 /* Only the thread that runs the program touches any of these. */
 static int64_t changed_rows_alone = 0; /* the count of a program with no contexts */
+
+static void context_catches(FestContext *context, bool on)
+{
+    context->catching = on;
+}
 
 int64_t festrt_changed_rows(const FestContext *context)
 {
@@ -1811,6 +1970,7 @@ static FestContext *ready_first = NULL, *ready_last = NULL;
 static FestContext *lock_first = NULL, *lock_last = NULL;
 static FestContext *start_first = NULL, *start_last = NULL; /* waiting to start a block */
 static void **held = NULL; /* every slot some context has locked */
+static FestContext **held_by = NULL; /* and, beside each, the context that has */
 static size_t held_count = 0, held_capacity = 0;
 static uint64_t jobs_out = 0; /* handed to the pool and not yet taken back */
 static pthread_mutex_t pool_mutex; /* defined with the file pool, below */
@@ -1825,7 +1985,7 @@ void *festrt_frame_alloc(uint64_t size)
 {
     void *frame = malloc(size > 0 ? (size_t)size : 1);
     if (frame == NULL) {
-        fail(0, "out of memory.");
+        fatal(0, "out of memory.");
     }
     return frame;
 }
@@ -1863,7 +2023,7 @@ static FestStarted *started_of(FestContext *context, uint64_t block, bool make)
         size_t capacity = context->started_capacity ? context->started_capacity * 2 : 4;
         FestStarted *started = realloc(context->started, capacity * sizeof *started);
         if (started == NULL) {
-            fail(0, "out of memory.");
+            fatal(0, "out of memory.");
         }
         context->started = started;
         context->started_capacity = capacity;
@@ -1893,7 +2053,7 @@ FestContext *festrt_context_start(FestContext *parent, void *handle, uint64_t bl
 {
     FestContext *context = calloc(1, sizeof *context);
     if (context == NULL) {
-        fail(0, "out of memory.");
+        fatal(0, "out of memory.");
     }
     context->handle = handle;
     context->parent = parent;
@@ -2046,8 +2206,8 @@ static bool is_held(const void *slot)
     return false;
 }
 
-/* Takes every slot for the caller, or none of them. */
-static bool take(void **slots, uint64_t count)
+/* Takes every slot for `owner`, or none of them. */
+static bool take(void **slots, uint64_t count, FestContext *owner)
 {
     for (uint64_t i = 0; i < count; i++) {
         if (is_held(slots[i])) {
@@ -2061,12 +2221,18 @@ static bool take(void **slots, uint64_t count)
         }
         void **grown = realloc(held, capacity * sizeof *grown);
         if (grown == NULL) {
-            fail(0, "out of memory.");
+            fatal(0, "out of memory.");
         }
         held = grown;
+        FestContext **owners = realloc(held_by, capacity * sizeof *owners);
+        if (owners == NULL) {
+            fatal(0, "out of memory.");
+        }
+        held_by = owners;
         held_capacity = capacity;
     }
     for (uint64_t i = 0; i < count; i++) {
+        held_by[held_count] = owner;
         held[held_count++] = slots[i];
     }
     return true;
@@ -2074,7 +2240,7 @@ static bool take(void **slots, uint64_t count)
 
 bool festrt_lock(FestContext *context, void **slots, uint64_t count)
 {
-    if (take(slots, count)) {
+    if (take(slots, count, context)) {
         return false;
     }
     context->waits = WAITS_LOCK;
@@ -2090,6 +2256,25 @@ bool festrt_lock(FestContext *context, void **slots, uint64_t count)
     return true;
 }
 
+void festrt_unlock_own(FestContext *context, void **slots, uint64_t count)
+{
+    /* The ones it holds are moved to the front, and given back together. */
+    uint64_t own = 0;
+    for (uint64_t i = 0; i < count; i++) {
+        for (size_t at = 0; at < held_count; at++) {
+            if (held[at] == slots[i] && held_by[at] == context) {
+                void *slot = slots[i];
+                slots[i] = slots[own];
+                slots[own++] = slot;
+                break;
+            }
+        }
+    }
+    if (own > 0) {
+        festrt_unlock(context, slots, own);
+    }
+}
+
 void festrt_unlock(FestContext *context, void **slots, uint64_t count)
 {
     (void)context;
@@ -2097,6 +2282,7 @@ void festrt_unlock(FestContext *context, void **slots, uint64_t count)
         for (size_t at = 0; at < held_count; at++) {
             if (held[at] == slots[i]) {
                 held[at] = held[--held_count];
+                held_by[at] = held_by[held_count];
                 break;
             }
         }
@@ -2114,7 +2300,7 @@ void festrt_unlock(FestContext *context, void **slots, uint64_t count)
         if (all_taken) {
             break;
         }
-        if (take(waiter->wanted, waiter->wanted_count)) {
+        if (take(waiter->wanted, waiter->wanted_count, waiter)) {
             if (previous != NULL) {
                 previous->next = following;
             } else {
@@ -2316,7 +2502,7 @@ static FestJob *take_job(FestContext *context)
     FestJob *job = context->job;
     context->job = NULL;
     if (job == NULL) {
-        fail(0, "a file was never read or written."); /* a fault in festina itself */
+        fatal(0, "a file was never read or written."); /* a fault in festina itself */
     }
     free(job->resolved);
     job->resolved = NULL;
@@ -2327,7 +2513,13 @@ void festrt_path_read_start(FestContext *context, const char *path, uint64_t pat
                             uint32_t location)
 {
     write_out_files(location); /* a read sees everything written so far */
-    submit(new_job(context, path, path_length, false, location));
+    if (failing) {
+        return; /* compiled code asks before it pauses for the job */
+    }
+    FestJob *job = new_job(context, path, path_length, false, location);
+    if (job != NULL) {
+        submit(job);
+    }
 }
 
 void festrt_path_read_finish(FestContext *context, FestText *text, const char *path,
@@ -2338,10 +2530,12 @@ void festrt_path_read_finish(FestContext *context, FestText *text, const char *p
     FestText read_text = job->text;
     free(job);
     if (error == ENOMEM) {
-        fail(location, "out of memory.");
+        fatal(location, "out of memory.");
     }
     if (error != 0) {
         fail_file(location, false, path, path_length, error);
+        festrt_text_free(&read_text);
+        return;
     }
     festrt_text_move(text, &read_text);
 }
@@ -2351,7 +2545,13 @@ void festrt_path_write_start(FestContext *context, const char *path, uint64_t pa
 {
     /* Writes through handles come first, as when the program waits. */
     write_out_files(location);
+    if (failing) {
+        return;
+    }
     FestJob *job = new_job(context, path, path_length, true, location);
+    if (job == NULL) {
+        return;
+    }
     job->append = append;
     /* The job writes a copy, so the slot is free to change meanwhile. */
     if (length > 0) {
@@ -2359,7 +2559,7 @@ void festrt_path_write_start(FestContext *context, const char *path, uint64_t pa
         if (job->text.data == NULL) {
             free(job->resolved);
             free(job);
-            fail(location, "out of memory.");
+            fatal(location, "out of memory.");
         }
         memcpy(job->text.data, data, (size_t)length);
     }
@@ -2427,7 +2627,9 @@ static void run_contexts(void)
                 ready_last = NULL;
             }
             context->next = NULL;
+            catching = context->catching; /* as it was where it paused */
             resume(context->handle);
+            catching = false;
             continue;
         }
         if (collect_job(false)) {
@@ -2453,11 +2655,13 @@ static void run_contexts(void)
         } else if (jobs_out > 0) {
             (void)collect_job(true);
         } else {
-            fail(0, "the program is waiting for something that can never happen.");
+            fatal(0, "the program is waiting for something that can never happen.");
         }
     }
     stop_pool();
     free(held);
+    free(held_by);
+    held_by = NULL;
     held = NULL;
     held_count = held_capacity = 0;
 }

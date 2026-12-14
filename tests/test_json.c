@@ -210,6 +210,22 @@ static void stops(void (*attempt)(const char *), const char *argument, const cha
     if (strstr(said, message) == NULL) {
         fprintf(stderr, "    wanted: %s\n    said: %s\n", message, said);
     }
+    if (strstr(message, "nested too deeply.") != NULL && strstr(message, "JSON") == NULL) {
+        return; /* running out of depth always stops the program */
+    }
+    /* The same inside an attempt: the failure is kept with that message,
+     * the function comes back, and nothing it made is left behind. */
+    FestText kept = {NULL, 0, 0};
+    int64_t line = -1;
+    festrt_catch(NULL, true);
+    attempt(argument);
+    festrt_catch(NULL, false);
+    CHECK(festrt_failing());
+    CHECK(festrt_take_failure(&kept, &line) && !festrt_failing());
+    festrt_append_text(&kept, "", 1);
+    CHECK(kept.data != NULL && strstr(kept.data, message) != NULL);
+    CHECK(line == 0);
+    festrt_text_free(&kept);
 }
 
 static void into_thing(const char *json)
@@ -243,6 +259,8 @@ static void read_path(const char *json)
     FestText text = {NULL, 0, 0};
     festkit_json_to_thing(json, strlen(json), &thing, 0);
     festrt_thing_get_text(thing, "a.b", 3, &text, 0);
+    festrt_text_free(&text);
+    festrt_thing_free(&thing);
 }
 
 static void set_path(const char *json)
@@ -250,6 +268,18 @@ static void set_path(const char *json)
     FestThing *thing = NULL;
     festkit_json_to_thing(json, strlen(json), &thing, 0);
     festrt_thing_set_bits(thing, "a.b", 3, 2, 1, 0);
+    festrt_thing_free(&thing);
+}
+
+/* A thing set where the way to it is missing: nothing takes it. */
+static void set_thing_path(const char *json)
+{
+    FestThing *thing = NULL, *value = NULL;
+    festkit_json_to_thing(json, strlen(json), &thing, 0);
+    festrt_thing_assign(&value);
+    festrt_thing_set_thing(thing, "a.b", 3, value, 0);
+    festrt_thing_free(&value);
+    festrt_thing_free(&thing);
 }
 
 static void as_thing(const char *json)
@@ -257,6 +287,8 @@ static void as_thing(const char *json)
     FestThing *thing = NULL, *slot = NULL;
     festkit_json_to_thing(json, strlen(json), &thing, 0);
     festkit_json_get_thing(thing, "a", 1, &slot, 0);
+    festrt_thing_free(&slot);
+    festrt_thing_free(&thing);
 }
 
 static void as_text_group(const char *json)
@@ -265,6 +297,8 @@ static void as_text_group(const char *json)
     FestGroup group = {NULL, 0, 0, 1, 0};
     festkit_json_to_thing(json, strlen(json), &thing, 0);
     festkit_json_get_group(thing, "a", 1, &group, 0);
+    festrt_group_free(&group);
+    festrt_thing_free(&thing);
 }
 
 static void holds_itself(const char *how)
@@ -284,6 +318,9 @@ static void holds_itself(const char *how)
     } else {
         festrt_thing_set_thing(outer, "in.me", 5, outer, 0); /* at the end of a path */
     }
+    festrt_group_free(&group);
+    festrt_thing_free(&inner);
+    festrt_thing_free(&outer);
 }
 
 static void too_deep(const char *unused)
@@ -369,6 +406,7 @@ static void failures(void)
           "the thing has both \"A\" and \"a\", which differ only in case.");
     stops(set_path, "{}", "\"a.b\" can't be set: part of it is missing.");
     stops(set_path, "{\"a\":[]}", "\"a\" holds no thing, so it has no \"b\".");
+    stops(set_thing_path, "{}", "\"a.b\" can't be set: part of it is missing.");
     stops(as_thing, "{\"a\":5}", "\"a\" is an integer, not a thing.");
     stops(as_thing, "{\"a\":\"[1]\"}", JSON "a thing is read from an object");
     stops(as_text_group, "{\"a\":{}}", "\"a\" is a thing, not a group.");

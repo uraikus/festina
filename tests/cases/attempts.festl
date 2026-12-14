@@ -1,0 +1,47 @@
+assign memory 1 as an integer
+assign memory 2 as text
+attempt set memory 1 from get memory 2 as text
+if attempt failed then print it failed
+print message of attempt
+print line of attempt
+attempt start
+    set memory 1 from get memory 2 as text
+    add 1 to memory 1
+end
+attempt start load
+    set memory 1 from get memory 2 as text
+end load
+if attempt load failed then start
+    set memory 2 to message of attempt load
+    set memory 1 to line of attempt load
+end
+else print fine
+attempt start first
+    attempt start second
+        divide memory 1 by 0
+    end second
+    if attempt second failed then print inner
+    if attempt failed then print inner again
+end first
+if attempt failed then print outer
+if attempt first failed and attempt second failed then print both
+if attempt second failed and get memory 1 as an integer equals 2 then print either
+while attempt first failed do start
+    attempt set memory 1 from get memory 2 as text
+end
+attempt start
+    attempt add 1 to memory 1
+    print message of attempt
+end
+print message of attempt second
+without blocking start
+    attempt set memory 2 from file notes.txt
+    if attempt failed then print no notes
+end
+on request start
+    assign memory 3 as a thing
+    attempt set memory 3 from the body
+    if attempt failed then respond with status 400
+    else respond with get memory 3 as a thing
+    free memory 3
+end

@@ -1,0 +1,17 @@
+comment a block started inside an attempt is not caught by it
+assign $n as an integer
+print before
+attempt start
+    without blocking start work
+        assign $text as text
+        set $text to not a number
+        assign $m as an integer
+        set $m from $text
+        print not reached
+        free $m
+        free $text
+    end work
+    print the attempt went on
+end
+wait for work
+print not reached either

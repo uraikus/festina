@@ -22,7 +22,8 @@ typedef struct {
     bool loop;    /* a WHILE or FOR_EACH */
     bool context; /* a block that runs on its own, which no `stop loop` leaves */
     size_t opened; /* the instruction that opened it */
-    size_t label; /* NONBLOCKING: the number in its label; 0 for no label */
+    size_t label; /* NONBLOCKING and ATTEMPT: the number in its label; 0 for no label */
+    bool attempt; /* an ATTEMPT, whose label reads `attempt_1` */
 } Frame;
 
 typedef struct {
@@ -41,6 +42,10 @@ typedef struct {
      * carries; 0 for the rest. FNB keeps no labels, so one is made up:
      * `block_1` for the first non-blocking block, and so on. */
     size_t *label_at;
+    /* The same for each ATTEMPT that a line names and that is not the last
+     * to have ended above that line in its context: `attempt_1` for the
+     * first attempt, and so on. Other lines read it without a label. */
+    size_t *attempt_label;
     Frame *frames;
     size_t frame_count;
     TokenList scratch;
@@ -537,6 +542,8 @@ static void put_query(Reverser *r, const FnbInstruction *instruction)
     }
 }
 
+static void put_attempt_label(Reverser *r, uint64_t attempt);
+
 /* ---- Statements ---- */
 
 static void put_condition(Reverser *r, const FnbInstruction *instruction)
@@ -573,6 +580,12 @@ static void put_condition(Reverser *r, const FnbInstruction *instruction)
         if (comparison == OP_IS_EMPTY) {
             put_slot(r, fnb_operand(instruction, i + 1));
             put_text(&r->output, " is empty");
+            continue;
+        }
+        if (comparison == OP_ATTEMPT_FAILED) {
+            put_text(&r->output, "attempt");
+            put_attempt_label(r, fnb_operand(instruction, i + 1));
+            put_text(&r->output, " failed");
             continue;
         }
         for (int side = 0; side < 2; side++) {
@@ -623,6 +636,17 @@ static void put_label(Reverser *r, size_t number)
     char text[40];
     snprintf(text, sizeof text, "block_%lu", (unsigned long)number);
     put_text(&r->output, text);
+}
+
+/* ` attempt_1`, for an attempt that carries a label; nothing for others. */
+static void put_attempt_label(Reverser *r, uint64_t attempt)
+{
+    size_t number = attempt < r->program->instruction_count ? r->attempt_label[attempt] : 0;
+    if (number != 0) {
+        char text[40];
+        snprintf(text, sizeof text, " attempt_%lu", (unsigned long)number);
+        put_text(&r->output, text);
+    }
 }
 
 /* Writes one statement that opens and closes no block, without its line
@@ -787,6 +811,19 @@ static void put_statement(Reverser *r, const FnbInstruction *instruction)
                       : (low >> 4),
                   false);
         return;
+    case OP_ATTEMPT >> 8:
+        if (opcode == OP_ATTEMPT_MESSAGE || opcode == OP_ATTEMPT_LINE) {
+            put_text(&r->output, "set ");
+            put_slot(r, first);
+            put_text(&r->output, opcode == OP_ATTEMPT_LINE ? " to line of attempt"
+                                                           : " to message of attempt");
+            put_attempt_label(r, fnb_operand(instruction, 1));
+        } else {
+            put_text(&r->output, opcode == OP_PRINT_ATTEMPT_LINE ? "print line of attempt"
+                                                                 : "print message of attempt");
+            put_attempt_label(r, first);
+        }
+        return;
     case OP_CONNECT_SQLITE >> 8:
         if (opcode == OP_CONNECT_SQLITE) {
             put_text(&r->output, "connect to sqlite ");
@@ -934,7 +971,8 @@ static bool opens_block(const Reverser *r, size_t index)
 {
     uint16_t opcode = fnb_instruction(r->program, index).opcode;
     return opcode == OP_IF || opcode == OP_WHILE || opcode == OP_FOR_EACH ||
-           opcode == OP_NONBLOCKING || opcode == OP_ON_REQUEST || opcode == OP_ON_ROUTE;
+           opcode == OP_NONBLOCKING || opcode == OP_ON_REQUEST || opcode == OP_ON_ROUTE ||
+           opcode == OP_ATTEMPT;
 }
 
 /* Writes what follows `then`, `do` or `else` for a body that runs from
@@ -945,7 +983,9 @@ static void open_body(Reverser *r, Frame *frame, size_t first, size_t end)
     frame->block = frame->label != 0 || !(end == first + 1 && !opens_block(r, first));
     if (frame->block) {
         put_text(&r->output, "start");
-        if (frame->label != 0) {
+        if (frame->label != 0 && frame->attempt) {
+            put_attempt_label(r, frame->opened);
+        } else if (frame->label != 0) {
             put_text(&r->output, " ");
             put_label(r, frame->label);
         }
@@ -961,7 +1001,9 @@ static void close_body(Reverser *r, const Frame *frame)
         r->depth--;
         put_indent(r);
         put_text(&r->output, "end");
-        if (frame->label != 0) {
+        if (frame->label != 0 && frame->attempt) {
+            put_attempt_label(r, frame->opened);
+        } else if (frame->label != 0) {
             put_text(&r->output, " ");
             put_label(r, frame->label);
         }
@@ -979,10 +1021,75 @@ static bool pair_blocks(Reverser *r)
     r->end_at = malloc((count + 1) * sizeof *r->end_at);
     r->frames = malloc((count + 1) * sizeof *r->frames);
     r->label_at = calloc(count + 1, sizeof *r->label_at);
+    r->attempt_label = calloc(count + 1, sizeof *r->attempt_label);
+    size_t *ended = malloc((count + 1) * sizeof *ended); /* the attempts that have ended */
     if (open == NULL || r->else_at == NULL || r->end_at == NULL || r->frames == NULL ||
-        r->label_at == NULL) {
+        r->label_at == NULL || r->attempt_label == NULL || ended == NULL) {
         free(open);
+        free(ended);
         return false;
+    }
+    /* Which attempts need a label: follow the blocks as the loader does,
+     * and see whether each line that names an attempt names the last one
+     * to have ended in its context. `ended` holds pairs: the attempt, and
+     * the instruction that opens its context, or SIZE_MAX. */
+    size_t open_count = 0, ended_count = 0, attempts = 0;
+    for (size_t i = 0; i < count; i++) {
+        FnbInstruction instruction = fnb_instruction(r->program, i);
+        uint16_t opcode = instruction.opcode;
+        size_t context = SIZE_MAX;
+        for (size_t k = open_count; k > 0 && context == SIZE_MAX; k--) {
+            uint16_t opener = fnb_instruction(r->program, open[k - 1]).opcode;
+            if (opener == OP_NONBLOCKING || opener == OP_ON_REQUEST || opener == OP_ON_ROUTE) {
+                context = open[k - 1];
+            }
+        }
+        size_t latest = SIZE_MAX;
+        for (size_t k = ended_count; k > 0 && latest == SIZE_MAX; k -= 2) {
+            if (ended[k - 1] == context) {
+                latest = ended[k - 2];
+            }
+        }
+        /* Each attempt this line names, when it isn't that one. */
+#define NAMES(attempt)                                                                   \
+    do {                                                                                 \
+        uint64_t named = (attempt);                                                      \
+        if (named != latest && named < count) {                                          \
+            r->attempt_label[named] = 1; /* numbered once all are known */               \
+        }                                                                                \
+    } while (0)
+        if (opcode == OP_IF || opcode == OP_WHILE) {
+            for (size_t k = 0; k + 2 < instruction.operand_count; k += FNB_CONDITION_OPERANDS) {
+                if (fnb_operand(&instruction, k) == OP_ATTEMPT_FAILED) {
+                    NAMES(fnb_operand(&instruction, k + 1));
+                }
+            }
+        } else if ((opcode == OP_ATTEMPT_MESSAGE || opcode == OP_ATTEMPT_LINE) &&
+                   instruction.operand_count == 2) {
+            NAMES(fnb_operand(&instruction, 1));
+        } else if ((opcode == OP_PRINT_ATTEMPT_MESSAGE || opcode == OP_PRINT_ATTEMPT_LINE) &&
+                   instruction.operand_count == 1) {
+            NAMES(fnb_operand(&instruction, 0));
+        }
+#undef NAMES
+        if (opens_block(r, i)) {
+            open[open_count++] = i;
+        } else if (opcode == OP_END && open_count > 0) {
+            size_t closed = open[--open_count];
+            if (fnb_instruction(r->program, closed).opcode == OP_ATTEMPT) {
+                ended[ended_count++] = closed;
+                ended[ended_count++] = context;
+            }
+        }
+    }
+    free(ended);
+    for (size_t i = 0; i < count; i++) {
+        if (fnb_instruction(r->program, i).opcode == OP_ATTEMPT) {
+            attempts++;
+            r->attempt_label[i] = r->attempt_label[i] != 0 ? attempts : 0;
+        } else {
+            r->attempt_label[i] = 0; /* a damaged file may name what is no attempt */
+        }
     }
     size_t depth = 0;
     /* A WAIT names a block above it, so the blocks are numbered first. */
@@ -1018,7 +1125,8 @@ static bool pair_blocks(Reverser *r)
         r->else_at[i] = SIZE_MAX;
         r->end_at[i] = SIZE_MAX;
         if (opcode == OP_IF || opcode == OP_WHILE || opcode == OP_FOR_EACH ||
-            opcode == OP_NONBLOCKING || opcode == OP_ON_REQUEST || opcode == OP_ON_ROUTE) {
+            opcode == OP_NONBLOCKING || opcode == OP_ON_REQUEST || opcode == OP_ON_ROUTE ||
+            opcode == OP_ATTEMPT) {
             open[depth++] = i;
         } else if (opcode == OP_ELSE && depth > 0) {
             r->else_at[open[depth - 1]] = i;
@@ -1107,17 +1215,20 @@ static void write_program(Reverser *r)
             r->depth++;
             break;
         }
+        case OP_ATTEMPT:
         case OP_NONBLOCKING: {
             if (r->end_at[i] == SIZE_MAX) {
                 break; /* the loader rules this out */
             }
+            bool attempt = instruction.opcode == OP_ATTEMPT;
             begin(r);
-            put_text(&r->output, "without blocking ");
+            put_text(&r->output, attempt ? "attempt " : "without blocking ");
             Frame *frame = &r->frames[r->frame_count++];
             frame->end = r->end_at[i];
-            frame->label = r->label_at[i];
+            frame->label = attempt ? r->attempt_label[i] : r->label_at[i];
+            frame->attempt = attempt;
             frame->loop = false;
-            frame->context = true;
+            frame->context = !attempt;
             frame->opened = i;
             open_body(r, frame, i + 1, r->end_at[i]);
             break;
@@ -1191,6 +1302,7 @@ bool reverse_transpile(const char *file, const FnbProgram *program, char **festl
     free(r.else_at);
     free(r.end_at);
     free(r.label_at);
+    free(r.attempt_label);
     free(r.frames);
     token_list_free(&r.scratch);
     return ok;

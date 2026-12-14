@@ -200,12 +200,31 @@ typedef struct {
     FestGroup *group; /* this one's own, from malloc */
 } Value;
 
-static _Noreturn void bad(const Reader *r, const char *what)
+/* The text is no JSON. Outside an attempt this stops the program; inside
+ * one it returns false, and so does every reader below, each letting go
+ * of what it had read so far. */
+static bool bad(const Reader *r, const char *what)
 {
-    char message[200];
-    snprintf(message, sizeof message, "can't read this text as JSON: %s, at character %zu.",
+    char message[320];
+    snprintf(message, sizeof message, "can't read this text as JSON: %.240s, at character %zu.",
              what, r->at + 1);
     festrt_fail(r->location, message);
+    return false;
+}
+
+/* Lets go of a value that was read and is not kept. */
+static void drop(Value *value)
+{
+    if (value->type == 1) {
+        festrt_text_free(&value->text);
+    } else if (value->type == 6) {
+        festrt_thing_free(&value->thing);
+    } else if (value->type == 7 && value->group != NULL) {
+        festrt_group_free(value->group);
+        free(value->group);
+        value->group = NULL;
+    }
+    value->type = 0;
 }
 
 static void skip_space(Reader *r)
@@ -226,11 +245,11 @@ static bool word(Reader *r, const char *text)
     return false;
 }
 
-static unsigned hex4(Reader *r)
+static bool hex4(Reader *r, unsigned *code)
 {
     unsigned value = 0;
     if (r->length - r->at < 4) {
-        bad(r, "a \\u escape is cut short");
+        return bad(r, "a \\u escape is cut short");
     }
     for (int i = 0; i < 4; i++) {
         char c = r->data[r->at];
@@ -239,16 +258,17 @@ static unsigned hex4(Reader *r)
                          : c >= 'A' && c <= 'F' ? (unsigned)(c - 'A' + 10)
                                                 : 16;
         if (digit == 16) {
-            bad(r, "a \\u escape needs four hex digits");
+            return bad(r, "a \\u escape needs four hex digits");
         }
         value = value * 16 + digit;
         r->at++;
     }
-    return value;
+    *code = value;
+    return true;
 }
 
 /* A string, whose opening quote is at r->at, into `text`. */
-static void read_string(Reader *r, FestText *text)
+static bool read_string(Reader *r, FestText *text)
 {
     festrt_text_set(text, "", 0);
     r->at++;
@@ -260,18 +280,18 @@ static void read_string(Reader *r, FestText *text)
         }
         festrt_append_text(text, r->data + from, r->at - from);
         if (r->at >= r->length) {
-            bad(r, "a string is never closed");
+            return bad(r, "a string is never closed");
         }
         char c = r->data[r->at];
         if (c == '"') {
             r->at++;
-            return;
+            return true;
         }
         if (c != '\\') {
-            bad(r, "a string holds a control character, which JSON writes as an escape");
+            return bad(r, "a string holds a control character, which JSON writes as an escape");
         }
         if (++r->at >= r->length) {
-            bad(r, "a string is never closed");
+            return bad(r, "a string is never closed");
         }
         c = r->data[r->at++];
         const char *plain = "\"\\/bfnrt";
@@ -282,20 +302,26 @@ static void read_string(Reader *r, FestText *text)
         }
         if (c != 'u') {
             r->at--;
-            bad(r, "a string has an escape JSON doesn't have");
+            return bad(r, "a string has an escape JSON doesn't have");
         }
-        unsigned code = hex4(r);
+        unsigned code;
+        if (!hex4(r, &code)) {
+            return false;
+        }
         if (code >= 0xDC00 && code <= 0xDFFF) {
-            bad(r, "a \\u escape is half of a pair with no first half");
+            return bad(r, "a \\u escape is half of a pair with no first half");
         }
         if (code >= 0xD800 && code <= 0xDBFF) {
             /* The first half of a pair: the second must follow. */
             if (!word(r, "\\u")) {
-                bad(r, "a \\u escape is half of a pair with no second half");
+                return bad(r, "a \\u escape is half of a pair with no second half");
             }
-            unsigned low = hex4(r);
+            unsigned low;
+            if (!hex4(r, &low)) {
+                return false;
+            }
             if (low < 0xDC00 || low > 0xDFFF) {
-                bad(r, "a \\u escape is half of a pair with no second half");
+                return bad(r, "a \\u escape is half of a pair with no second half");
             }
             code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
         }
@@ -335,7 +361,7 @@ static size_t digits(Reader *r)
 
 /* A number: an integer when it is whole and fits in 64 bits, and a
  * decimal otherwise. */
-static void read_number(Reader *r, Value *value)
+static bool read_number(Reader *r, Value *value)
 {
     size_t from = r->at;
     bool whole = true;
@@ -346,13 +372,13 @@ static void read_number(Reader *r, Value *value)
     size_t count = digits(r);
     if (count == 0 || (count > 1 && r->data[first] == '0')) {
         r->at = first;
-        bad(r, count == 0 ? "a number needs a digit" : "a number can't start with 0");
+        return bad(r, count == 0 ? "a number needs a digit" : "a number can't start with 0");
     }
     if (r->at < r->length && r->data[r->at] == '.') {
         whole = false;
         r->at++;
         if (digits(r) == 0) {
-            bad(r, "a number needs a digit after its point");
+            return bad(r, "a number needs a digit after its point");
         }
     }
     if (r->at < r->length && (r->data[r->at] == 'e' || r->data[r->at] == 'E')) {
@@ -362,18 +388,18 @@ static void read_number(Reader *r, Value *value)
             r->at++;
         }
         if (digits(r) == 0) {
-            bad(r, "a number needs a digit in its exponent");
+            return bad(r, "a number needs a digit in its exponent");
         }
     }
     size_t size = r->at - from;
     if (whole && festrt_parse_integer(r->data + from, size, &value->integer)) {
         value->type = 2;
-        return;
+        return true;
     }
     char small[64];
     char *copy = size < sizeof small ? small : malloc(size + 1);
     if (copy == NULL) {
-        festrt_fail(r->location, "the program ran out of memory.");
+        festrt_fatal(r->location, "the program ran out of memory.");
     }
     memcpy(copy, r->data + from, size);
     copy[size] = '\0';
@@ -383,9 +409,10 @@ static void read_number(Reader *r, Value *value)
     }
     if (!isfinite(value->decimal)) {
         r->at = from;
-        bad(r, "a number is too large");
+        return bad(r, "a number is too large");
     }
     value->type = 3;
+    return true;
 }
 
 static const char *kind(uint32_t type)
@@ -409,8 +436,9 @@ static const char *holds(uint32_t item)
                        : "groups";
 }
 
-static void read_value(Reader *r, Value *value, unsigned depth);
+static bool read_value(Reader *r, Value *value, unsigned depth);
 
+/* An object as a thing; NULL when it is no JSON. */
 static FestThing *read_object(Reader *r, unsigned depth)
 {
     FestThing *thing = NULL;
@@ -426,15 +454,21 @@ static FestThing *read_object(Reader *r, unsigned depth)
         skip_space(r);
         if (r->at >= r->length || r->data[r->at] != '"') {
             bad(r, "an object needs a name in double quotes here");
+            break;
         }
-        read_string(r, &key);
+        if (!read_string(r, &key)) {
+            break;
+        }
         skip_space(r);
         if (r->at >= r->length || r->data[r->at] != ':') {
             bad(r, "a name needs \":\" after it");
+            break;
         }
         r->at++;
         Value value;
-        read_value(r, &value, depth + 1);
+        if (!read_value(r, &value, depth + 1)) {
+            break;
+        }
         if (value.type != 0) {
             /* A null is left out: the property reads as missing. */
             FestProperty *property = festrt_thing_add(thing, key.data, key.length);
@@ -471,29 +505,35 @@ static FestThing *read_object(Reader *r, unsigned depth)
             return thing;
         }
         bad(r, "an object needs \",\" or \"}\" here");
+        break;
     }
+    festrt_text_free(&key);
+    festrt_thing_free(&thing);
+    return NULL;
 }
 
 /* A list into `group`. A group holds one type: the one it was assigned
  * with when `typed`, and otherwise the type of the list's first item. A
  * whole number goes among decimals as a decimal. */
-static void read_array(Reader *r, FestGroup *group, bool typed, unsigned depth)
+static bool read_array(Reader *r, FestGroup *group, bool typed, unsigned depth)
 {
     r->at++;
     skip_space(r);
     if (r->at < r->length && r->data[r->at] == ']') {
         r->at++;
-        return;
+        return true;
     }
     for (;;) {
         Value value;
         skip_space(r);
         size_t start = r->at;
-        read_value(r, &value, depth + 1);
+        if (!read_value(r, &value, depth + 1)) {
+            return false;
+        }
         char message[200];
         if (value.type == 0) {
             r->at = start;
-            bad(r, "a list holds null, and a group has no gaps");
+            return bad(r, "a list holds null, and a group has no gaps");
         }
         if (group->item == 0) {
             group->item = value.type;
@@ -522,7 +562,8 @@ static void read_array(Reader *r, FestGroup *group, bool typed, unsigned depth)
                          "a list holds %s among %s, and a group holds one type",
                          kind(value.type), holds(group->item));
             }
-            bad(r, message);
+            drop(&value);
+            return bad(r, message);
         }
         uint64_t bits;
         switch (value.type) {
@@ -555,54 +596,66 @@ static void read_array(Reader *r, FestGroup *group, bool typed, unsigned depth)
         }
         if (r->at < r->length && r->data[r->at] == ']') {
             r->at++;
-            return;
+            return true;
         }
-        bad(r, "a list needs \",\" or \"]\" here");
+        return bad(r, "a list needs \",\" or \"]\" here");
     }
 }
 
-static void read_value(Reader *r, Value *value, unsigned depth)
+/* One value. False when it is no JSON, with nothing left held. */
+static bool read_value(Reader *r, Value *value, unsigned depth)
 {
     memset(value, 0, sizeof *value);
     skip_space(r);
     if (r->at >= r->length) {
-        bad(r, "it ends where a value should be");
+        return bad(r, "it ends where a value should be");
     }
     if (depth > JSON_DEPTH_MOST) {
-        bad(r, "it is nested too deeply");
+        return bad(r, "it is nested too deeply");
     }
     char c = r->data[r->at];
     if (c == '{') {
-        value->type = 6;
         value->thing = read_object(r, depth);
+        if (value->thing == NULL) {
+            return false;
+        }
+        value->type = 6;
     } else if (c == '[') {
         value->type = 7;
         value->group = calloc(1, sizeof *value->group);
         if (value->group == NULL) {
-            festrt_fail(r->location, "the program ran out of memory.");
+            festrt_fatal(r->location, "the program ran out of memory.");
         }
-        read_array(r, value->group, false, depth);
+        if (!read_array(r, value->group, false, depth)) {
+            drop(value);
+            return false;
+        }
     } else if (c == '"') {
         value->type = 1;
-        read_string(r, &value->text);
+        if (!read_string(r, &value->text)) {
+            drop(value);
+            return false;
+        }
     } else if (c == '-' || (c >= '0' && c <= '9')) {
-        read_number(r, value);
+        return read_number(r, value);
     } else if (word(r, "true")) {
         value->type = 4;
         value->boolean = true;
     } else if (word(r, "false")) {
         value->type = 4;
     } else if (!word(r, "null")) {
-        bad(r, "there is no value here");
+        return bad(r, "there is no value here");
     }
+    return true;
 }
 
-static void finish(Reader *r)
+static bool finish(Reader *r)
 {
     skip_space(r);
     if (r->at < r->length) {
-        bad(r, "something follows the value");
+        return bad(r, "something follows the value");
     }
+    return true;
 }
 
 void festkit_json_to_thing(const char *data, uint64_t length, FestThing **slot, uint32_t location)
@@ -611,9 +664,16 @@ void festkit_json_to_thing(const char *data, uint64_t length, FestThing **slot, 
     skip_space(&r);
     if (r.at >= r.length || r.data[r.at] != '{') {
         bad(&r, "a thing is read from an object, which starts with \"{\"");
+        return;
     }
     FestThing *thing = read_object(&r, 0);
-    finish(&r);
+    if (thing == NULL) {
+        return;
+    }
+    if (!finish(&r)) {
+        festrt_thing_free(&thing);
+        return;
+    }
     festrt_thing_free(slot);
     *slot = thing;
 }
@@ -624,12 +684,15 @@ void festkit_json_to_group(const char *data, uint64_t length, FestGroup *group, 
     skip_space(&r);
     if (r.at >= r.length || r.data[r.at] != '[') {
         bad(&r, "a group is read from a list, which starts with \"[\"");
+        return;
     }
     /* The text may be one of the group's own items, so read into a new
      * group of the same type first. */
     FestGroup read = {NULL, 0, 0, group->item, 0};
-    read_array(&r, &read, group->item != 0, 0);
-    finish(&r);
+    if (!read_array(&r, &read, group->item != 0, 0) || !finish(&r)) {
+        festrt_group_free(&read);
+        return;
+    }
     uint32_t item = group->item;
     festrt_group_free(group);
     *group = read;

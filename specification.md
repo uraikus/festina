@@ -856,15 +856,19 @@ end
 - `message of attempt` is what went wrong, as text, such as `query failed: no such table: orders`: the same text that would have been printed had the program stopped.
 - `line of attempt` is the line number in the .fest file where the failure happened, as an integer.
 
-Without a label, `of attempt` reads the most recent attempt. After a success, the message is empty and the line is 0. Checking or reading an attempt when none comes before it, or naming a label no attempt carries, is a compile error.
+Without a label, `of attempt` and `attempt failed` read the last attempt to have ended above the line in the same context: after an attempt that holds another, that is the outer one. A labeled attempt is read by its label from anywhere below its `end` in its own context; two attempts can't share a label. After a success, and for an attempt the program passed over, the message is empty and the line is 0, and an attempt inside a loop starts afresh each time round. Checking or reading an attempt when none ends above the line, naming a label no attempt carries, or reading an attempt from another context or from inside itself is a compile error: `no attempt ends above this line in the same context.`, `no attempt labeled "load" starts above this line.`, `the attempt "load" is in another context, and only its own can read it.`, `the attempt "load" has not ended here, so there is nothing to read yet.`
+
+The message and the line are read by `print message of attempt` and `print line of attempt`, and into a slot by `set $problem to message of attempt` and `set $n to line of attempt`. Run from a .fnb file, which keeps no lines, the line is the instruction's number, as it is in a failure's own message (7).
 
 **What an attempt catches.**
 
 - **Every run-time failure in its own context:** failed conversions, queries and connects, file errors, bad JSON and requests that get no reply. When attempts are nested, the innermost one catches the failure.
 - **Not failures in non-blocking blocks.** A `without blocking` block started inside an attempt runs in its own context, so its failures don't reach that attempt. To catch them, put the attempt inside the block.
-- **No rollback.** Whatever ran before the failure stays done: slots set, files written, rows changed.
-- **Locks are released.** A lock taken inside a failed attempt is released, so nothing stays locked.
-- **Maybe-set slots.** A slot first set inside an attempt counts as possibly set after it, as inside an `if` (3.9).
+- **No rollback.** Whatever ran before the failure stays done: slots set, files written, rows changed. A slot whose `set` failed keeps what it held, except that a number being converted or computed may be left as 0.
+- **Locks are released.** A lock the context took inside a failed attempt is given back where the attempt ends, so nothing stays locked.
+- **Slots.** An attempt can stop at any of its statements, so a slot it assigns or frees is, after it, assigned on some paths only (3.9): it can't be read, freed or assigned again. The exception is the slot an attempt uses for itself: one that is unassigned before the attempt and unassigned again at its `end`. Whatever such a slot holds when the attempt fails is freed there, so an attempt can `assign` what it needs and `free` it, and the name is free after it either way. A slot that should outlive the attempt is assigned before it.
+- **Left through its end.** `stop loop` can't leave an attempt for a loop around it: `"stop loop" can't leave an attempt: an attempt is left through its end.` A loop inside the attempt can be stopped as usual.
+- **Running out of memory, and things nested too deeply, still stop the program.** Nothing can be relied on after them.
 - **No `respond` inside an attempt.** A failure after `respond` would break the one-response rule, so `respond` comes after the attempt, and putting it inside is a compile error:
 
 ```
@@ -1399,7 +1403,7 @@ This is the master list of FNB opcodes; the dispatch table and every example fol
 | HTTP requests | REQUEST (with a non-blocking form), REPLY\_HEADER |
 | Patterns | DEFINE\_PATTERN, with the pattern's regular expression as a text constant; SEARCH |
 | Splitting and joining | SPLIT\_TEXT, SPLIT\_PATTERN, JOIN\_TEXT and the other typed JOIN opcodes |
-| Error handling | ATTEMPT and ON\_ERROR (each closed by END); ATTEMPT\_FAILED inside an IF or WHILE; an attempt's message and line, and the message and the line, are value operands |
+| Error handling | ATTEMPT and ON\_ERROR (each closed by END); ATTEMPT\_FAILED inside an IF or WHILE; an attempt's message and line are read by ATTEMPT\_MESSAGE, ATTEMPT\_LINE and their PRINT twins; the message and the line inside ON\_ERROR are value operands |
 
 **Opcode numbers.** An opcode's high byte is its family and its low byte its place in the family. Zero is never an opcode. Types have codes that the numbers reuse: text 1, integer 2, decimal 3, boolean 4, file 5, thing 6, group 7.
 
@@ -1419,6 +1423,7 @@ This is the master list of FNB opcodes; the dispatch table and every example fol
 | Concurrency | 0x0C | NONBLOCKING 1, WAIT 2, LOCK 3, UNLOCK 4 |
 | Network | 0x0D | OPEN\_PORT 0x01, ON\_REQUEST 0x02, SET\_STATUS 0x05, SET\_HEADER 0x06; RESPOND\_TEXT 0x11, RESPOND\_TEXT\_CONSTANT 0x12, RESPOND\_TEXT\_PARTS 0x13, RESPOND\_INTEGER 0x14, RESPOND\_DECIMAL 0x15 and RESPOND\_BOOLEAN 0x16, each 0x0910 above the PRINT opcode for the same value; RESPOND\_FILE 0x19, RESPOND\_STATUS 0x1A; ON\_ROUTE 0x03, USE\_ROUTE 0x04 |
 | Database | 0x0F | CONNECT\_SQLITE 0x01, DISCONNECT 0x03; QUERY 0x11, QUERY\_ROWS 0x12, UNSAFE\_QUERY 0x13, UNSAFE\_QUERY\_ROWS 0x14; CHANGED\_ROWS 0x21. 0x02 is kept for CONNECT\_POSTGRES |
+| Error handling | 0x10 | ATTEMPT 0x01; ATTEMPT\_FAILED 0x11; ATTEMPT\_MESSAGE 0x21, ATTEMPT\_LINE 0x22, PRINT\_ATTEMPT\_MESSAGE 0x23, PRINT\_ATTEMPT\_LINE 0x24 |
 | Things and groups | 0x0E | GROUP\_ADD\_ plus the type of the value, numbered by type code: GROUP\_ADD\_TEXT is 0x0E01 and GROUP\_ADD\_BOOLEAN 0x0E04; GROUP\_ADD\_THING 0x06; GROUP\_REMOVE 0x11, GROUP\_COUNT 0x12, GROUP\_INDEX 0x13, GROUP\_EXTRACT 0x14, GROUP\_POSITION 0x15; SET\_PROPERTY\_ plus the type of the value, from SET\_PROPERTY\_TEXT 0x21 to SET\_PROPERTY\_BOOLEAN 0x24, then SET\_PROPERTY\_THING 0x26 and SET\_PROPERTY\_GROUP 0x27; GET\_PROPERTY\_THING 0x46 and GET\_PROPERTY\_GROUP 0x47; HAS\_PROPERTY 0x31 and IS\_EMPTY 0x32, inside an IF or WHILE |
 
 The other families, and the rest of this one, get their numbers when they are built.
@@ -1458,6 +1463,10 @@ The other families, and the rest of this one, get their numbers when they are bu
 | QUERY, UNSAFE\_QUERY | The SQL as text parts, as PRINT\_TEXT\_PARTS has them: a constant part is SQL, and a slot part is a value where it stands |
 | QUERY\_ROWS, UNSAFE\_QUERY\_ROWS | The slot of a group of things, which takes the rows, then the parts |
 | CHANGED\_ROWS | An integer slot, which takes the count |
+| ATTEMPT | None; END closes it |
+| ATTEMPT\_FAILED | Only as a condition of an IF or WHILE (5.4): the opcode, the index of an ATTEMPT instruction, and zero |
+| ATTEMPT\_MESSAGE, ATTEMPT\_LINE | A text slot, or an integer slot, which takes the value; then the index of an ATTEMPT instruction |
+| PRINT\_ATTEMPT\_MESSAGE, PRINT\_ATTEMPT\_LINE | The index of an ATTEMPT instruction |
 | GROUP\_ADD\_… | The group's slot, then the value: a slot of the opcode's type; a constant, with the constant flag; or, for text, text from the environment or the request |
 | GROUP\_REMOVE | The group's slot, then the place: an integer slot, or a constant with the constant flag |
 | GROUP\_COUNT | The integer slot that takes the count, then the group's slot |
@@ -1643,6 +1652,11 @@ report.fest, line 12: can't convert 'abc' to an integer.
 | A query's rows set into a slot that is no group of things | `"a query" needs a group of things, but $n is an integer.` |
 | `changed rows` set into a slot that is no integer | `"changed rows" gives an integer, but $name is text.` |
 | `disconnect` with anything after it | `"disconnect" stands alone.` |
+| Reading an attempt where none has ended, by a label none carries, from inside it, or from another context | `no attempt ends above this line in the same context.`, `no attempt labeled "load" starts above this line.`, `the attempt "load" has not ended here, so there is nothing to read yet.` or `the attempt "load" is in another context, and only its own can read it.` |
+| Two attempts with one label | `the label "load" is already used by the attempt on line 3.` |
+| An attempt's message or line set into a slot of another type | `an attempt's message is text, but $n is an integer.` or `an attempt's line is an integer, but $name is text.` |
+| `respond` or `use route` inside an attempt | `"respond" can't be inside an attempt. Respond after it, so that no failure can come after the response.` or `"use route" can't be inside an attempt, since the route responds.` |
+| `stop loop` for a loop outside the attempt it is in | `"stop loop" can't leave an attempt: an attempt is left through its end.` |
 | `stop loop` with no loop around it in its context, with more than one label, or with a label no loop around it carries | `"stop loop" has no loop around it.`, `"stop loop" takes one label at most.` or `no loop labeled "rows" is around this line.` |
 | `stop loop` where a slot isn't as the loop found it | `$line isn't as it was when the loop began. Free it or assign it before "stop loop".` |
 
@@ -1705,6 +1719,8 @@ In these messages a loop's own item and index are named `"this"` and `"this inde
 | A FOR\_EACH or GROUP\_ADD of a type the group doesn't hold | `memory 1 is a group of an integer, but FOR_EACH goes over another type.` or `memory 1 is a group of an integer, but GROUP_ADD_DECIMAL adds a decimal.` |
 | A group added to, removed from, freed or cleared inside a FOR\_EACH over it | `memory 1 is being looped over, and can't change here.` |
 | A QUERY\_ROWS whose group doesn't hold things | `memory 1 is a group of an integer, but QUERY_ROWS gives things.` |
+| What reads an attempt naming none that ended above it in its context | `it names no attempt that ended above it in this context.` |
+| A response, a route's turn or a STOP\_LOOP that would leave, inside an attempt | `RESPOND_TEXT can't be inside an attempt.` or `STOP_LOOP can't leave an attempt.` |
 | A STOP\_LOOP that names no WHILE or FOR\_EACH open around it in its context | `STOP_LOOP names no loop around it.` |
 | A group freed or cleared while a slot that shows one of its things is assigned | `memory 1 shows a thing of memory 4, and is freed before it.` |
 | GROUP\_INDEX, GROUP\_EXTRACT or GROUP\_POSITION on a group that holds no things | `memory 5 is no group of things, which GROUP_INDEX needs.` |
@@ -1749,7 +1765,9 @@ The Festina compiler, written in C, turns FNB instructions into LLVM IR; it neve
 
 **TLS.** `libfestrt` includes Mbed TLS, statically linked like SQLite, for HTTPS requests, HTTPS serving and encrypted PostgreSQL connections. It speaks TLS 1.2 and 1.3 and checks certificates against the operating system's trusted roots: the CA bundle file on Linux, the Keychain on macOS and the certificate store on Windows. Each compiled program carries its own copy, so a security fix in Mbed TLS reaches compiled programs only when they are rebuilt. Festina stays on one Mbed TLS release line and upgrades on purpose, since its major versions change its interface.
 
-**Attempts.** ATTEMPT opens a block that ends at its END. Inside one, the compiler follows each instruction that can fail with a check that jumps past the block, and `libfestrt` hands the failure back to compiled code instead of stopping the program. There is no unwinding and no `setjmp`, and code outside attempts compiles exactly as before, so attempts cost nothing where they aren't used.
+**Attempts.** ATTEMPT opens a block that ends at its END. FNB keeps no labels: what reads an attempt names it by the index of its ATTEMPT instruction, as WAIT names a block, and the loader checks that the attempt has ended above the instruction, in the same context. A .festl file written back from FNB gives an attempt a label, `attempt_1` for the first attempt and so on, only where a line reads one that is not the last to have ended.
+
+Inside an attempt, the compiler follows each instruction with a check that jumps to the attempt's end, and `libfestrt` hands the failure back to compiled code instead of stopping the program: the function that met the failure keeps its message, returns at once, and leaves what it was given usable. There is no unwinding and no `setjmp`. Compiled code tells `libfestrt` when it enters and leaves an attempt, and a context that pauses inside one is inside it again when it goes on. Where a failed attempt ends, it takes the message and the line into its own storage, in the frame of the function it sits in; frees the slots assigned inside it and the items of loops inside it; and gives back the locks the context took inside it. Code outside attempts compiles exactly as before, so attempts cost nothing where they aren't used; the one exception is that a program with any attempt no longer tells LLVM that the two arithmetic failures never return.
 
 **Tasks.** Each task compiles to one private function, with its own slots in that function's frame. The O2 pipeline copies a task's body into the lines that run it wherever that is faster, so a small task costs no call, and a task run from only one line is always copied in. The transpiler never copies tasks itself, which keeps executables small and lets LLVM choose.
 
@@ -2060,10 +2078,12 @@ Run it from source with `festina example.fest` or from FNB with `festina example
 | Nesting | A property holds a thing, shared with the slot it came from, or a copy of a group; \<name> of \<name> of \<thing> reads and sets through; a thing can't hold itself |
 | JSON | No keyword: from converts text to and from things and groups; objects are things, arrays are groups; null is left out; mixed arrays and bad JSON fail; sent as application/json; keys read without case, a clash fails |
 | PostgreSQL encryption | Remote: required and checked as sslmode=verify-full; local: encrypted when offered; sslmode and sslrootcert honoured; --allow-unencrypted-postgres for an unencrypted remote connection |
-| Compiling attempts | A check after each instruction that can fail, inside attempts only; no unwinding or setjmp; zero cost outside attempts |
+| Compiling attempts | A check after each instruction inside an attempt; the runtime keeps the failure and returns; no unwinding or setjmp; zero cost outside attempts |
 | Attempts | attempt start … end, with an optional label, or attempt \<statement> on one line |
 | Uncaught failures | on error, at most one per program, runs once per uncaught failure in its own context, with the for details; with it, the failed work ends and the program carries on |
 | Error details | if attempt \[label\] failed; message of attempt and line of attempt for an attempt; the message and the line inside on error |
+| Which attempt | Without a label, the last to have ended above the line in the same context; with one, that attempt, from below its end in its own context |
+| Slots and attempts | A slot an attempt assigns or frees is assigned on some paths only after it, unless it was unassigned before and is again at the end; the attempt frees what such a slot holds when it fails |
 | Attempt scope | Every run-time failure in its own context, innermost first; not non-blocking blocks; no rollback; locks released; maybe-set slots; respond only after an attempt |
 | Responding | respond never fails: a gone client is ignored, a missing file is 404, an unreadable one 500 |
 | After an uncaught failure | With on error: request gets 500; wait for a failed block fails (catchable); main program's rest skipped, exit code 1 once nothing is left; Festina prints nothing itself |

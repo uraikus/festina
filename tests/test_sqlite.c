@@ -80,7 +80,21 @@ static void stops(void (*attempt)(const char *), const char *argument, const cha
     snprintf(expected, sizeof expected, "app.fest: %s\n", message);
     CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 1);
     CHECK_STR(said, expected);
+    /* The same inside an attempt: the failure is kept with that message,
+     * the function comes back, and nothing it made is left behind. */
+    FestText kept = {NULL, 0, 0};
+    int64_t line = -1;
+    festrt_catch(NULL, true);
+    attempt(argument);
+    festrt_catch(NULL, false);
+    CHECK(festrt_failing());
+    CHECK(festrt_take_failure(&kept, &line) && !festrt_failing());
+    festrt_append_text(&kept, "", 1);
+    CHECK_STR(kept.data != NULL ? kept.data : "", message);
+    CHECK(line == 0);
+    festrt_text_free(&kept);
 }
+
 
 static void connects(const char *path)
 {
@@ -106,6 +120,7 @@ static void reads(const char *text)
     festkit_sqlite_begin(false);
     sql(text);
     festkit_sqlite_run(NULL, &rows, 0);
+    festrt_group_free(&rows);
 }
 
 /* A value where the SQL has no place for one, and a place with no value. */

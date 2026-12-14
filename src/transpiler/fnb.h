@@ -165,7 +165,15 @@ typedef enum {
     OP_QUERY_ROWS = 0x0F12,        /* a group of things, then the parts */
     OP_UNSAFE_QUERY = 0x0F13,      /* the same, with each value pasted into the SQL */
     OP_UNSAFE_QUERY_ROWS = 0x0F14,
-    OP_CHANGED_ROWS = 0x0F21 /* an integer slot, which takes the count */
+    OP_CHANGED_ROWS = 0x0F21, /* an integer slot, which takes the count */
+    /* Error handling (3.22). What reads an attempt names it by the index
+     * of its ATTEMPT instruction, as WAIT names a block. */
+    OP_ATTEMPT = 0x1001,         /* opens an attempt, which END closes */
+    OP_ATTEMPT_FAILED = 0x1011,  /* a condition whose left operand is an attempt (5.4) */
+    OP_ATTEMPT_MESSAGE = 0x1021, /* a text slot, then the attempt */
+    OP_ATTEMPT_LINE = 0x1022,    /* an integer slot, then the attempt */
+    OP_PRINT_ATTEMPT_MESSAGE = 0x1023, /* the attempt */
+    OP_PRINT_ATTEMPT_LINE = 0x1024
 } Opcode;
 
 /* What turns a PRINT opcode into the RESPOND opcode for the same value. */

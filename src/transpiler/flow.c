@@ -22,6 +22,7 @@ struct FlowFrame {
     bool block;     /* a non-blocking block, which is also `loop` */
     uint32_t outer; /* block: the non-blocking block around it */
     bool has_else;
+    bool attempt;
     size_t log_mark;   /* the log's length when this part opened */
     size_t saved_mark; /* the saved states' length when the block opened */
 };
@@ -169,6 +170,7 @@ static void open(Flow *flow, bool loop)
         frame->block = false;
         frame->outer = 0;
         frame->has_else = false;
+        frame->attempt = false;
         frame->log_mark = flow->log_count;
         frame->saved_mark = flow->saved_count;
     }
@@ -182,6 +184,15 @@ void flow_if(Flow *flow)
 void flow_while(Flow *flow)
 {
     open(flow, true);
+}
+
+void flow_attempt(Flow *flow)
+{
+    size_t depth = flow->frame_count;
+    open(flow, false);
+    if (flow->frame_count > depth) {
+        flow->frames[depth].attempt = true;
+    }
 }
 
 void flow_block(Flow *flow)
@@ -329,6 +340,24 @@ void flow_end(Flow *flow, const FlowHandler *handler)
                 }
             }
             settle(flow, handler, entry, before);
+        }
+        return;
+    }
+
+    if (frame.attempt) {
+        /* It may have stopped anywhere, so a slot it changed is as it was
+         * at some point inside: nothing is known of it, unless it was
+         * unassigned before and is again at the end. */
+        for (size_t i = 0; i < flow->touched_count; i++) {
+            FlowEntry *entry = find(flow, flow->touched[i]);
+            if (entry == NULL) {
+                continue;
+            }
+            FlowState before = entry->before, after = entry->state;
+            FlowState maybe = {FLOW_MAYBE, 0,
+                               before.status != FLOW_NONE ? before.owner : after.owner};
+            settle(flow, handler, entry,
+                   before.status == FLOW_NONE && after.status == FLOW_NONE ? before : maybe);
         }
         return;
     }

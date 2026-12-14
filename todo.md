@@ -7,7 +7,7 @@ Open work only. The reasoning behind every closed item is in [decisions.md](deci
 Each step is written specification first, tests second and implementation last.
 
 1. Databases, in parts. Built: groups of plain values, `for each` over them and `stop loop`; things and their properties; groups of things, with `index … of`, `extract`, `position of` and `for each thing`; reading and writing JSON, with things and groups inside things; `connect`, `query`, `unsafe query` and `changed rows` for SQLite.
-2. Error handling with `attempt` and `on error`.
+2. Error handling. Built: `attempt`, `if attempt failed`, `message of attempt` and `line of attempt`. Next: `on error`, with what follows an uncaught failure in a request, a block and the main program.
 3. PostgreSQL: `connect to postgres` and its pool.
 4. Random values with `get random`, from the system's secure source.
 5. TLS with Mbed TLS: HTTP and HTTPS requests, HTTPS serving and encrypted PostgreSQL.
@@ -35,6 +35,11 @@ Open work in `src/compiler/` and `src/runtime/`:
 
 `src/runtime/festrt.c` holds groups, `src/runtime/festkit_json.c` writes them as JSON, and the loop rules are in `src/transpiler/phase2.c` and `fnb_load.c`. Open:
 
+- **`message of attempt` and `line of attempt` stand in two places:** after `print` and after `set … to`. The specification makes them values, which can stand anywhere, such as in `respond with` or a condition.
+- **A slot whose `set` failed inside an attempt** keeps its value, except a number being converted or computed, which may be left as 0. Decide whether that should be the old value too.
+- **Running out of memory and nesting too deep are not caught** by an attempt; they stop the program.
+- **A failure while a failed attempt lets go of what it held,** such as a file whose last write is refused as its slot is freed, belongs to the attempt around it, or stops the program when there is none.
+- **Without tests inside an attempt.** `set … from input` at the end of input, two environment variables that differ only in case, a file slot, and opening a port.
 - **Where SQLite's library comes from** is the owner's to choose (decisions.md #430): the system's `libsqlite3.a`, as now, or SQLite's source kept in the repository.
 - **`changed rows` only after `set … to`.** The specification lets it stand anywhere a number can, as in `print changed rows`.
 - **`index 1 of query …`** in one statement is not built: the rows go into a group first.
@@ -43,7 +48,7 @@ Open work in `src/compiler/` and `src/runtime/`:
 - **A query line with an unclosed single quote is refused** before it is known to be a query.
 - **A column of bytes that are no text stops the program;** there is no type for bytes.
 - **Without tests.** A database another program holds locked for more than five seconds, and a database file that can be read but not written.
-- **A server stops on a request body that isn't JSON,** and on a query that fails. A failed conversion stops the program, and nothing can catch it until `attempt` is built. This is the first thing error handling should cover.
+- **A server still stops on a failure outside an attempt;** `on error` is what answers 500 and carries on. A failed conversion stops the program, and nothing can catch it until `attempt` is built. This is the first thing error handling should cover.
 - **A group inside a thing is reached by copying it out.** `for each` and `index … of` work on a slot, so `set $tags from tags of $user` comes first, and changes to the copy go back with `set tags of $user from $tags`. Groups of groups can be read, kept and written, but not assigned or looped over.
 - **A property that holds a thing or a group can't be printed,** only read into a slot of its own type. A property set from a property is refused.
 - **`$user has city of address`** is refused: `has` takes one name.

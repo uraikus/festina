@@ -344,7 +344,26 @@ void festrt_path_write_finish(FestContext *context, const char *path, uint64_t p
  * uses no kit links none. ---- */
 
 /* Stops the program in the usual way, with "file, line N: message". */
-_Noreturn void festrt_fail(uint32_t location, const char *message);
+/* A run-time failure (specification.md 3.22 and 7). Outside an attempt it
+ * stops the program with the message. Inside one it is kept for the
+ * attempt and RETURNS, so whoever calls it must return at once, leaving
+ * what it was given in a state that can be used or freed. */
+void festrt_fail(uint32_t location, const char *message);
+/* A failure no attempt catches, such as running out of memory. */
+_Noreturn void festrt_fatal(uint32_t location, const char *message);
+/* Compiled code says when it enters and leaves an attempt: `context` is
+ * the running context, or NULL in a program with none. A context that
+ * pauses inside an attempt is inside it again when it goes on. */
+void festrt_catch(FestContext *context, bool on);
+/* Gives back those of the slots that the context holds locked: what an
+ * attempt that failed between a lock and its unlock does (3.22). */
+void festrt_unlock_own(FestContext *context, void **slots, uint64_t count);
+/* Whether a failure is kept and not yet taken: asked after each
+ * instruction of an attempt, and by a function after one it called. */
+bool festrt_failing(void);
+/* Takes the kept failure into an attempt's message and line; false, with
+ * both left alone, when there is none. */
+bool festrt_take_failure(FestText *message, int64_t *line);
 
 /* The next context to start carries `data`, as does every context started
  * inside it, and `ended` is called with it when that first context ends.

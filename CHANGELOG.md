@@ -32,6 +32,11 @@ All notable changes to Festina are tracked here. Dates are in
 
 ### Added
 
+- **Attempts** (decisions.md #431). `attempt start … end`, or
+  `attempt` and one statement, runs statements that may fail without
+  stopping the program; `if attempt failed`, `message of attempt` and
+  `line of attempt` say what happened, and a label picks out one
+  attempt. A server can now answer a bad request and carry on.
 - **SQLite** (decisions.md #430). `connect to sqlite app.db` opens a
   database file, `query` runs SQL with each `$name` sent as a value
   beside it, `set $users from query …` gives the rows as a group of

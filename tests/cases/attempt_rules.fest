@@ -1,0 +1,25 @@
+assign $n as an integer
+assign $text as text
+if attempt failed then print early
+print message of attempt
+attempt start one
+    set $n from $text
+    if attempt one failed then print inside
+end one
+if attempt two failed then print no such
+attempt start one
+    print twice
+end one
+while $n less than 3 do start
+    attempt stop loop
+    add 1 to $n
+end
+without blocking start
+    print line of attempt one
+    attempt add 1 to $n
+end
+if attempt failed then print the block's is not this one
+on request start
+    attempt respond with $n
+    attempt use route
+end

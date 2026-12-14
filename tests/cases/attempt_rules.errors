@@ -1,0 +1,10 @@
+attempt_rules.fest, line 3: no attempt ends above this line in the same context.
+attempt_rules.fest, line 4: no attempt ends above this line in the same context.
+attempt_rules.fest, line 7: the attempt "one" has not ended here, so there is nothing to read yet.
+attempt_rules.fest, line 9: no attempt labeled "two" starts above this line.
+attempt_rules.fest, line 10: the label "one" is already used by the attempt on line 5.
+attempt_rules.fest, line 14: "stop loop" can't leave an attempt: an attempt is left through its end.
+attempt_rules.fest, line 18: the attempt "one" is in another context, and only its own can read it.
+attempt_rules.fest, line 23: "respond" can't be inside an attempt. Respond after it, so that no failure can come after the response.
+attempt_rules.fest, line 24: "use route" can't be inside an attempt, since the route responds.
+attempt_rules.fest, line 25: "on request" doesn't respond on every path.

@@ -273,6 +273,12 @@ ConditionResult next_condition(const char *line, const Token *tokens, size_t *at
         token_is(line, &tokens[start + 1], "remains")) {
         return end - start == 2 ? CONDITION_INPUT_REMAINS : CONDITION_INPUT_SHAPE;
     }
+    if ((end - start == 2 || end - start == 3) && token_is(line, &tokens[start], "attempt") &&
+        token_is(line, &tokens[end - 1], "failed")) {
+        term->left_from = start + 1;
+        term->left_to = end - 1;
+        return CONDITION_ATTEMPT_FAILED;
+    }
     for (size_t i = start; i < end; i++) {
         if (registry_match(line, tokens, end, i, &match) && is_comparison(match.keyword)) {
             term->comparison = match.keyword;

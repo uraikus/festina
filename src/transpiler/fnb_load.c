@@ -32,7 +32,9 @@ typedef enum {
     FORM_PLACE,         /* a thing's slot, a group of things, and a place in it */
     FORM_POSITION,      /* an integer slot, a group of things, and a thing's slot */
     FORM_LOOP,          /* the index of a WHILE or FOR_EACH instruction */
-    FORM_TEXT_VALUE     /* text: a text slot, a constant, or a source */
+    FORM_TEXT_VALUE,    /* text: a text slot, a constant, or a source */
+    FORM_ATTEMPT,       /* the index of an ATTEMPT instruction */
+    FORM_SLOT_ATTEMPT   /* a slot, then the index of an ATTEMPT instruction */
 } OperandForm;
 
 typedef struct {
@@ -215,6 +217,12 @@ static const OpcodeInfo opcodes[] = {
     {OP_UNSAFE_QUERY, "UNSAFE_QUERY", FORM_PARTS, 0, 0, 0, 0},
     {OP_UNSAFE_QUERY_ROWS, "UNSAFE_QUERY_ROWS", FORM_SLOT_PARTS, FNB_GROUP, 0, 0, 0},
     {OP_CHANGED_ROWS, "CHANGED_ROWS", FORM_SLOT, FNB_INTEGER, 0, 0, 0},
+
+    {OP_ATTEMPT, "ATTEMPT", FORM_NONE, 0, 0, 0, 0},
+    {OP_ATTEMPT_MESSAGE, "ATTEMPT_MESSAGE", FORM_SLOT_ATTEMPT, FNB_TEXT, 0, 0, 0},
+    {OP_ATTEMPT_LINE, "ATTEMPT_LINE", FORM_SLOT_ATTEMPT, FNB_INTEGER, 0, 0, 0},
+    {OP_PRINT_ATTEMPT_MESSAGE, "PRINT_ATTEMPT_MESSAGE", FORM_ATTEMPT, 0, 0, 0, 0},
+    {OP_PRINT_ATTEMPT_LINE, "PRINT_ATTEMPT_LINE", FORM_ATTEMPT, 0, 0, 0, 0},
 };
 
 static const OpcodeInfo *info_of(uint16_t opcode)
@@ -296,6 +304,13 @@ void fnb_slot_uses(uint16_t opcode, uint16_t flags, const uint64_t *operands, si
             visit(context, (uint32_t)operands[0], FNB_USE_READ);
         }
         break;
+    case FORM_SLOT_ATTEMPT:
+        if (count > 0) {
+            visit(context, (uint32_t)operands[0], FNB_USE_WRITE);
+        }
+        break;
+    case FORM_ATTEMPT:
+        break;
     case FORM_SLOT_PROPERTY:
         if (count == 2) {
             visit(context, (uint32_t)operands[0], FNB_USE_WRITE);
@@ -340,7 +355,8 @@ void fnb_slot_uses(uint16_t opcode, uint16_t flags, const uint64_t *operands, si
     case FORM_CONDITIONS:
         for (size_t i = 0; i + 2 < count; i += FNB_CONDITION_OPERANDS) {
             uint64_t comparison = operands[i];
-            if (comparison == OP_INPUT_REMAINS || comparison == OP_ENV_HAS) {
+            if (comparison == OP_INPUT_REMAINS || comparison == OP_ENV_HAS ||
+                comparison == OP_ATTEMPT_FAILED) {
                 continue;
             }
             if (comparison == OP_HAS_PROPERTY || comparison == OP_IS_EMPTY) {
@@ -579,10 +595,17 @@ typedef struct {
     RouteSet routes; /* the paths of the ON_ROUTE blocks so far */
     uint64_t *operands; /* the instruction's operands, for the contexts */
     size_t operand_capacity;
+    /* Every ATTEMPT read so far. */
+    struct LoadedAttempt {
+        size_t opened;  /* its instruction */
+        size_t context; /* the context it sits in */
+        bool closed;
+    } *attempts;
+    size_t attempt_count, attempt_capacity;
 } Loader;
 
 struct OpenBlock {
-    enum { OPEN_IF, OPEN_WHILE, OPEN_FOR_EACH, OPEN_CONTEXT } kind;
+    enum { OPEN_IF, OPEN_WHILE, OPEN_FOR_EACH, OPEN_CONTEXT, OPEN_ATTEMPT } kind;
     size_t opened;     /* its instruction */
     size_t flow_depth; /* how many blocks the flow had open before it */
     uint32_t group, item, index; /* OPEN_FOR_EACH */
@@ -808,6 +831,35 @@ static bool check_parts(Loader *l, const FnbInstruction *instruction, size_t fir
     return true;
 }
 
+/* The context an instruction sits in: the index of the NONBLOCKING,
+ * ON_REQUEST or ON_ROUTE that opens it, or SIZE_MAX for the main program. */
+static size_t context_now(const Loader *l)
+{
+    for (size_t i = l->open_count; i > 0; i--) {
+        if (l->open[i - 1].kind == OPEN_CONTEXT) {
+            return l->open[i - 1].opened;
+        }
+    }
+    return SIZE_MAX;
+}
+
+/* An operand that names an attempt: one that closed above this
+ * instruction, in the same context, since that is where what it caught
+ * is kept (3.22). */
+static bool attempt_operand(Loader *l, uint64_t operand)
+{
+    for (size_t i = 0; i < l->attempt_count; i++) {
+        if (l->attempts[i].opened == operand) {
+            if (!l->attempts[i].closed || l->attempts[i].context != context_now(l)) {
+                break;
+            }
+            return true;
+        }
+    }
+    return FAIL(l, HERE "it names no attempt that ended above it in this context.", l->file,
+                (unsigned long)l->index);
+}
+
 /* The conditions of an IF or WHILE (5.4). */
 static bool check_conditions(Loader *l, const FnbInstruction *instruction)
 {
@@ -832,6 +884,16 @@ static bool check_conditions(Loader *l, const FnbInstruction *instruction)
                 return FAIL(l, HERE "memory %lu is %s, but IS_EMPTY needs a thing or a group.",
                             l->file, (unsigned long)l->index, (unsigned long)thing,
                             type_text(held));
+            }
+            continue;
+        }
+        if (comparison == OP_ATTEMPT_FAILED) {
+            if (right != 0) {
+                return FAIL(l, HERE "its condition is damaged.", l->file,
+                            (unsigned long)l->index);
+            }
+            if (!attempt_operand(l, left)) {
+                return false;
             }
             continue;
         }
@@ -1095,6 +1157,7 @@ static bool check_operands(Loader *l)
         break;
     case FORM_PROPERTY:
     case FORM_SLOT_PROPERTY:
+    case FORM_SLOT_ATTEMPT:
         counted = count == 2;
         break;
     case FORM_PLACE:
@@ -1171,7 +1234,13 @@ static bool check_operands(Loader *l)
             if (block->kind == OPEN_CONTEXT) {
                 break;
             }
-            if (block->kind != OPEN_IF && block->opened == target) {
+            if (block->kind == OPEN_ATTEMPT) {
+                /* An attempt is left through its end and no other way. */
+                return FAIL(l, HERE "STOP_LOOP can't leave an attempt.", l->file,
+                            (unsigned long)l->index);
+            }
+            if ((block->kind == OPEN_WHILE || block->kind == OPEN_FOR_EACH) &&
+                block->opened == target) {
                 loop = block;
             }
         }
@@ -1210,6 +1279,43 @@ static bool check_operands(Loader *l)
         flow_block(&l->flow);
         return true;
     }
+    if (opcode == OP_ATTEMPT) {
+        if (l->attempt_count == l->attempt_capacity) {
+            size_t capacity = l->attempt_capacity ? l->attempt_capacity * 2 : 8;
+            struct LoadedAttempt *attempts = realloc(l->attempts, capacity * sizeof *attempts);
+            if (attempts == NULL) {
+                l->out->out_of_memory = true;
+                return false;
+            }
+            l->attempts = attempts;
+            l->attempt_capacity = capacity;
+        }
+        l->attempts[l->attempt_count++] =
+            (struct LoadedAttempt){l->index, context_now(l), false};
+        if (!open_block(l, OPEN_ATTEMPT, 0, 0, 0)) {
+            return false;
+        }
+        flow_attempt(&l->flow);
+        return true;
+    }
+    if (l->info->form == FORM_ATTEMPT) {
+        return attempt_operand(l, fnb_operand(&instruction, 0));
+    }
+    if (l->info->form == FORM_SLOT_ATTEMPT) {
+        uint32_t target;
+        return typed_slot(l, fnb_operand(&instruction, 0), l->info->target, &target) &&
+               attempt_operand(l, fnb_operand(&instruction, 1));
+    }
+    if ((opcode >= OP_RESPOND_TEXT && opcode <= OP_RESPOND_STATUS) || opcode == OP_USE_ROUTE) {
+        /* A response or a route's turn can't sit inside an attempt, where
+         * a failure could come after it (3.22). */
+        for (size_t i = l->open_count; i > 0 && l->open[i - 1].kind != OPEN_CONTEXT; i--) {
+            if (l->open[i - 1].kind == OPEN_ATTEMPT) {
+                return FAIL(l, HERE "%s can't be inside an attempt.", l->file,
+                            (unsigned long)l->index, l->info->name);
+            }
+        }
+    }
     if (opcode == OP_USE_ROUTE || opcode == OP_DISCONNECT) {
         return true;
     }
@@ -1247,6 +1353,11 @@ static bool check_operands(Loader *l)
         }
         struct OpenBlock closed = l->open[--l->open_count];
         flow_end(&l->flow, &handler);
+        for (size_t i = 0; closed.kind == OPEN_ATTEMPT && i < l->attempt_count; i++) {
+            if (l->attempts[i].opened == closed.opened) {
+                l->attempts[i].closed = true;
+            }
+        }
         if (closed.kind == OPEN_FOR_EACH) {
             flow_set(&l->flow, closed.item, FLOW_NONE, 0);
             flow_set(&l->flow, closed.index, FLOW_NONE, 0);
@@ -1551,6 +1662,7 @@ bool fnb_load(const char *file, const uint8_t *bytes, size_t length, FnbProgram 
     contexts_free(&loader.contexts);
     routes_free(&loader.routes);
     free(loader.operands);
+    free(loader.attempts);
     free(loader.open);
     borrows_free(&loader.borrows);
     return ok;

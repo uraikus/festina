@@ -31,7 +31,16 @@ typedef struct {
     LLVMValueRef item_text;  /* FOR_EACH over text or things: the item's storage, let go
                                 of where the loop ends */
     bool item_thing;         /* that item is a thing */
+    bool attempt;             /* ATTEMPT (3.22) */
+    LLVMBasicBlockRef caught; /* ATTEMPT: where a failure inside it goes */
 } Frame;
+
+/* What an attempt keeps for the lines that read it: in the frame of the
+ * function it sits in. */
+typedef struct {
+    size_t index; /* its ATTEMPT instruction */
+    LLVMValueRef failed, message, line;
+} Attempt;
 
 /* Storage a block reaches in a context around it. */
 typedef struct {
@@ -113,6 +122,9 @@ typedef struct {
     size_t cleared_count;
     Frame *frames;
     size_t frame_count, frame_capacity;
+    bool attempts; /* the program has an ATTEMPT */
+    Attempt *attempt_list;
+    size_t attempt_count, attempt_capacity;
     /* Text made for one instruction, such as an environment variable's
      * value, to release once the instruction has used it. */
     LLVMValueRef temporaries[4];
@@ -356,6 +368,7 @@ static LLVMValueRef temporary_text(CompilerContext *ctx)
 
 /* Reads text from outside the program into a temporary, and gives it: an
  * environment variable, or a property of the request being answered. */
+static void leave_if_failed(CompilerContext *ctx);
 static LLVMValueRef source_text(CompilerContext *ctx, unsigned source, uint64_t name,
                                 LLVMValueRef *length);
 
@@ -487,6 +500,7 @@ static LLVMValueRef source_text(CompilerContext *ctx, unsigned source, uint64_t 
         if (ctx->temporary_count < sizeof ctx->temporaries / sizeof ctx->temporaries[0]) {
             ctx->temporaries[ctx->temporary_count++] = text;
         }
+        leave_if_failed(ctx); /* before the instruction does anything with it */
         LLVMValueRef data_at = LLVMBuildStructGEP2(ctx->builder, ctx->text, text, 0, "");
         LLVMValueRef length_at = LLVMBuildStructGEP2(ctx->builder, ctx->text, text, 1, "");
         *length = LLVMBuildLoad2(ctx->builder, ctx->i64, length_at, "");
@@ -510,6 +524,7 @@ static LLVMValueRef source_text(CompilerContext *ctx, unsigned source, uint64_t 
     if (ctx->temporary_count < sizeof ctx->temporaries / sizeof ctx->temporaries[0]) {
         ctx->temporaries[ctx->temporary_count++] = text;
     }
+    leave_if_failed(ctx); /* before the instruction does anything with it */
     LLVMValueRef data_at = LLVMBuildStructGEP2(ctx->builder, ctx->text, text, 0, "");
     LLVMValueRef length_at = LLVMBuildStructGEP2(ctx->builder, ctx->text, text, 1, "");
     *length = LLVMBuildLoad2(ctx->builder, ctx->i64, length_at, "");
@@ -551,6 +566,44 @@ static LLVMValueRef value_operand(CompilerContext *ctx, const FnbInstruction *in
 
 /* Branches to a call of `fail_function`, which never returns, when
  * `failed` is true, and carries on otherwise. */
+static Attempt *attempt_at(CompilerContext *ctx, uint64_t index);
+
+/* The innermost attempt open in the function being built; NULL for none.
+ * A block inside an attempt is a function of its own, and is not in it. */
+static Frame *attempt_around(CompilerContext *ctx)
+{
+    for (size_t i = ctx->frame_count; i > 0 && !ctx->frames[i - 1].block; i--) {
+        if (ctx->frames[i - 1].attempt) {
+            return &ctx->frames[i - 1];
+        }
+    }
+    return NULL;
+}
+
+/* Tells libfestrt whether the code that follows is inside an attempt. */
+static void catch_as_here(CompilerContext *ctx)
+{
+    if (ctx->attempts) {
+        LLVMValueRef runtime = current(ctx)->runtime;
+        CALL(ctx, "festrt_catch", nothing(ctx),
+             runtime != NULL ? runtime : LLVMConstNull(ctx->ptr),
+             LLVMConstInt(ctx->i1, attempt_around(ctx) != NULL, 0));
+    }
+}
+
+/* Inside an attempt, leaves it when the instruction before this failed. */
+static void leave_if_failed(CompilerContext *ctx)
+{
+    Frame *attempt = attempt_around(ctx);
+    if (attempt == NULL) {
+        return;
+    }
+    LLVMBasicBlockRef next = LLVMAppendBasicBlockInContext(ctx->context, ctx->function, "went");
+    LLVMBuildCondBr(ctx->builder, call(ctx, "festrt_failing", ctx->i1, NULL, 0),
+                    attempt->caught, next);
+    LLVMPositionBuilderAtEnd(ctx->builder, next);
+}
+
 static void fail_if(CompilerContext *ctx, LLVMValueRef failed, const char *fail_function)
 {
     LLVMBasicBlockRef fail = LLVMAppendBasicBlockInContext(ctx->context, ctx->function, "fail");
@@ -558,7 +611,12 @@ static void fail_if(CompilerContext *ctx, LLVMValueRef failed, const char *fail_
     LLVMBuildCondBr(ctx->builder, failed, fail, next);
     LLVMPositionBuilderAtEnd(ctx->builder, fail);
     CALL(ctx, fail_function, nothing(ctx), location(ctx));
-    LLVMBuildUnreachable(ctx->builder);
+    Frame *attempt = attempt_around(ctx);
+    if (attempt != NULL) {
+        LLVMBuildBr(ctx->builder, attempt->caught); /* the failure is kept */
+    } else {
+        LLVMBuildUnreachable(ctx->builder);
+    }
     LLVMPositionBuilderAtEnd(ctx->builder, next);
 }
 
@@ -631,6 +689,10 @@ static bool begin_function(CompilerContext *ctx, const char *name, bool coroutin
         f->runtime = CALL(ctx, "festrt_context_start", ctx->ptr,
                           block ? LLVMGetParam(f->function, 0) : none, f->handle,
                           LLVMConstInt(ctx->i64, f->block, 0));
+        if (block && ctx->attempts) {
+            /* Whoever starts it may be inside an attempt; it is not. */
+            CALL(ctx, "festrt_catch", nothing(ctx), f->runtime, LLVMConstInt(ctx->i1, 0, 0));
+        }
         f->cleanup = LLVMAppendBasicBlockInContext(ctx->context, f->function, "cleanup");
         f->suspend = LLVMAppendBasicBlockInContext(ctx->context, f->function, "suspend");
     }
@@ -818,6 +880,7 @@ static void compile_write(CompilerContext *ctx, const FnbInstruction *instructio
         if (made != NULL) {
             CALL(ctx, "festrt_text_free", nothing(ctx), made);
         }
+        leave_if_failed(ctx); /* then nothing was handed over to wait for */
         pause_when(ctx, LLVMConstInt(ctx->i1, 1, 0));
         CALL(ctx, "festrt_path_write_finish", nothing(ctx), runtime, path, path_length,
              location(ctx));
@@ -848,6 +911,7 @@ static void compile_read_file(CompilerContext *ctx, const FnbInstruction *instru
          * paused, then put into the slot (3.15). */
         LLVMValueRef runtime = current(ctx)->runtime;
         CALL(ctx, "festrt_path_read_start", nothing(ctx), runtime, path, length, location(ctx));
+        leave_if_failed(ctx); /* then nothing was handed over to wait for */
         pause_when(ctx, LLVMConstInt(ctx->i1, 1, 0));
         CALL(ctx, "festrt_path_read_finish", nothing(ctx), runtime,
              storage_of(ctx, slot, FNB_TEXT), path, length, location(ctx));
@@ -1183,7 +1247,8 @@ static void compile_conditions(CompilerContext *ctx, const FnbInstruction *instr
         unsigned left_source = (unsigned)((comparison >> FNB_LEFT_SOURCE_SHIFT) & 0xF);
         unsigned right_source = (unsigned)((comparison >> FNB_RIGHT_SOURCE_SHIFT) & 0xF);
         bool valued = comparison != OP_INPUT_REMAINS && comparison != OP_ENV_HAS &&
-                      comparison != OP_HAS_PROPERTY && comparison != OP_IS_EMPTY;
+                      comparison != OP_HAS_PROPERTY && comparison != OP_IS_EMPTY &&
+                      comparison != OP_ATTEMPT_FAILED;
         if (valued && (type == FNB_INTEGER || type == FNB_DECIMAL) &&
             (left_source == FNB_SOURCE_PROPERTY) != (right_source == FNB_SOURCE_PROPERTY)) {
             /* A property beside a number: it carries its own type, so the
@@ -1260,6 +1325,11 @@ static void compile_conditions(CompilerContext *ctx, const FnbInstruction *instr
                 holds = CALL(ctx, "festrt_thing_empty", ctx->i1,
                              thing_of(ctx, fnb_operand(instruction, i + 1) << 32));
             }
+        } else if (comparison == OP_ATTEMPT_FAILED) {
+            const Attempt *attempt = attempt_at(ctx, fnb_operand(instruction, i + 1));
+            holds = attempt != NULL
+                        ? LLVMBuildLoad2(ctx->builder, ctx->i1, attempt->failed, "")
+                        : LLVMConstInt(ctx->i1, 0, 0);
         } else if (comparison == OP_INPUT_REMAINS) {
             holds = call(ctx, "festrt_input_remains", ctx->i1, NULL, 0);
         } else if (comparison == OP_ENV_HAS) {
@@ -1998,6 +2068,7 @@ static void start_block(CompilerContext *ctx, const Frame *frame)
     LLVMBuildCall2(ctx->builder,
                    LLVMFunctionType(LLVMVoidTypeInContext(ctx->context), parameters, 2, 0),
                    function, arguments, 2, "");
+    catch_as_here(ctx); /* the block ran until it first waited */
 }
 
 static void compile_wait(CompilerContext *ctx, const FnbInstruction *instruction)
@@ -2034,6 +2105,193 @@ static void compile_lock(CompilerContext *ctx, const FnbInstruction *instruction
     }
 }
 
+/* ---- Attempts (specification.md 3.22 and 6.5) ---- */
+
+static Attempt *attempt_at(CompilerContext *ctx, uint64_t index)
+{
+    for (size_t i = 0; i < ctx->attempt_count; i++) {
+        if (ctx->attempt_list[i].index == index) {
+            return &ctx->attempt_list[i];
+        }
+    }
+    return NULL;
+}
+
+static void compile_attempt(CompilerContext *ctx, const FnbInstruction *instruction)
+{
+    (void)instruction;
+    if (ctx->attempt_count == ctx->attempt_capacity) {
+        size_t capacity = ctx->attempt_capacity ? ctx->attempt_capacity * 2 : 8;
+        Attempt *list = realloc(ctx->attempt_list, capacity * sizeof *list);
+        if (list == NULL) {
+            ctx->out_of_memory = true;
+            return;
+        }
+        ctx->attempt_list = list;
+        ctx->attempt_capacity = capacity;
+    }
+    Frame *frame = open_frame(ctx);
+    if (frame == NULL) {
+        return;
+    }
+    /* What it caught is kept in this function's frame, empty from the
+     * function's start, so that a line can read an attempt that was
+     * passed over. */
+    Attempt *attempt = &ctx->attempt_list[ctx->attempt_count++];
+    attempt->index = ctx->index;
+    attempt->failed = LLVMBuildAlloca(ctx->allocas, ctx->i1, "failed");
+    attempt->line = LLVMBuildAlloca(ctx->allocas, ctx->i64, "line");
+    LLVMBuildStore(ctx->allocas, LLVMConstInt(ctx->i1, 0, 0), attempt->failed);
+    LLVMBuildStore(ctx->allocas, LLVMConstInt(ctx->i64, 0, 0), attempt->line);
+    attempt->message = new_storage(ctx, FNB_TEXT);
+    /* Each time round, it starts as one that has not failed. */
+    LLVMBuildStore(ctx->builder, LLVMConstInt(ctx->i1, 0, 0), attempt->failed);
+    LLVMBuildStore(ctx->builder, LLVMConstInt(ctx->i64, 0, 0), attempt->line);
+    CALL(ctx, "festrt_text_free", nothing(ctx), attempt->message);
+    frame->attempt = true;
+    frame->caught = LLVMAppendBasicBlockInContext(ctx->context, ctx->function, "caught");
+    catch_as_here(ctx);
+}
+
+/* Where an attempt ends. A failure inside it comes to `caught`: the
+ * attempt takes the failure, and lets go of what its statements may have
+ * left held, since any of them may not have run: slots assigned inside it,
+ * the items of loops inside it, and locks taken inside it. */
+static void end_attempt(CompilerContext *ctx, const Frame *frame)
+{
+    LLVMBasicBlockRef done = LLVMAppendBasicBlockInContext(ctx->context, ctx->function, "done");
+    Attempt *attempt = attempt_at(ctx, frame->opened);
+    LLVMBuildBr(ctx->builder, done);
+    LLVMPositionBuilderAtEnd(ctx->builder, frame->caught);
+    catch_as_here(ctx); /* a failure while letting go is not this attempt's */
+    if (attempt != NULL) {
+        LLVMValueRef failed = CALL(ctx, "festrt_take_failure", ctx->i1, attempt->message,
+                                   attempt->line);
+        LLVMBuildStore(ctx->builder, failed, attempt->failed);
+    }
+    Function *f = current(ctx);
+    size_t depth = 0; /* how many blocks of other contexts are open */
+    size_t opened = 0, lock_count = 0;
+    for (size_t i = frame->opened + 1; i < ctx->index; i++) {
+        FnbInstruction inner = fnb_instruction(ctx->program, i);
+        uint16_t opcode = inner.opcode;
+        if (depth > 0) {
+            /* Inside another context: only where it ends matters. */
+            if (opcode == OP_IF || opcode == OP_WHILE || opcode == OP_FOR_EACH ||
+                opcode == OP_ATTEMPT || opcode == OP_NONBLOCKING || opcode == OP_ON_REQUEST ||
+                opcode == OP_ON_ROUTE) {
+                opened++;
+            } else if (opcode == OP_END) {
+                if (opened == 0) {
+                    depth = 0;
+                } else {
+                    opened--;
+                }
+            }
+            continue;
+        }
+        if (opcode == OP_NONBLOCKING || opcode == OP_ON_REQUEST || opcode == OP_ON_ROUTE) {
+            depth = 1;
+            opened = 0;
+        } else if ((opcode & 0xFF00) == OP_MEMORY_ASSIGN || opcode == OP_FOR_EACH) {
+            Slot *slot = slot_of(ctx, fnb_operand(&inner, opcode == OP_FOR_EACH ? 1 : 0));
+            static const struct {
+                unsigned type;
+                const char *release;
+            } held[4] = {{FNB_TEXT, "festrt_text_free"},
+                         {FNB_FILE, "festrt_file_free"},
+                         {FNB_GROUP, "festrt_group_free"},
+                         {FNB_THING, "festrt_thing_free"}};
+            for (size_t k = 0; k < 4 && slot->owner == f->serial; k++) {
+                if (slot->storage[held[k].type] != NULL) {
+                    CALL(ctx, held[k].release, nothing(ctx), slot->storage[held[k].type]);
+                }
+            }
+        } else if (opcode == OP_LOCK) {
+            lock_count += inner.operand_count;
+        }
+    }
+    if (lock_count > 0 && f->coroutine) {
+        LLVMValueRef slots =
+            LLVMBuildAlloca(ctx->allocas, LLVMArrayType2(ctx->ptr, lock_count), "taken");
+        size_t at = 0;
+        depth = 0;
+        for (size_t i = frame->opened + 1; i < ctx->index; i++) {
+            FnbInstruction inner = fnb_instruction(ctx->program, i);
+            uint16_t opcode = inner.opcode;
+            if (depth > 0) {
+                if (opcode == OP_IF || opcode == OP_WHILE || opcode == OP_FOR_EACH ||
+                    opcode == OP_ATTEMPT || opcode == OP_NONBLOCKING ||
+                    opcode == OP_ON_REQUEST || opcode == OP_ON_ROUTE) {
+                    opened++;
+                } else if (opcode == OP_END) {
+                    if (opened == 0) {
+                        depth = 0;
+                    } else {
+                        opened--;
+                    }
+                }
+                continue;
+            }
+            if (opcode == OP_NONBLOCKING || opcode == OP_ON_REQUEST || opcode == OP_ON_ROUTE) {
+                depth = 1;
+                opened = 0;
+            }
+            for (size_t k = 0; opcode == OP_LOCK && k < inner.operand_count; k++) {
+                Slot *slot = slot_of(ctx, fnb_operand(&inner, k));
+                LLVMValueRef index = LLVMConstInt(ctx->i64, at++, 0);
+                LLVMValueRef place = LLVMBuildGEP2(ctx->builder, ctx->ptr, slots, &index, 1, "");
+                LLVMBuildStore(ctx->builder,
+                               storage_of(ctx, slot, slot->type != 0 ? slot->type : FNB_INTEGER),
+                               place);
+            }
+        }
+        CALL(ctx, "festrt_unlock_own", nothing(ctx), f->runtime, slots,
+             integer(ctx, lock_count));
+    }
+    LLVMBuildBr(ctx->builder, done);
+    LLVMPositionBuilderAtEnd(ctx->builder, done);
+    catch_as_here(ctx);
+}
+
+/* What reads an attempt: whether it failed is a condition (5.4); these
+ * are its message and its line. */
+static void compile_attempt_read(CompilerContext *ctx, const FnbInstruction *instruction)
+{
+    bool prints = instruction->opcode == OP_PRINT_ATTEMPT_MESSAGE ||
+                  instruction->opcode == OP_PRINT_ATTEMPT_LINE;
+    bool line = instruction->opcode == OP_ATTEMPT_LINE ||
+                instruction->opcode == OP_PRINT_ATTEMPT_LINE;
+    Attempt *attempt = attempt_at(ctx, fnb_operand(instruction, prints ? 0 : 1));
+    if (attempt == NULL) {
+        return; /* the loader has seen that it names one */
+    }
+    if (line) {
+        LLVMValueRef value = LLVMBuildLoad2(ctx->builder, ctx->i64, attempt->line, "");
+        if (prints) {
+            CALL(ctx, "festrt_print_integer", nothing(ctx), value);
+        } else {
+            LLVMBuildStore(ctx->builder, value,
+                           storage_of(ctx, slot_of(ctx, fnb_operand(instruction, 0)),
+                                      FNB_INTEGER));
+        }
+        return;
+    }
+    if (prints) {
+        LLVMValueRef data_at =
+            LLVMBuildStructGEP2(ctx->builder, ctx->text, attempt->message, 0, "");
+        LLVMValueRef length_at =
+            LLVMBuildStructGEP2(ctx->builder, ctx->text, attempt->message, 1, "");
+        CALL(ctx, "festrt_print_text", nothing(ctx),
+             LLVMBuildLoad2(ctx->builder, ctx->ptr, data_at, ""),
+             LLVMBuildLoad2(ctx->builder, ctx->i64, length_at, ""));
+    } else {
+        CALL(ctx, "festrt_text_copy", nothing(ctx),
+             storage_of(ctx, slot_of(ctx, fnb_operand(instruction, 0)), FNB_TEXT),
+             attempt->message);
+    }
+}
+
 static void compile_end(CompilerContext *ctx, const FnbInstruction *instruction)
 {
     (void)instruction;
@@ -2043,6 +2301,10 @@ static void compile_end(CompilerContext *ctx, const FnbInstruction *instruction)
     Frame frame = ctx->frames[--ctx->frame_count];
     if (frame.block) {
         start_block(ctx, &frame);
+        return;
+    }
+    if (frame.attempt) {
+        end_attempt(ctx, &frame);
         return;
     }
     /* A loop goes back to its test; an IF falls through to what follows. */
@@ -2057,7 +2319,7 @@ static void compile_end(CompilerContext *ctx, const FnbInstruction *instruction)
 }
 
 /* The dispatch table: indexed by opcode, as specification.md 6.1 asks. */
-#define TABLE_SIZE 0x0F22
+#define TABLE_SIZE 0x1025
 
 static const InstructionHandler instruction_table[TABLE_SIZE] = {
     [OP_MEMORY_ASSIGN + FNB_TEXT] = compile_assign,
@@ -2169,6 +2431,11 @@ static const InstructionHandler instruction_table[TABLE_SIZE] = {
     [OP_UNSAFE_QUERY] = compile_query,
     [OP_UNSAFE_QUERY_ROWS] = compile_query,
     [OP_CHANGED_ROWS] = compile_changed_rows,
+    [OP_ATTEMPT] = compile_attempt,
+    [OP_ATTEMPT_MESSAGE] = compile_attempt_read,
+    [OP_ATTEMPT_LINE] = compile_attempt_read,
+    [OP_PRINT_ATTEMPT_MESSAGE] = compile_attempt_read,
+    [OP_PRINT_ATTEMPT_LINE] = compile_attempt_read,
 };
 
 /* Marks the failure functions as never returning, once they are declared. */
@@ -2294,6 +2561,9 @@ LLVMModuleRef compile_program(LLVMContextRef context, const FnbProgram *program,
         ctx.route_count = 0;
     }
 
+    for (size_t i = 0; i < program->instruction_count && !ctx.attempts; i++) {
+        ctx.attempts = fnb_instruction(program, i).opcode == OP_ATTEMPT;
+    }
     for (ctx.index = 0; ctx.index < program->instruction_count; ctx.index++) {
         FnbInstruction instruction = fnb_instruction(program, ctx.index);
         /* The loader accepts only opcodes it knows; a missing handler here
@@ -2301,6 +2571,7 @@ LLVMModuleRef compile_program(LLVMContextRef context, const FnbProgram *program,
         if (instruction.opcode < TABLE_SIZE && instruction_table[instruction.opcode] != NULL) {
             instruction_table[instruction.opcode](&ctx, &instruction);
             release_temporaries(&ctx);
+            leave_if_failed(&ctx);
         }
     }
     /* The loader has seen every block closed, so only the main program is
@@ -2310,8 +2581,12 @@ LLVMModuleRef compile_program(LLVMContextRef context, const FnbProgram *program,
         end_function(&ctx);
     }
     end_function(&ctx);
-    mark_noreturn(&ctx, "festrt_fail_overflow");
-    mark_noreturn(&ctx, "festrt_fail_divide");
+    if (!ctx.attempts) {
+        /* Inside an attempt these two come back. */
+        mark_noreturn(&ctx, "festrt_fail_overflow");
+        mark_noreturn(&ctx, "festrt_fail_divide");
+    }
+    free(ctx.attempt_list);
 
     free(ctx.slots);
     free(ctx.cleared);

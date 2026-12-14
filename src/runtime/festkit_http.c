@@ -248,7 +248,7 @@ void festkit_http_parameter(const char *query, size_t query_length, const char *
     festrt_text_set(value, "", 0);
     char *scratch = malloc(query_length + 1);
     if (scratch == NULL) {
-        festrt_fail(0, "out of memory.");
+        festrt_fatal(0, "out of memory.");
     }
     for (size_t at = 0; at < query_length;) {
         size_t end = at;
@@ -474,7 +474,7 @@ static void respond(Connection *connection, int status, const char *type, const 
     }
     char *out = malloc(needed);
     if (out == NULL) {
-        festrt_fail(0, "out of memory.");
+        festrt_fatal(0, "out of memory.");
     }
     size_t used = (size_t)snprintf(out, needed, "HTTP/1.1 %d %s\r\ndate: %s\r\nconnection: %s\r\n",
                                    status, reason(status), date,
@@ -602,7 +602,7 @@ static void read_in(Connection *connection)
             size_t capacity = connection->in_capacity ? connection->in_capacity * 2 : 8192;
             char *in = realloc(connection->in, capacity);
             if (in == NULL) {
-                festrt_fail(0, "out of memory.");
+                festrt_fatal(0, "out of memory.");
             }
             connection->in = in;
             connection->in_capacity = capacity;
@@ -817,6 +817,7 @@ void festkit_http_open_port(FestContext *context, int64_t port, uint32_t locatio
         snprintf(message, sizeof message, "a port is a number from 1 to 65535, not %lld.",
                  (long long)port);
         festrt_fail(location, message);
+        return;
     }
     if (epoll_descriptor < 0) {
         epoll_descriptor = epoll_create1(EPOLL_CLOEXEC);
@@ -824,6 +825,7 @@ void festkit_http_open_port(FestContext *context, int64_t port, uint32_t locatio
             snprintf(message, sizeof message, "can't open port %lld: %s.", (long long)port,
                      strerror(errno));
             festrt_fail(location, message);
+            return;
         }
         festrt_set_poller(serve);
         wake_for_signal = festrt_wake_descriptor();
@@ -839,6 +841,7 @@ void festkit_http_open_port(FestContext *context, int64_t port, uint32_t locatio
     }
     if (listener_count == LISTENERS_MOST) {
         festrt_fail(location, "too many ports are open.");
+        return;
     }
     /* One socket takes both kinds of address where the system allows. */
     int one = 1, zero = 0;
@@ -882,6 +885,7 @@ void festkit_http_open_port(FestContext *context, int64_t port, uint32_t locatio
                  : error == EACCES   ? "permission was denied"
                                      : strerror(error));
         festrt_fail(location, message);
+        return;
     }
     (void)fcntl(descriptor, F_SETFD, FD_CLOEXEC);
     listeners[listener_count++] = (Listener){KIND_LISTENER, descriptor, (int)port};
@@ -1004,7 +1008,7 @@ void festkit_http_piece(FestContext *context, int64_t index, FestText *text)
     }
     char *scratch = malloc(length);
     if (scratch == NULL) {
-        festrt_fail(0, "out of memory.");
+        festrt_fatal(0, "out of memory.");
     }
     memcpy(scratch, connection->in + connection->request.path.start + start, length);
     festrt_text_set(text, scratch, decode_as(scratch, length, false));
@@ -1019,6 +1023,7 @@ void festkit_http_set_status(FestContext *context, int64_t status, uint32_t loca
         snprintf(message, sizeof message, "an http code is a number from 100 to 599, not %lld.",
                  (long long)status);
         festrt_fail(location, message);
+        return;
     }
     if (connection != NULL) {
         connection->status = (int)status;
@@ -1031,7 +1036,7 @@ static char *header_text(const char *text, size_t length)
 {
     char *copy = malloc(length + 1);
     if (copy == NULL) {
-        festrt_fail(0, "out of memory.");
+        festrt_fatal(0, "out of memory.");
     }
     for (size_t i = 0; i < length; i++) {
         unsigned char c = (unsigned char)text[i];
@@ -1076,7 +1081,7 @@ void festkit_http_set_header(FestContext *context, const char *name, uint64_t na
         size_t capacity = connection->header_capacity ? connection->header_capacity * 2 : 8;
         Header *headers = realloc(connection->headers, capacity * sizeof *headers);
         if (headers == NULL) {
-            festrt_fail(0, "out of memory.");
+            festrt_fatal(0, "out of memory.");
         }
         connection->headers = headers;
         connection->header_capacity = capacity;

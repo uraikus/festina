@@ -60,6 +60,7 @@ void festkit_sqlite_connect(const char *path, uint64_t length, uint32_t location
     char *resolved = festrt_resolve_path(path, length, getenv("HOME"), &problem);
     if (resolved == NULL) {
         festrt_fail(location, problem); /* as a file's path fails (3.8) */
+        return;
     }
     int result = sqlite3_open_v2(resolved, &database,
                                  SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, NULL);
@@ -76,6 +77,7 @@ void festkit_sqlite_connect(const char *path, uint64_t length, uint32_t location
         free(resolved);
         festkit_sqlite_disconnect();
         festrt_fail(location, message);
+        return;
     }
     free(resolved);
 }
@@ -99,7 +101,7 @@ static Bound *next_bound(uint32_t type)
         size_t capacity = bound_capacity == 0 ? 8 : bound_capacity * 2;
         Bound *grown = realloc(bound, capacity * sizeof *grown);
         if (grown == NULL) {
-            festrt_fail(0, "out of memory.");
+            festrt_fatal(0, "out of memory.");
         }
         bound = grown;
         bound_capacity = capacity;
@@ -149,8 +151,9 @@ void festkit_sqlite_boolean(bool value)
     }
 }
 
-/* Stops the program over a query, after letting go of the statement. */
-static _Noreturn void failed(sqlite3_stmt *statement, uint32_t location, const char *what)
+/* Fails over a query, after letting go of the statement. Inside an
+ * attempt it returns, and so does whoever called it. */
+static void failed(sqlite3_stmt *statement, uint32_t location, const char *what)
 {
     char message[1200];
     snprintf(message, sizeof message, "query failed: %.1000s.", what);
@@ -159,7 +162,7 @@ static _Noreturn void failed(sqlite3_stmt *statement, uint32_t location, const c
 }
 
 /* One row as a thing: a property for each column that holds a value. */
-static void add_row(sqlite3_stmt *statement, FestGroup *rows, uint32_t location)
+static bool add_row(sqlite3_stmt *statement, FestGroup *rows, uint32_t location)
 {
     FestThing *thing = NULL;
     festrt_thing_assign(&thing);
@@ -177,6 +180,7 @@ static void add_row(sqlite3_stmt *statement, FestGroup *rows, uint32_t location)
                      name);
             festrt_thing_free(&thing);
             failed(statement, location, what);
+            return false;
         }
         FestProperty *property = festrt_thing_add(thing, name, strlen(name));
         if (type == SQLITE_INTEGER) {
@@ -195,6 +199,7 @@ static void add_row(sqlite3_stmt *statement, FestGroup *rows, uint32_t location)
     }
     festrt_group_add_thing(rows, thing);
     festrt_thing_free(&thing); /* the group holds it now */
+    return true;
 }
 
 void festkit_sqlite_run(FestContext *context, FestGroup *rows, uint32_t location)
@@ -202,18 +207,22 @@ void festkit_sqlite_run(FestContext *context, FestGroup *rows, uint32_t location
     if (database == NULL) {
         festrt_fail(location, "no database is connected: \"connect to sqlite\" comes before "
                               "a query.");
+        return;
     }
     if (sql.length > 1000000000) {
         festrt_fail(location, "query failed: the SQL is too long.");
+        return;
     }
     sqlite3_stmt *statement = NULL;
     const char *rest = NULL;
     const char *text = sql.data != NULL ? sql.data : "";
     if (sqlite3_prepare_v2(database, text, (int)sql.length, &statement, &rest) != SQLITE_OK) {
         failed(statement, location, sqlite3_errmsg(database));
+        return;
     }
     if (statement == NULL) {
         failed(NULL, location, "there is no SQL to run");
+        return;
     }
     /* What follows the statement may be spaces, a `;` or a comment, and
      * nothing SQLite would run. */
@@ -226,10 +235,12 @@ void festkit_sqlite_run(FestContext *context, FestGroup *rows, uint32_t location
         if (more) {
             failed(statement, location,
                    "a query runs one statement, and this SQL has more than one");
+            return;
         }
     }
     if ((size_t)sqlite3_bind_parameter_count(statement) != bound_count) {
         failed(statement, location, "a value can only stand where SQL expects a value");
+        return;
     }
     for (size_t i = 0; i < bound_count; i++) {
         const Bound *value = &bound[i];
@@ -241,6 +252,7 @@ void festkit_sqlite_run(FestContext *context, FestGroup *rows, uint32_t location
                                         : sqlite3_bind_int64(statement, at, value->integer);
         if (result != SQLITE_OK) {
             failed(statement, location, sqlite3_errmsg(database));
+            return;
         }
     }
     if (rows != NULL) {
@@ -250,12 +262,13 @@ void festkit_sqlite_run(FestContext *context, FestGroup *rows, uint32_t location
     int64_t before = sqlite3_total_changes64(database);
     int step;
     while ((step = sqlite3_step(statement)) == SQLITE_ROW) {
-        if (rows != NULL) {
-            add_row(statement, rows, location);
+        if (rows != NULL && !add_row(statement, rows, location)) {
+            return;
         }
     }
     if (step != SQLITE_DONE) {
         failed(statement, location, sqlite3_errmsg(database));
+        return;
     }
     sqlite3_finalize(statement);
     festrt_set_changed_rows(context, sqlite3_total_changes64(database) - before);

@@ -65,6 +65,10 @@ typedef struct {
     size_t handle_count, handle_capacity;
     /* The contexts the program runs in, and what they may not do (3.15). */
     Contexts contexts;
+    /* Every attempt read so far (3.22). */
+    struct AttemptLabel *attempts;
+    size_t attempt_count, attempt_capacity;
+    size_t attempts_ended;
     /* The label of every non-blocking block read so far. */
     struct BlockLabel *labels;
     size_t label_count, label_capacity;
@@ -91,10 +95,19 @@ typedef struct {
 } Phase2;
 
 struct Open {
-    enum { OPEN_IF, OPEN_LOOP, OPEN_CONTEXT } kind;
+    enum { OPEN_IF, OPEN_LOOP, OPEN_CONTEXT, OPEN_ATTEMPT } kind;
     size_t instruction; /* the one that opened it */
     size_t flow_depth;  /* how many blocks the flow had open before it */
     uint32_t group, item, index; /* a `for each` loop's; 0 for others */
+};
+
+struct AttemptLabel {
+    char label[64];     /* lowercase; empty for none */
+    size_t instruction; /* its ATTEMPT */
+    size_t context;     /* the instruction that opens the context it sits in */
+    size_t line;
+    bool closed;
+    size_t ended; /* closed: its place among the attempts that have ended */
 };
 
 struct BlockLabel {
@@ -917,6 +930,8 @@ static void statement_open(Phase2 *p)
 
 /* Returns true when it opened a block quote. */
 static bool statement_show(Phase2 *p, size_t at, unsigned base);
+static bool read_attempt(Phase2 *p, size_t from, size_t to, uint64_t *instruction);
+static bool reads_attempt(const Phase2 *p, size_t at, bool *line);
 
 static bool statement_respond(Phase2 *p)
 {
@@ -1271,6 +1286,20 @@ static bool statement_set(Phase2 *p, uint32_t *target)
     }
     SlotType type;
     if (!live_type(p, slot, &type)) {
+        return false;
+    }
+    bool attempt_line = false;
+    if (!from && reads_attempt(p, 4, &attempt_line)) {
+        /* set memory N to message of attempt, or to line of attempt */
+        uint64_t attempt = 0;
+        if (type != (attempt_line ? TYPE_INTEGER : TYPE_TEXT)) {
+            error(p, attempt_line ? "an attempt's line is an integer, but memory %lu is %s."
+                                  : "an attempt's message is text, but memory %lu is %s.",
+                  (unsigned long)slot, type_name(type));
+        } else if (read_attempt(p, 7, p->count, &attempt)) {
+            uint64_t operands[2] = {slot, attempt};
+            emit(p, attempt_line ? OP_ATTEMPT_LINE : OP_ATTEMPT_MESSAGE, 0, operands, 2);
+        }
         return false;
     }
     if (!from && word_at(p, 4, "changed") && word_at(p, 5, "rows") && p->count == 6) {
@@ -1647,6 +1676,11 @@ static void statement_stop(Phase2 *p)
         if (p->open[i - 1].kind == OPEN_CONTEXT) {
             break;
         }
+        if (p->open[i - 1].kind == OPEN_ATTEMPT) {
+            error(p, "\"stop loop\" can't leave an attempt: an attempt is left through its "
+                     "end.");
+            return;
+        }
         if (p->open[i - 1].kind == OPEN_LOOP && --out == 0) {
             loop = &p->open[i - 1];
         }
@@ -1908,6 +1942,130 @@ static size_t source_line(const Phase2 *p, size_t line)
                                                                     : line;
 }
 
+/* ---- Attempts (specification.md 3.22) ---- */
+
+/* The instruction that opens the context this line is in; SIZE_MAX for
+ * the main program. */
+static size_t context_now(const Phase2 *p)
+{
+    for (size_t i = p->open_count; i > 0; i--) {
+        if (p->open[i - 1].kind == OPEN_CONTEXT) {
+            return p->open[i - 1].instruction;
+        }
+    }
+    return SIZE_MAX;
+}
+
+static bool inside_attempt(const Phase2 *p)
+{
+    for (size_t i = p->open_count; i > 0 && p->open[i - 1].kind != OPEN_CONTEXT; i--) {
+        if (p->open[i - 1].kind == OPEN_ATTEMPT) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* `attempt`, whose label, if it has one, is tokens[from]. */
+static void open_attempt(Phase2 *p, const Token *tokens, size_t from, size_t to)
+{
+    char label[64] = "";
+    if (from < to) {
+        read_label(p, &tokens[from], label);
+        for (size_t i = 0; i < p->attempt_count; i++) {
+            if (strcmp(p->attempts[i].label, label) == 0) {
+                error(p, "the label \"%s\" is already used by the attempt on line %lu.", label,
+                      (unsigned long)p->attempts[i].line);
+                label[0] = '\0';
+                break;
+            }
+        }
+    }
+    if (p->attempt_count == p->attempt_capacity) {
+        size_t capacity = p->attempt_capacity ? p->attempt_capacity * 2 : 8;
+        struct AttemptLabel *attempts = realloc(p->attempts, capacity * sizeof *attempts);
+        if (attempts == NULL) {
+            p->out_of_memory = true;
+            return;
+        }
+        p->attempts = attempts;
+        p->attempt_capacity = capacity;
+    }
+    struct AttemptLabel *made = &p->attempts[p->attempt_count++];
+    memcpy(made->label, label, sizeof made->label);
+    made->instruction = fnb_instruction_count(&p->writer);
+    made->context = context_now(p);
+    made->line = p->line_number;
+    made->closed = false;
+    open_push(p, OPEN_ATTEMPT, 0, 0, 0);
+    emit(p, OP_ATTEMPT, 0, NULL, 0);
+    flow_attempt(&p->flow);
+}
+
+/* The attempt that tokens[from..to) names: the one with that label, or
+ * with no label the last one to end above this line. Its statements must
+ * be over, and it must be in this line's context, where what it caught is
+ * kept. Returns false after reporting an error. */
+static bool read_attempt(Phase2 *p, size_t from, size_t to, uint64_t *instruction)
+{
+    const struct AttemptLabel *found = NULL;
+    size_t context = context_now(p);
+    if (to > from + 1) {
+        error(p, "an attempt is named by one label, as in \"attempt load failed\".");
+        return false;
+    }
+    if (from == to) {
+        for (size_t i = 0; i < p->attempt_count; i++) {
+            /* The last to end: around an attempt inside it, the outer one. */
+            if (p->attempts[i].closed && p->attempts[i].context == context &&
+                (found == NULL || p->attempts[i].ended > found->ended)) {
+                found = &p->attempts[i];
+            }
+        }
+        if (found == NULL) {
+            error(p, "no attempt ends above this line in the same context.");
+            return false;
+        }
+        *instruction = found->instruction;
+        return true;
+    }
+    char label[64];
+    read_label(p, &p->tokens[from], label);
+    for (size_t i = 0; i < p->attempt_count; i++) {
+        if (strcmp(p->attempts[i].label, label) == 0) {
+            found = &p->attempts[i];
+        }
+    }
+    if (found == NULL) {
+        error(p, "no attempt labeled \"%s\" starts above this line.", label);
+        return false;
+    }
+    if (!found->closed) {
+        error(p, "the attempt \"%s\" has not ended here, so there is nothing to read yet.",
+              label);
+        return false;
+    }
+    if (found->context != context) {
+        error(p, "the attempt \"%s\" is in another context, and only its own can read it.",
+              label);
+        return false;
+    }
+    *instruction = found->instruction;
+    return true;
+}
+
+/* Whether tokens[at..count) are `message of attempt` or `line of attempt`,
+ * with a label or none; `*line` says which. */
+static bool reads_attempt(const Phase2 *p, size_t at, bool *line)
+{
+    if ((p->count != at + 3 && p->count != at + 4) || !word_at(p, at + 1, "of") ||
+        !word_at(p, at + 2, "attempt")) {
+        return false;
+    }
+    *line = word_at(p, at, "line");
+    return *line || word_at(p, at, "message");
+}
+
 /* `without blocking`, whose label, if it has one, is tokens[from]. */
 static void open_nonblocking(Phase2 *p, const Token *tokens, size_t from, size_t to)
 {
@@ -2138,6 +2296,23 @@ static void emit_condition(Phase2 *p, unsigned opcode, size_t from, size_t to)
         case CONDITION_INPUT_REMAINS:
             valueless = true;
             break;
+        case CONDITION_ATTEMPT_FAILED: {
+            /* attempt [label] failed: the opcode, the attempt, and zero. */
+            uint64_t attempt = 0;
+            if (!read_attempt(p, term.left_from, term.left_to, &attempt)) {
+                ok = false;
+            } else if (++terms > FNB_MAX_CONDITIONS) {
+                error(p, "this condition has too many comparisons.");
+                ok = false;
+            } else {
+                ok = push(p, &operands, OP_ATTEMPT_FAILED) && push(p, &operands, attempt) &&
+                     push(p, &operands, 0);
+            }
+            if (ok) {
+                continue;
+            }
+            break;
+        }
         case CONDITION_THING_HAS:
         case CONDITION_THING_EMPTY: {
             /* memory N has <name>, memory N is empty: the opcode, the
@@ -2475,16 +2650,35 @@ static void compile_statement(Phase2 *p, LineReader *reader, TokenList *scratch)
     case KW_SET:
         block_quote = statement_set(p, &target);
         break;
-    case KW_PRINT:
+    case KW_PRINT: {
+        bool line = false;
+        uint64_t attempt = 0;
+        if (reads_attempt(p, 1, &line)) {
+            /* print message of attempt, print line of attempt */
+            if (read_attempt(p, 4, p->count, &attempt)) {
+                emit1(p, line ? OP_PRINT_ATTEMPT_LINE : OP_PRINT_ATTEMPT_MESSAGE, 0, attempt);
+            }
+            break;
+        }
         block_quote = statement_show(p, 1, 0);
         break;
+    }
     case KW_OPEN:
         statement_open(p);
         break;
     case KW_RESPOND:
+        if (inside_attempt(p)) {
+            error(p, "\"respond\" can't be inside an attempt. Respond after it, so that no "
+                     "failure can come after the response.");
+            break;
+        }
         block_quote = statement_respond(p);
         break;
     case KW_USE_ROUTE:
+        if (inside_attempt(p)) {
+            error(p, "\"use route\" can't be inside an attempt, since the route responds.");
+            break;
+        }
         if (p->count != 2) {
             error(p, "\"use route\" stands alone: the request itself says which route.");
         } else {
@@ -2570,6 +2764,9 @@ static void compile_events(Phase2 *p, const BlockTracker *blocks, const Token *t
         case BLOCK_NONBLOCKING:
             open_nonblocking(p, tokens, event->from, event->to);
             break;
+        case BLOCK_ATTEMPT:
+            open_attempt(p, tokens, event->from, event->to);
+            break;
         case BLOCK_REQUEST:
             open_push(p, OPEN_CONTEXT, 0, 0, 0);
             emit(p, OP_ON_REQUEST, 0, NULL, 0);
@@ -2582,6 +2779,7 @@ static void compile_events(Phase2 *p, const BlockTracker *blocks, const Token *t
         case BLOCK_CLOSE_WHILE:
         case BLOCK_CLOSE_FOR:
         case BLOCK_CLOSE_NONBLOCKING:
+        case BLOCK_CLOSE_ATTEMPT:
         case BLOCK_CLOSE_REQUEST:
         case BLOCK_CLOSE_ROUTE: {
             size_t written = p->writer.current_line;
@@ -2591,6 +2789,12 @@ static void compile_events(Phase2 *p, const BlockTracker *blocks, const Token *t
             flow_end(&p->flow, &handler);
             if (p->open_count > 0) {
                 struct Open closed = p->open[--p->open_count];
+                for (size_t k = 0; closed.kind == OPEN_ATTEMPT && k < p->attempt_count; k++) {
+                    if (p->attempts[k].instruction == closed.instruction) {
+                        p->attempts[k].closed = true;
+                        p->attempts[k].ended = ++p->attempts_ended;
+                    }
+                }
                 if (closed.item != 0) {
                     flow_set(&p->flow, closed.item, FLOW_NONE, 0);
                     flow_set(&p->flow, closed.index, FLOW_NONE, 0);
@@ -2724,6 +2928,7 @@ static bool run(const char *file, const char *festl, size_t length, const size_t
     }
     free(p.handles);
     free(p.labels);
+    free(p.attempts);
     free(p.open);
     borrows_free(&p.borrows);
     routes_free(&p.routes);

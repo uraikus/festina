@@ -603,6 +603,10 @@ void contexts_instruction(Contexts *c, size_t index, uint16_t opcode, uint16_t f
         open_control(c, opcode != OP_IF);
         fnb_slot_uses(opcode, flags, operands, count, note_use, c);
         break;
+    case OP_ATTEMPT:
+        /* An attempt's statements run or not, as an `if` part's do. */
+        open_control(c, false);
+        break;
     case OP_ELSE:
         if (depth > 0 && !c->loops[c->open_count - 1]) {
             FlowHandler handler = {c, running_problem, running_changed};

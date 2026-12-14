@@ -13,6 +13,7 @@ typedef enum {
     FRAME_WHILE,
     FRAME_FOR,
     FRAME_NONBLOCKING,
+    FRAME_ATTEMPT,
     FRAME_REQUEST,
     FRAME_ROUTE,
     FRAME_OTHER
@@ -100,6 +101,7 @@ static void close_top(BlockTracker *t, size_t line)
               frame->kind == FRAME_WHILE         ? BLOCK_CLOSE_WHILE
               : frame->kind == FRAME_FOR         ? BLOCK_CLOSE_FOR
               : frame->kind == FRAME_NONBLOCKING ? BLOCK_CLOSE_NONBLOCKING
+              : frame->kind == FRAME_ATTEMPT     ? BLOCK_CLOSE_ATTEMPT
               : frame->kind == FRAME_REQUEST     ? BLOCK_CLOSE_REQUEST
               : frame->kind == FRAME_ROUTE       ? BLOCK_CLOSE_ROUTE
               : frame->kind == FRAME_OTHER       ? BLOCK_CLOSE_OTHER
@@ -351,7 +353,16 @@ void blocks_line(BlockTracker *t, size_t line_number, const char *line, const To
         }
         break;
     }
-    case KW_ATTEMPT:
+    case KW_ATTEMPT: {
+        /* `start`, with a label or none, or one statement (3.22). */
+        size_t index = t->event_count;
+        bool labeled = count == 3 && token_is(line, &tokens[1], "start");
+        event(t, BLOCK_ATTEMPT, line_number, labeled ? 2 : count, count, false);
+        if (push(t, FRAME_ATTEMPT, line_number) != NULL) {
+            read_body(t, line_number, line, tokens, count, 1, index);
+        }
+        break;
+    }
     case KW_ON: {
         /* Not compiled yet, but a block one of these opens still needs its
          * `end` to be matched. */

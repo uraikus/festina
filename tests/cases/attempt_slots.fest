@@ -1,0 +1,13 @@
+assign $kept as text
+attempt start
+    assign $inner as text
+    free $kept
+end
+print $inner
+print $kept
+attempt start
+    assign $scratch as text
+    free $scratch
+end
+assign $scratch as an integer
+print message of attempt one two

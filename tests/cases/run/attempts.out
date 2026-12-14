@@ -1,0 +1,42 @@
+can't convert 'twelve' to an integer.
+it has a line
+12
+
+0
+can't divide by zero.
+the result is too large for an integer.
+can't read no_such_file.txt: it doesn't exist.
+can't write no_such_folder/out.txt: its folder doesn't exist.
+can't read this text as JSON: there is no value here, at character 24.
+{}
+can't read this text as JSON: a list holds text, but the group holds integers, at character 5.
+[]
+can't convert 'Ann' to an integer.
+"name" holds no thing, so it has no "city".
+"home" is a thing, so it can't be read as text or a number. Read it into a slot of its own type first.
+the group has no item 3: it holds 1.
+[5]
+no database is connected: "connect to sqlite" comes before a query.
+can't open the SQLite database at no_such_folder/app.db: unable to open database file.
+query failed: no such table: nowhere.
+[]
+query failed: UNIQUE constraint failed: t.n.
+[{"n":1}]
+work failed
+it has a line
+3
+inner caught it
+can't convert 'not a number' to an integer.
+can't divide by zero.
+2
+can't divide by zero.
+4
+one
+can't convert 'one' to an integer.
+can't convert 'still inside the attempt' to an integer.
+2
+can't read no_such_file.txt: it doesn't exist.
+4
+can't read no_such_file.txt: it doesn't exist.
+11
+done

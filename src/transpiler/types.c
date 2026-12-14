@@ -687,6 +687,13 @@ static void statement_set(State *s, size_t at)
         word_at(s, connector + 2, "rows")) {
         value = (Value){VALUE_LITERAL, TYPE_INTEGER, 0}; /* `changed rows` is a count */
     }
+    if (!from && (s->count == connector + 4 || s->count == connector + 5) &&
+        word_at(s, connector + 2, "of") && word_at(s, connector + 3, "attempt") &&
+        (word_at(s, connector + 1, "message") || word_at(s, connector + 1, "line"))) {
+        /* What an attempt caught: its message is text and its line a number. */
+        value = (Value){VALUE_LITERAL,
+                        word_at(s, connector + 1, "line") ? TYPE_INTEGER : TYPE_TEXT, 0};
+    }
     size_t destination;
     if (!live_definition(s, slot, &destination)) {
         return;
@@ -887,12 +894,16 @@ static void read_events(State *s, const BlockTracker *blocks, const Token *token
         case BLOCK_ROUTE:
             flow_block(&s->flow);
             break;
+        case BLOCK_ATTEMPT:
+            flow_attempt(&s->flow);
+            break;
         case BLOCK_ELSE:
             s->after = event->line - 1;
             flow_else(&s->flow, &handler);
             break;
         case BLOCK_CLOSE_IF:
         case BLOCK_CLOSE_WHILE:
+        case BLOCK_CLOSE_ATTEMPT:
         case BLOCK_CLOSE_NONBLOCKING:
         case BLOCK_CLOSE_REQUEST:
         case BLOCK_CLOSE_ROUTE:

@@ -69,7 +69,8 @@
     F(festrt_changed_rows) F(festkit_sqlite_connect) F(festkit_sqlite_disconnect)        \
     F(festkit_sqlite_begin) F(festkit_sqlite_sql) F(festkit_sqlite_text)                 \
     F(festkit_sqlite_integer) F(festkit_sqlite_decimal) F(festkit_sqlite_boolean)        \
-    F(festkit_sqlite_run)
+    F(festkit_sqlite_run) F(festrt_catch) F(festrt_failing) F(festrt_take_failure)       \
+    F(festrt_unlock_own)
 
 static char *copy_text(const char *text)
 {
