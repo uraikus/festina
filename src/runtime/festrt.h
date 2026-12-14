@@ -351,6 +351,24 @@ void festrt_path_write_finish(FestContext *context, const char *path, uint64_t p
 void festrt_fail(uint32_t location, const char *message);
 /* A failure no attempt catches, such as running out of memory. */
 _Noreturn void festrt_fatal(uint32_t location, const char *message);
+
+/* ---- Random values (specification.md 3.20) ---- */
+
+/* Fills `into` from the system's secure random source, and stops the
+ * program when the system gives nothing: there is no weaker source. */
+void festrt_random_bytes(void *into, size_t length);
+/* `count` characters from the 62 letters and digits. A negative count fails. */
+void festrt_random_text(FestText *into, int64_t count, uint32_t location);
+/* A UUID as 36 characters: version 7 when `seven`, and version 4 otherwise. */
+void festrt_random_uuid(FestText *into, bool seven);
+/* The 16 bytes of a version 7 UUID made at `milliseconds` since 1970. One
+ * made at the same time as the last, or before it, comes after it. */
+void festrt_uuid7_bytes(uint64_t milliseconds, uint8_t bytes[16]);
+/* A whole number from `least` to `most`, both included; fails when `least`
+ * is the greater. */
+int64_t festrt_random_integer(int64_t least, int64_t most, uint32_t location);
+/* A decimal from `least` up to, but not including, `below`. */
+double festrt_random_decimal(double least, double below, uint32_t location);
 /* Compiled code says when it enters and leaves an attempt: `context` is
  * the running context, or NULL in a program with none. A context that
  * pauses inside an attempt is inside it again when it goes on. */

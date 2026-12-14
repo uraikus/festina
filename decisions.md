@@ -1360,6 +1360,34 @@ Asked for: "Go ahead", for step 3 of the build order, `connect to postgres` and 
 
 **Checks.** 10,730 checks and 153 cases pass on the sanitized gcc build, plain gcc and clang. gcc's analyzer is clean on the kit. valgrind finds no error and no lost memory in the tests and the PostgreSQL programs, compiled and run. Of 29 planted faults, 2 did not compile; of the other 27, 25 were caught, 3 of them after tests were added (a decimal cut to `real`, rows nobody keeps, a lost connection), and 2 change nothing that can be observed. 1,952 single-bit flips of a program that connects were each loaded or refused without a crash.
 
+434. RANDOM VALUES
+
+Asked for: "Go ahead with random values", step 4 of the build order.
+
+**Built.**
+
+- `get random text of N characters`, `get random uuid`, `get random uuid7`, `get random number between A and B` and `get random decimal between A and B`, in .fest and .festl, by section 3.20.
+- They stand where `get … from env` stands: after `set … to` and `set … from`, in `print` and `respond with`, on either side of a comparison in `if` and `while`, as a header's value, a connection's target, a port's number, an item of a group of text and a property that holds text.
+- The bytes come from `getrandom` on Linux, with `arc4random_buf` and `BCryptGenRandom` written for the other systems and not yet built there. Nothing new is linked.
+- The postgres kit takes the bytes of its sign-in from the same function, in place of reading `/dev/urandom` itself.
+
+**How it is built.** The specification had named five opcodes. A random value is instead a value source, number 14, as an environment variable and a property are: one operand of the instruction that uses it, with the kind in its top four bits and the count or the two bounds below, each a slot or the place of a number in the constants section (5.6). That is what lets it stand anywhere a value is read without a hidden slot, and what makes `while get random number between 1 and 6 does not equal 6` roll again on every turn. The loader checks the kind, the slots' types, that the numbers lie within the file, and that numbers written out are in order; the slots count as reads for the lock rules. Compiled code calls `festrt_random_text`, `festrt_random_uuid`, `festrt_random_integer` and `festrt_random_decimal`. Where text is read, a number is written as `print` writes it; where a number is read, it is never text on the way.
+
+**Readings I took, for the owner to confirm.**
+
+- A `number` between two slots is a decimal when either slot is one, as with numbers written out, so its type is known before the program runs.
+- `between 5 and 5` is allowed and gives 5, for integers and decimals alike, though a decimal's range then holds nothing "up to, but not including" its end. Only a first bound greater than the second fails.
+- `set $text to get random number …` is an error, and `set $text from …` makes text of it, as with any number. But `print`, `respond with`, a header and the other places that read text take a random number as its text without a word, as they take a number slot.
+- A random number can't yet go straight into a number property, a group of numbers or arithmetic; the message says to set a slot first. Those instructions take typed values and no source today (todo.md).
+- A version 7 UUID in the same millisecond as the last is the last plus a random step of up to 32 bits, instead of plus one, so the next can't be guessed from one that was seen. The first of a millisecond keeps its top random bit clear, to leave room to count. If the clock goes back, the time in the UUID stays where it was until the clock passes it.
+- When the system gives no random bytes the program stops, and no attempt catches it.
+- The runtime asks the system for 256 bytes at a time and wipes each byte as it is used, so a loop of small numbers doesn't make a system call for each.
+- Random text has no upper limit of its own: a count the machine has no memory for ends in `out of memory.`
+
+**Changed on the way.** A loader message, `its random value's numbers are out of range.`, was added after changed bytes produced files whose bounds no source could have written. `random text of 1 character` is written back as `1 characters`.
+
+**Checks.** 11,425 checks and 160 cases pass on the sanitized gcc build, plain gcc and clang. gcc's analyzer is clean on the runtime and the transpiler files touched. valgrind finds no error and no lost memory in the tests and the random programs, compiled and run. All 41 planted faults were caught, 4 of them after tests were added (a UUID's bit layout, the second bound's slot, a decimal second bound, and a property beside a random number) and one only by the sanitized build, as a leak. 5,984 single-bit flips of a program full of random values gave no crash, and every file the loader accepted reversed and compiled again. The tests of the values themselves check ranges, forms and spread, with margins a fair source misses less than once in 10^15 runs; they cannot show that the values are unpredictable, which rests on the system's source.
+
 ## Questions settled while the specification was drafted
 
 Every question raised during drafting, by topic, with where its answer lives in specification.md.

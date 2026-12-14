@@ -12,6 +12,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#if defined(__linux__)
+#include <sys/random.h>
+#elif defined(_WIN32)
+#include <bcrypt.h>
+#endif
 
 static const char *source_file = "program";
 static bool source_lines = false;
@@ -2866,4 +2872,217 @@ static void run_contexts(void)
     held_by = NULL;
     held = NULL;
     held_count = held_capacity = 0;
+}
+
+/* ---- Random values (specification.md 3.20) ---- */
+
+void festrt_random_bytes(void *into, size_t length)
+{
+    uint8_t *bytes = into;
+#if defined(__linux__)
+    size_t got = 0;
+    while (got < length) {
+        ssize_t count = getrandom(bytes + got, length - got, 0);
+        if (count < 0 && errno == EINTR) {
+            continue;
+        }
+        if (count <= 0) {
+            /* No weaker source stands in: a guessable value is worse than none. */
+            festrt_fatal(0, "the system gave no random bytes.");
+        }
+        got += (size_t)count;
+    }
+#elif defined(_WIN32)
+    if (BCryptGenRandom(NULL, bytes, (ULONG)length, BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) {
+        festrt_fatal(0, "the system gave no random bytes.");
+    }
+#else
+    arc4random_buf(bytes, length);
+#endif
+}
+
+/* Random bytes a few hundred at a time, so that a long text or a loop of
+ * small numbers doesn't ask the system for each one. Nothing is kept
+ * after it is handed out. */
+static uint8_t random_pool[256];
+static size_t random_left = 0;
+
+static void random_take(void *into, size_t length)
+{
+    uint8_t *bytes = into;
+    while (length > 0) {
+        if (random_left == 0) {
+            festrt_random_bytes(random_pool, sizeof random_pool);
+            random_left = sizeof random_pool;
+        }
+        size_t count = length < random_left ? length : random_left;
+        uint8_t *from = random_pool + sizeof random_pool - random_left;
+        memcpy(bytes, from, count);
+        memset(from, 0, count);
+        random_left -= count;
+        bytes += count;
+        length -= count;
+    }
+}
+
+static uint64_t random_bits(void)
+{
+    uint64_t bits;
+    random_take(&bits, sizeof bits);
+    return bits;
+}
+
+/* A number from 0 up to, but not including, `span`, each as likely as the
+ * next: values past the last whole multiple of the span are drawn again. */
+static uint64_t random_below(uint64_t span)
+{
+    uint64_t limit = UINT64_MAX - UINT64_MAX % span;
+    uint64_t bits;
+    do {
+        bits = random_bits();
+    } while (bits >= limit);
+    return bits % span;
+}
+
+void festrt_random_text(FestText *into, int64_t count, uint32_t location)
+{
+    static const char characters[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    char message[96];
+    if (count < 0) {
+        /* The text is left as it was, which for compiled code is empty. */
+        snprintf(message, sizeof message, "random text can't have %lld characters.",
+                 (long long)count);
+        festrt_fail(location, message);
+        return;
+    }
+    festrt_text_set(into, "", 0);
+    char some[64];
+    size_t held = 0;
+    for (int64_t made = 0; made < count;) {
+        uint8_t byte;
+        random_take(&byte, 1);
+        byte &= 63; /* six bits; 62 and 63 name no character and are drawn again */
+        if (byte >= 62) {
+            continue;
+        }
+        some[held++] = characters[byte];
+        made++;
+        if (held == sizeof some || made == count) {
+            festrt_append_text(into, some, held);
+            held = 0;
+        }
+    }
+    memset(some, 0, sizeof some);
+}
+
+/* Writes 16 bytes as a UUID's 36 characters. */
+static void uuid_text(FestText *into, const uint8_t bytes[16])
+{
+    static const char digits[] = "0123456789abcdef";
+    char text[36];
+    size_t at = 0;
+    for (size_t i = 0; i < 16; i++) {
+        if (i == 4 || i == 6 || i == 8 || i == 10) {
+            text[at++] = '-';
+        }
+        text[at++] = digits[bytes[i] >> 4];
+        text[at++] = digits[bytes[i] & 15];
+    }
+    festrt_text_set(into, text, sizeof text);
+}
+
+void festrt_uuid7_bytes(uint64_t milliseconds, uint8_t bytes[16])
+{
+    /* The last one made: its time, and the 74 bits after it as 10 bytes
+     * with the top six bits of the first unused. */
+    static uint64_t last_time = 0;
+    static uint8_t last[10];
+    static bool made = false;
+    if (made && milliseconds <= last_time) {
+        /* The same millisecond, or a clock that went back: the last one's
+         * bits plus a random step, so this one still sorts after it and
+         * can't be guessed from it. */
+        uint32_t step;
+        random_take(&step, sizeof step);
+        uint64_t carry = (uint64_t)step + 1;
+        milliseconds = last_time;
+        for (size_t i = 10; i > 0 && carry != 0; i--) {
+            carry += last[i - 1];
+            last[i - 1] = (uint8_t)carry;
+            carry >>= 8;
+        }
+        if (last[0] > 3) {
+            /* All 74 bits were used up: on to the next millisecond. */
+            milliseconds++;
+            random_take(last, sizeof last);
+            last[0] &= 1;
+        }
+    } else {
+        random_take(last, sizeof last);
+        last[0] &= 1; /* the top bit clear leaves room to count upward */
+    }
+    made = true;
+    last_time = milliseconds;
+    for (size_t i = 0; i < 6; i++) {
+        bytes[i] = (uint8_t)(milliseconds >> (40 - 8 * i));
+    }
+    /* 74 bits: 12 after the version, then 62 after the variant. */
+    uint64_t high = ((uint64_t)last[0] << 8 | last[1]) << 2 | (last[2] >> 6); /* 12 bits */
+    bytes[6] = (uint8_t)(0x70 | (high >> 8));
+    bytes[7] = (uint8_t)high;
+    bytes[8] = (uint8_t)(0x80 | (last[2] & 0x3F));
+    memcpy(bytes + 9, last + 3, 7);
+}
+
+void festrt_random_uuid(FestText *into, bool seven)
+{
+    uint8_t bytes[16];
+    if (seven) {
+        struct timespec now;
+        clock_gettime(CLOCK_REALTIME, &now);
+        festrt_uuid7_bytes((uint64_t)now.tv_sec * 1000 + (uint64_t)now.tv_nsec / 1000000, bytes);
+    } else {
+        random_take(bytes, sizeof bytes);
+        bytes[6] = (uint8_t)(0x40 | (bytes[6] & 0x0F)); /* version 4 */
+        bytes[8] = (uint8_t)(0x80 | (bytes[8] & 0x3F)); /* the variant of RFC 9562 */
+    }
+    uuid_text(into, bytes);
+}
+
+int64_t festrt_random_integer(int64_t least, int64_t most, uint32_t location)
+{
+    if (least > most) {
+        char message[128];
+        snprintf(message, sizeof message,
+                 "a random number runs from the lower bound to the higher, and %lld is "
+                 "greater than %lld.",
+                 (long long)least, (long long)most);
+        festrt_fail(location, message);
+        return 0;
+    }
+    uint64_t span = (uint64_t)most - (uint64_t)least + 1; /* 0 when every integer is in range */
+    uint64_t picked = span == 0 ? random_bits() : random_below(span);
+    return (int64_t)((uint64_t)least + picked);
+}
+
+double festrt_random_decimal(double least, double below, uint32_t location)
+{
+    if (least > below) {
+        FestText message = {NULL, 0, 0};
+        static const char start[] = "a random number runs from the lower bound to the higher, and ";
+        static const char middle[] = " is greater than ";
+        festrt_append_text(&message, start, sizeof start - 1);
+        festrt_append_decimal(&message, least);
+        festrt_append_text(&message, middle, sizeof middle - 1);
+        festrt_append_decimal(&message, below);
+        festrt_append_text(&message, ".", 2);
+        festrt_fail(location, message.data);
+        festrt_text_free(&message);
+        return 0;
+    }
+    /* 53 random bits make a fraction from 0 up to, but not including, 1. */
+    double fraction = (double)(random_bits() >> 11) * 0x1.0p-53;
+    double picked = least * (1 - fraction) + below * fraction;
+    return picked >= below || picked < least ? least : picked; /* rounding can reach an end */
 }

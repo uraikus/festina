@@ -42,6 +42,7 @@ typedef struct {
     unsigned source;    /* VALUE_ENV: an FNB_SOURCE code */
     bool named;         /* VALUE_ENV: the source has a name */
     size_t names_end;   /* a property: where its names end and its thing's slot starts */
+    uint64_t operand;   /* a random value: its operand, ready to emit */
 } Value;
 
 typedef struct {
@@ -371,10 +372,158 @@ static uint64_t property_operand(Phase2 *p, uint32_t thing, size_t from, size_t 
     return fnb_property(&p->writer, thing, path, length);
 }
 
+static bool literal_number(Phase2 *p, const Value *value, bool as_decimal, uint64_t *bits);
+
+/* One bound of a random value, or its count of characters, as written in
+ * tokens[from..to): a number, or `get memory N as <type>`. */
+typedef struct {
+    bool is_slot;
+    bool decimal;
+    uint32_t slot;
+    size_t at; /* the number's token */
+} RandomBound;
+
+static bool random_bound(Phase2 *p, size_t from, size_t to, RandomBound *bound)
+{
+    SlotType type = TYPE_NONE;
+    *bound = (RandomBound){false, false, 0, from};
+    if (to - from == 1 && p->tokens[from].kind == TOKEN_NUMBER) {
+        const Token *number = &p->tokens[from];
+        bound->decimal = memchr(p->line + number->start, '.', number->length) != NULL;
+        return true;
+    }
+    int got = read_get(p, p->line, p->tokens, from, to, &bound->slot, &type);
+    if (got < 0) {
+        return false;
+    }
+    if (got == 0) {
+        error(p, "a random value takes a number written out, or a slot that holds one.");
+        return false;
+    }
+    if (type != TYPE_INTEGER && type != TYPE_DECIMAL) {
+        char name[128];
+        error(p, "a random value takes numbers, but %s is %s.",
+              slot_text(p, bound->slot, name, sizeof name), type_name(type));
+        return false;
+    }
+    if (bound->slot > FNB_RANDOM_BOUND_MASK) {
+        error(p, "a program with this many slots can't use one in a random value.");
+        return false;
+    }
+    bound->is_slot = true;
+    bound->decimal = type == TYPE_DECIMAL;
+    return true;
+}
+
+/* The 28 bits that stand for a bound in a random value's operand, and in
+ * `*number` what it is when written out. */
+static bool random_bits(Phase2 *p, const RandomBound *bound, bool as_decimal, uint64_t *field,
+                        uint64_t *number)
+{
+    if (bound->is_slot) {
+        *field = bound->slot;
+        return true;
+    }
+    Value literal = {VALUE_LITERAL, 0, TYPE_NONE, LITERAL_INTEGER, bound->at, bound->at + 1,
+                     0,             false, 0,     0};
+    if (!literal_number(p, &literal, as_decimal, number)) {
+        return false;
+    }
+    *field = fnb_number(&p->writer, *number);
+    return true;
+}
+
+/* Reads `get random …` in tokens[from..to) (3.20) into a value read from a
+ * source, whose type is the kind's own. */
+static bool random_value(Phase2 *p, size_t from, size_t to, Value *value)
+{
+    RandomRead read;
+    RandomBound first = {false, false, 0, 0}, second = {false, false, 0, 0};
+    uint64_t first_field = 0, second_field = 0, first_number = 0, second_number = 0;
+    if (!read_random(p->line, p->tokens, from, to, &read)) {
+        error(p, "\"get random\" goes on as \"text of 8 characters\", \"uuid\", \"uuid7\", "
+                 "\"number between 1 and 6\" or \"decimal between 0 and 1\".");
+        return false;
+    }
+    unsigned kind = read.kind;
+    uint64_t operand = 0;
+    value->type = TYPE_TEXT;
+    if (kind == FNB_RANDOM_TEXT) {
+        if (!random_bound(p, read.first_from, read.first_to, &first)) {
+            return false;
+        }
+        if (first.decimal) {
+            error(p, "random text has a whole number of characters.");
+            return false;
+        }
+        if (!random_bits(p, &first, false, &first_field, &first_number)) {
+            return false;
+        }
+        if (!first.is_slot && (int64_t)first_number < 0) {
+            error(p, "random text can't have %lld characters.", (long long)first_number);
+            return false;
+        }
+    } else if (kind == FNB_RANDOM_INTEGER || kind == FNB_RANDOM_DECIMAL) {
+        if (!random_bound(p, read.first_from, read.first_to, &first) ||
+            !random_bound(p, read.second_from, read.second_to, &second)) {
+            return false;
+        }
+        if (first.decimal || second.decimal) {
+            kind = FNB_RANDOM_DECIMAL; /* a `number` between decimals is one */
+        }
+        bool decimal = kind == FNB_RANDOM_DECIMAL;
+        if (!random_bits(p, &first, decimal, &first_field, &first_number) ||
+            !random_bits(p, &second, decimal, &second_field, &second_number)) {
+            return false;
+        }
+        if (!first.is_slot && !second.is_slot) {
+            double low, high;
+            memcpy(&low, &first_number, sizeof low);
+            memcpy(&high, &second_number, sizeof high);
+            if (decimal ? low > high : (int64_t)first_number > (int64_t)second_number) {
+                const Token *a = &p->tokens[first.at], *b = &p->tokens[second.at];
+                error(p, "a random number runs from the lower bound to the higher, and %.*s is "
+                         "greater than %.*s.",
+                      (int)a->length, p->line + a->start, (int)b->length, p->line + b->start);
+                return false;
+            }
+        }
+        if (decimal && first.is_slot && !first.decimal) {
+            operand |= FNB_RANDOM_FIRST_WIDEN;
+        }
+        if (decimal && second.is_slot && !second.decimal) {
+            operand |= FNB_RANDOM_SECOND_WIDEN;
+        }
+        value->type = decimal ? TYPE_DECIMAL : TYPE_INTEGER;
+    }
+    operand |= (uint64_t)kind << FNB_RANDOM_KIND_SHIFT;
+    operand |= first.is_slot ? FNB_RANDOM_FIRST_SLOT : 0;
+    operand |= second.is_slot ? FNB_RANDOM_SECOND_SLOT : 0;
+    operand |= first_field << FNB_RANDOM_FIRST_SHIFT | second_field;
+    value->kind = VALUE_ENV;
+    value->source = FNB_SOURCE_RANDOM;
+    value->named = true;
+    value->operand = operand;
+    return true;
+}
+
+/* Whether a value is a random number, which a place that takes typed
+ * values can't read yet; reports it when so. */
+static bool random_number_here(Phase2 *p, const Value *value, const char *where)
+{
+    if (value->kind == VALUE_ENV && value->source == FNB_SOURCE_RANDOM &&
+        value->type != TYPE_TEXT) {
+        error(p, "a random number can't go straight into %s yet: set a slot to it first.",
+              where);
+        return true;
+    }
+    return false;
+}
+
 /* Reads the value in tokens[from..to), which holds at least one token. */
 static Value read_value(Phase2 *p, size_t from, size_t to, bool after_from)
 {
-    Value value = {VALUE_BAD, 0, TYPE_NONE, LITERAL_TEXT, from, to, 0, false, 0};
+    Value value = {VALUE_BAD, 0, TYPE_NONE, LITERAL_TEXT, from, to, 0, false, 0, 0};
     size_t n = to - from;
     const Token *first = &p->tokens[from];
 
@@ -437,6 +586,10 @@ static Value read_value(Phase2 *p, size_t from, size_t to, bool after_from)
         value.from = from + 1;
         return value;
     }
+    if (is_random_read(p->line, p->tokens, from, to)) {
+        random_value(p, from, to, &value);
+        return value;
+    }
     size_t name;
     unsigned source = value_source(p->line, p->tokens, from, to, &name);
     if (source != 0) {
@@ -464,6 +617,9 @@ static uint64_t env_name(Phase2 *p, const Value *value)
     if (!value->named) {
         return 0;
     }
+    if (value->source == FNB_SOURCE_RANDOM) {
+        return value->operand;
+    }
     const Token *name = &p->tokens[value->from];
     if (value->source == FNB_SOURCE_PROPERTY) {
         return property_operand(p, value->slot, value->from, value->names_end);
@@ -474,6 +630,9 @@ static uint64_t env_name(Phase2 *p, const Value *value)
 /* Where only text can stand, a property is read as text. */
 static bool sourced_text(Phase2 *p, const Value *value)
 {
+    if (value->kind == VALUE_ENV && value->source == FNB_SOURCE_RANDOM) {
+        return true; /* a random number is read as its text */
+    }
     if (value->kind == VALUE_ENV && value->type != TYPE_TEXT) {
         error(p, "a property is read as text here: write \"as text\".");
         return false;
@@ -950,7 +1109,7 @@ static bool statement_respond(Phase2 *p)
             error(p, "\"respond with file\" needs a path.");
             return false;
         }
-        Value path = {VALUE_LITERAL, 0, TYPE_TEXT, LITERAL_TEXT, 3, p->count, 0, false, 0};
+        Value path = {VALUE_LITERAL, 0, TYPE_TEXT, LITERAL_TEXT, 3, p->count, 0, false, 0, 0};
         emit1(p, OP_RESPOND_FILE, 0, literal_text(p, &path));
         return false;
     }
@@ -1185,6 +1344,9 @@ static void set_property(Phase2 *p)
     case VALUE_ENV:
         if (value.source == FNB_SOURCE_PROPERTY) {
             not_yet(p, "a property set from a property");
+            return;
+        }
+        if (type != TYPE_TEXT && random_number_here(p, &value, "a property")) {
             return;
         }
         if (type != TYPE_TEXT) {
@@ -1467,6 +1629,19 @@ static bool statement_set(Phase2 *p, uint32_t *target)
         }
         break;
     case VALUE_ENV:
+        if (value.source == FNB_SOURCE_RANDOM && value.type != TYPE_TEXT) {
+            /* A random number is its own type: a whole one fits a decimal
+             * slot too, and `from` makes text of either. */
+            if (type == TYPE_TEXT && from) {
+                emit2(p, OP_MEMORY_SET_TEXT, source_flags(&value), slot, env_name(p, &value));
+            } else if (type == value.type || type == TYPE_DECIMAL) {
+                emit2(p, OP_CONVERT_PAIR(code_of(TYPE_TEXT), code_of(type)),
+                      source_flags(&value), slot, env_name(p, &value));
+            } else {
+                mismatch(p, slot, type, type_name(value.type));
+            }
+            break;
+        }
         if (value.source == FNB_SOURCE_PROPERTY) {
             /* A property is read as the slot's own type. */
             if (value.type != type) {
@@ -1609,6 +1784,9 @@ static void group_add(Phase2 *p, uint32_t group, size_t from, size_t to)
         }
         break;
     case VALUE_ENV:
+        if (item != TYPE_TEXT && random_number_here(p, &value, "a group")) {
+            break;
+        }
         if (item != TYPE_TEXT) {
             given = "text";
         } else if (sourced_text(p, &value)) {
@@ -1823,7 +2001,8 @@ static void statement_arithmetic(Phase2 *p, Keyword verb)
 
     Value value = read_value(p, value_from, value_to, false);
     uint64_t constant;
-    if (value.kind == VALUE_ENV) {
+    if (random_number_here(p, &value, "arithmetic")) {
+    } else if (value.kind == VALUE_ENV) {
         error(p, "\"%s\" needs a number, but received text.", keyword_text(verb));
     } else if (value.kind == VALUE_READ) {
         if (!is_numeric(value.type)) {
@@ -1897,7 +2076,7 @@ static void statement_write(Phase2 *p, Keyword verb)
                       (verb == KW_WRITE ? (unsigned)FNB_WRITE : (unsigned)FNB_APPEND) * 16u +
                       code_of(type);
     if (to_path) {
-        Value path = {VALUE_LITERAL, 0, TYPE_NONE, LITERAL_TEXT, to + 2, p->count, 0, false, 0};
+        Value path = {VALUE_LITERAL, 0, TYPE_NONE, LITERAL_TEXT, to + 2, p->count, 0, false, 0, 0};
         emit2(p, opcode, FNB_VALUE_CONSTANT, literal_text(p, &path), slot);
         return;
     }
@@ -2142,7 +2321,7 @@ static void open_route(Phase2 *p, const Token *tokens, size_t at)
     if (tokens[at].kind != TOKEN_QUOTED) {
         error(p, "%s", needs);
     } else {
-        Value path = {VALUE_LITERAL, 0, TYPE_TEXT, LITERAL_TEXT, at, at + 1, 0, false, 0};
+        Value path = {VALUE_LITERAL, 0, TYPE_TEXT, LITERAL_TEXT, at, at + 1, 0, false, 0, 0};
         const Token *saved = p->tokens;
         p->tokens = tokens;
         uint64_t packed = literal_text(p, &path);

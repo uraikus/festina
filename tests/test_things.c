@@ -1,5 +1,6 @@
 /* Things and their properties (specification.md 3.19), through every
  * pass. */
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1368,6 +1369,497 @@ static void on_error(void)
 #undef OUTSIDE
 }
 
+/* ---- Random values (specification.md 3.20) ---- */
+
+#define RANDOM ((unsigned)FNB_SOURCE_RANDOM << FNB_VALUE_SOURCE_SHIFT)
+#define KIND(kind) ((uint64_t)(kind) << FNB_RANDOM_KIND_SHIFT)
+#define FIRST(field) ((uint64_t)(field) << FNB_RANDOM_FIRST_SHIFT)
+#define FORMS                                                                            \
+    "\"get random\" goes on as \"text of 8 characters\", \"uuid\", \"uuid7\", \"number " \
+    "between 1 and 6\" or \"decimal between 0 and 1\"."
+#define ORDER "a random number runs from the lower bound to the higher, and "
+
+static uint64_t one, six, half, nine; /* where the files below keep 1, 6, 0.5 and 9.0 */
+
+/* begin(), then memory 4 as a decimal, and the numbers. */
+static void begin_random(void)
+{
+    double decimal = 0.5;
+    uint64_t bits;
+    begin();
+    EMIT(OP_MEMORY_ASSIGN + FNB_DECIMAL, 0, 4);
+    one = fnb_number(&writer, 1);
+    six = fnb_number(&writer, 6);
+    memcpy(&bits, &decimal, sizeof bits);
+    half = fnb_number(&writer, bits);
+    decimal = 9;
+    memcpy(&bits, &decimal, sizeof bits);
+    nine = fnb_number(&writer, bits);
+}
+
+static void randoms(void)
+{
+#define SLOTS                                                                            \
+    "assign $code\nassign $n as an integer\nassign $d as a decimal\nassign $r\nassign "  \
+    "$c\nassign $big\nset $n to 3\nset $d to 2.5\n"
+#define LITERAL_SLOTS                                                                    \
+    "assign memory 1 as text\nassign memory 2 as an integer\nassign memory 3 as a "      \
+    "decimal\nassign memory 4 as an integer\nassign memory 5 as a decimal\nassign "      \
+    "memory 6 as a decimal\nset memory 2 to 3\nset memory 3 to 2.5\n"
+    /* A slot with no type takes the value's: text, or a number that is as
+     * whole as its bounds. Each slot is written as a read. */
+    gives(SLOTS "set $code to get random text of 8 characters\n"
+                "set $r to get random number between 1 and $n\n"
+                "set $c to get random number between $n and $d\n"
+                "set $big to get random number between 1 and 2.5\n"
+                "set $d to GET Random Decimal Between 0 And 1\n"
+                "set $d to get random number between 1 and 6\n"
+                "print get random uuid\nprint get random uuid7\n"
+                "print get random text of 1 character\n"
+                "set $code from get random number between 1 and 6\n"
+                "set $n from get random text of $n characters\n"
+                "if get random number between 1 and 6 equals 6 and $n equals 1 then print "
+                "lucky\n"
+                "if $n equals 1 and 3 less than get random decimal between $n and 9 and get "
+                "random uuid does not equal 'x' then print lucky\n"
+                "while get random decimal between 0 and 1 less than 0.5 do print again\n",
+          LITERAL_SLOTS
+          "set memory 1 to get random text of 8 characters\n"
+          "set memory 4 to get random number between 1 and get memory 2 as an integer\n"
+          "set memory 5 to get random number between get memory 2 as an integer and get "
+          "memory 3 as a decimal\n"
+          "set memory 6 to get random number between 1 and 2.5\n"
+          "set memory 3 to get random decimal between 0 and 1\n"
+          "set memory 3 to get random number between 1 and 6\n"
+          "print get random uuid\nprint get random uuid7\n"
+          "print get random text of 1 characters\n"
+          "set memory 1 from get random number between 1 and 6\n"
+          "set memory 2 from get random text of get memory 2 as an integer characters\n"
+          "if get random number between 1 and 6 equals 6 and get memory 2 as an integer "
+          "equals 1 then print lucky\n"
+          "if get memory 2 as an integer equals 1 and 3 less than get random decimal between "
+          "get memory 2 as an integer and 9 and get random uuid does not equal 'x' then "
+          "print lucky\n"
+          "while get random decimal between 0 and 1 less than 0.5 do print again\n");
+    /* A random value where text is read is its text. */
+    gives("assign $words as a group of text\nassign $user as a thing\n"
+          "add get random uuid to $words\nset id of $user to get random uuid7\n"
+          "connect to sqlite get random text of 8 characters\n"
+          "add get random number between 1 and 6 to $words\n",
+          "assign memory 1 as a group of text\nassign memory 2 as a thing\n"
+          "add get random uuid to memory 1\nset id of memory 2 as text to get random uuid7\n"
+          "connect to sqlite get random text of 8 characters\n"
+          "add get random number between 1 and 6 to memory 1\n");
+    compiles("assign memory 1 as a thing\nset roll of memory 1 as text to get random number "
+             "between 1 and 6\n");
+    gives("on request start\n    set the x-id header to get random uuid\n"
+          "    respond with get random number between 1 and 6\nend\n"
+          "open port get random number between 8000 and 9000\n",
+          "on request start\n    set the x-id header to get random uuid\n"
+          "    respond with get random number between 1 and 6\nend\n"
+          "open port get random number between 8000 and 9000\n");
+
+#define TYPED                                                                            \
+    "assign $t as text\nassign $n as an integer\nassign $d as a decimal\nassign $b as "  \
+    "a boolean\nassign $user as a thing\nassign $g as a group of integers\nset $n to 1\n"
+    source_fails(TYPED "set $t to get random number between 1 and 6\n", 8,
+                 "$t is text but received an integer.");
+    source_fails(TYPED "set $t to get random decimal between 0 and 1\n", 8,
+                 "$t is text but received a decimal.");
+    source_fails(TYPED "set $n to get random decimal between 0 and 1\n", 8,
+                 "$n is an integer but received a decimal.");
+    source_fails(TYPED "set $n to get random number between 1 and 2.5\n", 8,
+                 "$n is an integer but received a decimal.");
+    source_fails(TYPED "set $n to get random number between $n and $d\n", 8,
+                 "$n is an integer but received a decimal.");
+    source_fails(TYPED "set $n to get random uuid\n", 8, "$n is an integer but received text.");
+    source_fails(TYPED "set $t to get random number between 1 and 2.5\n", 8,
+                 "$t is text but received a decimal.");
+    source_fails(TYPED "set $t to get random number between 1.5 and 2\n", 8,
+                 "$t is text but received a decimal.");
+    source_fails(TYPED "set $t to get random number between $n and $d\n", 8,
+                 "$t is text but received a decimal.");
+    source_fails(TYPED "set $t to get random number between $d and $n\n", 8,
+                 "$t is text but received a decimal.");
+    source_fails(TYPED "set $t to get random number between $n and $n\n", 8,
+                 "$t is text but received an integer.");
+    /* A slot that bounds a random value is read, so one a block changes
+     * needs its lock, whichever bound it is and wherever the value stands. */
+    static const char *const shared[] = {
+        "print get random number between $low and 9",
+        "print get random number between 1 and $low",
+        "print get random number between $high and $low",
+        "print get random text of $low characters",
+        "set $roll to get random number between 1 and $low",
+        "if get random number between 1 and $low equals 1 then print one",
+        "if 1 equals get random number between $high and $low then print one",
+    };
+    for (size_t i = 0; i < sizeof shared / sizeof shared[0]; i++) {
+        char program[400];
+        snprintf(program, sizeof program,
+                 "assign $low as an integer\nassign $high as an integer\nassign $roll as an "
+                 "integer\nset $low to 1\nset $high to 1\nwithout blocking start\n    lock "
+                 "$low\n    set $low to 2\n    unlock $low\nend\n%s\n",
+                 shared[i]);
+        source_fails(program, 11,
+                     "$low can be used by another context at the same time, so lock it first.");
+    }
+    source_fails(TYPED "set $b to get random number between 0 and 1\n", 8,
+                 "$b is a boolean but received a number.");
+    source_fails(TYPED "set $b from get random number between 0 and 1\n", 8,
+                 "can't convert an integer to a boolean.");
+    static const char *const shapeless[] = {
+        "get random",
+        "get random colour",
+        "get random uuid now",
+        "get random text",
+        "get random text of characters",
+        "get random text 8 characters",
+        "get random text of 8",
+        "get random number",
+        "get random number between 1 6",
+        "get random number between 1 and",
+        "get random number between and 6",
+        "get random number from 1 to 6",
+        "get random decimal 0 and 1",
+    };
+    for (size_t i = 0; i < sizeof shapeless / sizeof shapeless[0]; i++) {
+        char line[200];
+        snprintf(line, sizeof line, TYPED "set $t to %s\n", shapeless[i]);
+        source_fails(line, 8, FORMS);
+        snprintf(line, sizeof line, "print %s\n", shapeless[i]);
+        literal_fails(line, 1, FORMS);
+    }
+    source_fails(TYPED "set $n to get random number between $t and 6\n", 8,
+                 "a random value takes numbers, but $t is text.");
+    source_fails(TYPED "set $n to get random number between 1 and $b\n", 8,
+                 "a random value takes numbers, but $b is a boolean.");
+    source_fails(TYPED "set $n to get random number between one and 6\n", 8,
+                 "a random value takes a number written out, or a slot that holds one.");
+    source_fails(TYPED "set $n to get random number between 1 and 'six'\n", 8,
+                 "a random value takes a number written out, or a slot that holds one.");
+    source_fails(TYPED "set $n to get random number between $missing and 6\n", 8,
+                 "$missing isn't assigned.");
+    source_fails(TYPED "set $t to get random text of 2.5 characters\n", 8,
+                 "random text has a whole number of characters.");
+    source_fails(TYPED "set $t to get random text of $d characters\n", 8,
+                 "random text has a whole number of characters.");
+    source_fails(TYPED "set $t to get random text of $t characters\n", 8,
+                 "a random value takes numbers, but $t is text.");
+    /* What the numbers may be is checked on the .festl written. */
+    source_fails(TYPED "set $n to get random number between 6 and 1\n", 8,
+                 ORDER "6 is greater than 1.");
+    source_fails(TYPED "set $d to get random decimal between 2.5 and 1\n", 8,
+                 ORDER "2.5 is greater than 1.");
+    source_fails(TYPED "set $d to get random number between 1.5 and 1\n", 8,
+                 ORDER "1.5 is greater than 1.");
+    source_fails(TYPED "print get random number between -1 and -2\n", 8,
+                 ORDER "-1 is greater than -2.");
+    source_fails(TYPED "set $t to get random text of -3 characters\n", 8,
+                 "random text can't have -3 characters.");
+    source_fails(TYPED "set $n to get random number between 1 and 99999999999999999999\n", 8,
+                 "\"99999999999999999999\" is too large for an integer.");
+    /* Typed places a random number can't go into yet. */
+    source_fails(TYPED "set age of $user to get random number between 1 and 6\n", 8,
+                 "a random number can't go straight into a property yet: set a slot to it "
+                 "first.");
+    source_fails(TYPED "add get random number between 1 and 6 to $g\n", 8,
+                 "a random number can't go straight into a group yet: set a slot to it "
+                 "first.");
+    source_fails(TYPED "add get random number between 1 and 6 to $n\n", 8,
+                 "a random number can't go straight into arithmetic yet: set a slot to it "
+                 "first.");
+    source_fails(TYPED "multiply $d by get random decimal between 0 and 1\n", 8,
+                 "a random number can't go straight into arithmetic yet: set a slot to it "
+                 "first.");
+    source_fails(TYPED "if get random uuid equals 5 then print no\n", 8,
+                 "can't compare text with an integer.");
+    source_fails(TYPED "if get random number between 1 and 6 equals 'six' then print no\n", 8,
+                 "can't compare an integer with text.");
+    source_fails(TYPED "if $b equals get random number between 0 and 1 then print no\n", 8,
+                 "can't compare a boolean with an integer.");
+
+#define NUMBERS                                                                          \
+    "assign memory 1 as text\nassign memory 2 as an integer\nassign memory 3 as a "      \
+    "decimal\nassign memory 4 as a boolean\nset memory 2 to 1\nset memory 3 to 2.5\n"
+    compiles(NUMBERS "set memory 1 to get random text of get memory 2 as an integer "
+                     "characters\n"
+                     "set memory 1 to get random text of 0 characters\n"
+                     "set memory 1 to get random uuid\nset memory 1 from get random uuid7\n"
+                     "set memory 2 to get random number between 5 and 5\n"
+                     "set memory 2 from get random number between -9223372036854775808 and "
+                     "9223372036854775807\n"
+                     "set memory 3 to get random number between 1 and 6\n"
+                     "set memory 3 to get random number between get memory 2 as an integer "
+                     "and get memory 3 as a decimal\n"
+                     "set memory 3 to get random decimal between get memory 2 as an integer "
+                     "and get memory 2 as an integer\n"
+                     "set memory 3 to get random decimal between 2.5 and 2.5\n"
+                     "set memory 1 from get random decimal between 0 and 1\n"
+                     "set memory 2 from get random text of 3 characters\n"
+                     "if get random number between 1 and 6 equals get random number between "
+                     "1 and 6 and get memory 3 as a decimal greater than get random number "
+                     "between 1 and 6 then print same\n"
+                     "if get random uuid equals get random text of 3 characters then print "
+                     "never\n");
+    literal_fails(NUMBERS "if get random number between 1 and 6 equals '3' then print x\n", 7,
+                  "can't compare an integer with text.");
+    literal_fails(NUMBERS "if get memory 1 as text equals get random decimal between 0 and 1 "
+                          "then print x\n",
+                  7, "can't compare text with a decimal.");
+    literal_fails(NUMBERS "set memory 1 to get random number between 1 and 6\n", 7,
+                  "memory 1 is text but received an integer.");
+    literal_fails(NUMBERS "set memory 2 to get random decimal between 0 and 1\n", 7,
+                  "memory 2 is an integer but received a decimal.");
+    literal_fails(NUMBERS "set memory 2 from get random decimal between 0 and 1\n", 7,
+                  "memory 2 is an integer but received a decimal.");
+    literal_fails(NUMBERS "set memory 4 from get random number between 0 and 1\n", 7,
+                  "memory 4 is a boolean but received an integer.");
+    literal_fails(NUMBERS "set memory 2 to get random uuid\n", 7,
+                  "memory 2 is an integer but received text.");
+    literal_fails(NUMBERS "print get random number between get memory 1 as text and 6\n", 7,
+                  "a random value takes numbers, but memory 1 is text.");
+    literal_fails(NUMBERS "print get random number between memory 2 and 6\n", 7,
+                  "a random value takes a number written out, or a slot that holds one.");
+    literal_fails(NUMBERS "print get random number between get memory 2 as a decimal and 6\n",
+                  7, "memory 2 is an integer, but this line reads it as a decimal.");
+    literal_fails(NUMBERS "print get random number between get memory 9 as an integer and 6\n",
+                  7, "memory 9 isn't assigned.");
+    literal_fails(NUMBERS "print get random text of get memory 3 as a decimal characters\n", 7,
+                  "random text has a whole number of characters.");
+    literal_fails(NUMBERS "print get random text of -1 characters\n", 7,
+                  "random text can't have -1 characters.");
+    literal_fails(NUMBERS "print get random number between 2 and 1\n", 7,
+                  ORDER "2 is greater than 1.");
+    literal_fails(NUMBERS "print get random decimal between 0.5 and 0.25\n", 7,
+                  ORDER "0.5 is greater than 0.25.");
+    literal_fails(NUMBERS "print get random number between 1 and 99999999999999999999\n", 7,
+                  "\"99999999999999999999\" is too large for an integer.");
+    literal_fails("assign memory 1 as a thing\nset a of memory 1 as an integer to get random "
+                  "number between 1 and 6\n",
+                  2, "a random number can't go straight into a property yet: set a slot to "
+                     "it first.");
+    literal_fails("assign memory 1 as a group of integers\nadd get random number between 1 "
+                  "and 6 to memory 1\n",
+                  2, "a random number can't go straight into a group yet: set a slot to it "
+                     "first.");
+    literal_fails(NUMBERS "add get random number between 1 and 6 to memory 2\n", 7,
+                  "a random number can't go straight into arithmetic yet: set a slot to it "
+                  "first.");
+
+    /* Files built by hand. Slots: 2 an integer, 3 text, 4 a decimal. */
+    begin_random();
+    EMIT(OP_PRINT_TEXT, RANDOM, KIND(FNB_RANDOM_UUID));
+    EMIT(OP_PRINT_TEXT, RANDOM, KIND(FNB_RANDOM_UUID7));
+    EMIT(OP_PRINT_TEXT, RANDOM, KIND(FNB_RANDOM_TEXT) | FIRST(six));
+    EMIT(OP_PRINT_TEXT, RANDOM, KIND(FNB_RANDOM_TEXT) | FNB_RANDOM_FIRST_SLOT | FIRST(2));
+    EMIT(OP_PRINT_TEXT, RANDOM, KIND(FNB_RANDOM_INTEGER) | FIRST(one) | six);
+    EMIT(OP_PRINT_TEXT, RANDOM, KIND(FNB_RANDOM_DECIMAL) | FIRST(half) | nine);
+    EMIT(OP_MEMORY_SET_TEXT, RANDOM, 3,
+         KIND(FNB_RANDOM_INTEGER) | FNB_RANDOM_FIRST_SLOT | FNB_RANDOM_SECOND_SLOT | FIRST(2) |
+             2);
+    EMIT(OP_CONVERT_PAIR(FNB_TEXT, FNB_INTEGER), RANDOM, 2,
+         KIND(FNB_RANDOM_INTEGER) | FIRST(one) | six);
+    EMIT(OP_CONVERT_PAIR(FNB_TEXT, FNB_DECIMAL), RANDOM, 4,
+         KIND(FNB_RANDOM_INTEGER) | FIRST(one) | six);
+    EMIT(OP_CONVERT_PAIR(FNB_TEXT, FNB_DECIMAL), RANDOM, 4,
+         KIND(FNB_RANDOM_DECIMAL) | FNB_RANDOM_FIRST_SLOT | FNB_RANDOM_FIRST_WIDEN | FIRST(2) |
+             FNB_RANDOM_SECOND_SLOT | 4);
+    EMIT(OP_IF, 0,
+         OP_COMPARE_AS(FNB_EQUALS, FNB_INTEGER) |
+             ((uint64_t)FNB_SOURCE_RANDOM << FNB_LEFT_SOURCE_SHIFT) | FNB_RIGHT_CONSTANT,
+         KIND(FNB_RANDOM_INTEGER) | FIRST(one) | six, 6,
+         OP_COMPARE_AS(FNB_LESS_THAN, FNB_DECIMAL) |
+             ((uint64_t)FNB_SOURCE_RANDOM << FNB_LEFT_SOURCE_SHIFT) |
+             ((uint64_t)FNB_SOURCE_RANDOM << FNB_RIGHT_SOURCE_SHIFT),
+         KIND(FNB_RANDOM_INTEGER) | FIRST(one) | six,
+         KIND(FNB_RANDOM_DECIMAL) | FIRST(half) | nine,
+         OP_COMPARE_AS(FNB_EQUALS, FNB_TEXT) |
+             ((uint64_t)FNB_SOURCE_RANDOM << FNB_RIGHT_SOURCE_SHIFT),
+         3, KIND(FNB_RANDOM_TEXT) | FIRST(six));
+    fnb_emit(&writer, OP_END, 0, NULL, 0);
+    CHECK(load());
+
+    /* A kind that is none, and bits a kind has no use for. */
+    static const uint64_t damaged[] = {
+        0,
+        KIND(6),
+        KIND(15),
+        KIND(FNB_RANDOM_UUID) | 1,
+        KIND(FNB_RANDOM_UUID) | FIRST(1),
+        KIND(FNB_RANDOM_UUID7) | FNB_RANDOM_FIRST_SLOT | FIRST(2),
+        KIND(FNB_RANDOM_UUID7) | FNB_RANDOM_SECOND_SLOT | 2,
+        KIND(FNB_RANDOM_UUID) | FNB_RANDOM_FIRST_WIDEN,
+        KIND(FNB_RANDOM_TEXT) | FNB_RANDOM_FIRST_SLOT | FIRST(2) | 8,
+        KIND(FNB_RANDOM_TEXT) | FNB_RANDOM_FIRST_SLOT | FIRST(2) | FNB_RANDOM_SECOND_SLOT | 2,
+        KIND(FNB_RANDOM_TEXT) | FNB_RANDOM_FIRST_SLOT | FIRST(2) | FNB_RANDOM_FIRST_WIDEN,
+        KIND(FNB_RANDOM_INTEGER) | FNB_RANDOM_FIRST_SLOT | FIRST(2) | FNB_RANDOM_SECOND_SLOT |
+            2 | FNB_RANDOM_FIRST_WIDEN,
+        KIND(FNB_RANDOM_INTEGER) | FNB_RANDOM_FIRST_SLOT | FIRST(2) | FNB_RANDOM_SECOND_SLOT |
+            2 | FNB_RANDOM_SECOND_WIDEN,
+        /* Only a slot can be widened. */
+        KIND(FNB_RANDOM_DECIMAL) | FNB_RANDOM_FIRST_WIDEN | FNB_RANDOM_SECOND_SLOT | 4,
+        KIND(FNB_RANDOM_DECIMAL) | FNB_RANDOM_FIRST_SLOT | FIRST(4) | FNB_RANDOM_SECOND_WIDEN,
+    };
+    for (size_t i = 0; i < sizeof damaged / sizeof damaged[0]; i++) {
+        begin_random();
+        EMIT(OP_PRINT_TEXT, RANDOM, damaged[i]);
+        rejected("app.fnb, instruction 4: the instruction is damaged.");
+        begin_random();
+        EMIT(OP_IF, 0,
+             OP_COMPARE_AS(FNB_EQUALS, FNB_TEXT) |
+                 ((uint64_t)FNB_SOURCE_RANDOM << FNB_RIGHT_SOURCE_SHIFT),
+             3, damaged[i]);
+        fnb_emit(&writer, OP_END, 0, NULL, 0);
+        rejected("app.fnb, instruction 4: the instruction is damaged.");
+    }
+    /* Slots of the wrong type, slots with no assign, and numbers that lie
+     * outside the file or are none. */
+    begin_random();
+    EMIT(OP_PRINT_TEXT, RANDOM, KIND(FNB_RANDOM_TEXT) | FNB_RANDOM_FIRST_SLOT | FIRST(3));
+    rejected("app.fnb, instruction 4: memory 3 is text, but PRINT_TEXT needs an integer.");
+    begin_random();
+    EMIT(OP_PRINT_TEXT, RANDOM, KIND(FNB_RANDOM_TEXT) | FNB_RANDOM_FIRST_SLOT | FIRST(4));
+    rejected("app.fnb, instruction 4: memory 4 is a decimal, but PRINT_TEXT needs an integer.");
+    begin_random();
+    EMIT(OP_PRINT_TEXT, RANDOM, KIND(FNB_RANDOM_TEXT) | FNB_RANDOM_FIRST_SLOT | FIRST(6));
+    rejected("app.fnb, instruction 4: memory 6 isn't assigned.");
+    begin_random();
+    EMIT(OP_PRINT_TEXT, RANDOM, KIND(FNB_RANDOM_TEXT) | FNB_RANDOM_FIRST_SLOT | FIRST(99));
+    rejected("app.fnb, instruction 4: memory 99 is no slot of this file.");
+    begin_random();
+    EMIT(OP_PRINT_TEXT, RANDOM,
+         KIND(FNB_RANDOM_INTEGER) | FNB_RANDOM_FIRST_SLOT | FIRST(2) | FNB_RANDOM_SECOND_SLOT |
+             4);
+    rejected("app.fnb, instruction 4: memory 4 is a decimal, but PRINT_TEXT needs an integer.");
+    begin_random();
+    EMIT(OP_PRINT_TEXT, RANDOM,
+         KIND(FNB_RANDOM_DECIMAL) | FNB_RANDOM_FIRST_SLOT | FIRST(2) | FNB_RANDOM_SECOND_SLOT |
+             4);
+    rejected("app.fnb, instruction 4: memory 2 is an integer, but PRINT_TEXT needs a decimal.");
+    begin_random();
+    EMIT(OP_PRINT_TEXT, RANDOM,
+         KIND(FNB_RANDOM_DECIMAL) | FNB_RANDOM_FIRST_SLOT | FIRST(4) | FNB_RANDOM_FIRST_WIDEN |
+             FNB_RANDOM_SECOND_SLOT | 4);
+    rejected("app.fnb, instruction 4: memory 4 is a decimal, but PRINT_TEXT needs an integer.");
+    begin_random();
+    EMIT(OP_PRINT_TEXT, RANDOM, KIND(FNB_RANDOM_TEXT) | FIRST(FNB_RANDOM_BOUND_MASK));
+    rejected("app.fnb, instruction 4: its number lies outside the file.");
+    begin_random();
+    EMIT(OP_PRINT_TEXT, RANDOM, KIND(FNB_RANDOM_INTEGER) | FIRST(one) | (nine + 1));
+    rejected("app.fnb, instruction 4: its number lies outside the file.");
+    begin_random();
+    {
+        double none = INFINITY;
+        uint64_t bits;
+        memcpy(&bits, &none, sizeof bits);
+        uint64_t endless = fnb_number(&writer, bits);
+        EMIT(OP_PRINT_TEXT, RANDOM, KIND(FNB_RANDOM_DECIMAL) | FIRST(half) | endless);
+        rejected("app.fnb, instruction 4: its constant is damaged.");
+    }
+    /* Numbers written out are in order, and a count is not negative. */
+    {
+        double two = 2.5;
+        uint64_t bits;
+        begin_random();
+        memcpy(&bits, &two, sizeof bits);
+        uint64_t more = fnb_number(&writer, bits);
+        uint64_t minus = fnb_number(&writer, (uint64_t)-1);
+        static const uint64_t KINDS[] = {KIND(FNB_RANDOM_INTEGER), KIND(FNB_RANDOM_DECIMAL),
+                                         KIND(FNB_RANDOM_TEXT), KIND(FNB_RANDOM_INTEGER)};
+        const uint64_t bounds[] = {FIRST(six) | one, FIRST(more) | half, FIRST(minus),
+                                   FIRST(one) | minus};
+        for (size_t i = 0; i < 4; i++) {
+            begin_random();
+            fnb_number(&writer, bits);
+            fnb_number(&writer, (uint64_t)-1);
+            EMIT(OP_PRINT_TEXT, RANDOM, KINDS[i] | bounds[i]);
+            rejected("app.fnb, instruction 4: its random value's numbers are out of range.");
+        }
+        /* The same number twice is a range of one, and below zero is in order. */
+        begin_random();
+        fnb_number(&writer, bits);
+        fnb_number(&writer, (uint64_t)-1);
+        EMIT(OP_PRINT_TEXT, RANDOM, KIND(FNB_RANDOM_INTEGER) | FIRST(six) | six);
+        EMIT(OP_PRINT_TEXT, RANDOM, KIND(FNB_RANDOM_DECIMAL) | FIRST(half) | half);
+        EMIT(OP_PRINT_TEXT, RANDOM, KIND(FNB_RANDOM_INTEGER) | FIRST(minus) | one);
+        CHECK(load());
+    }
+    /* In a comparison, a random value is of the comparison's type. */
+    static const struct {
+        unsigned type;
+        uint64_t operand;
+    } mistyped[] = {
+        {FNB_INTEGER, KIND(FNB_RANDOM_UUID)},
+        {FNB_DECIMAL, KIND(FNB_RANDOM_UUID7)},
+        {FNB_INTEGER, KIND(FNB_RANDOM_TEXT) | FIRST(0)},
+        {FNB_INTEGER, KIND(FNB_RANDOM_DECIMAL) | FIRST(16) | 24},
+        {FNB_BOOLEAN, KIND(FNB_RANDOM_INTEGER) | FIRST(0) | 8},
+        {FNB_BOOLEAN, KIND(FNB_RANDOM_UUID)},
+        /* A number compares as a number, and not as its text. */
+        {FNB_TEXT, KIND(FNB_RANDOM_INTEGER) | FIRST(0) | 8},
+        {FNB_TEXT, KIND(FNB_RANDOM_DECIMAL) | FIRST(16) | 24},
+    };
+    for (size_t i = 0; i < sizeof mistyped / sizeof mistyped[0]; i++) {
+        for (int right = 0; right < 2; right++) {
+            begin_random();
+            uint64_t comparison =
+                OP_COMPARE_AS(FNB_EQUALS, mistyped[i].type) |
+                ((uint64_t)FNB_SOURCE_RANDOM
+                 << (right ? FNB_RIGHT_SOURCE_SHIFT : FNB_LEFT_SOURCE_SHIFT)) |
+                (right ? FNB_LEFT_CONSTANT : FNB_RIGHT_CONSTANT);
+            EMIT(OP_IF, 0, comparison, right ? 1 : mistyped[i].operand,
+                 right ? mistyped[i].operand : 1);
+            fnb_emit(&writer, OP_END, 0, NULL, 0);
+            rejected("app.fnb, instruction 4: the instruction is damaged.");
+        }
+    }
+    /* A random number converts to a number of its kind, and to nothing else. */
+    static const struct {
+        unsigned target, slot;
+        uint64_t operand;
+    } unconverted[] = {
+        {FNB_INTEGER, 2, KIND(FNB_RANDOM_DECIMAL) | FIRST(16) | 24},
+        {FNB_BOOLEAN, 5, KIND(FNB_RANDOM_INTEGER) | FIRST(0) | 8},
+        {FNB_BOOLEAN, 5, KIND(FNB_RANDOM_DECIMAL) | FIRST(16) | 24},
+        {FNB_THING, 1, KIND(FNB_RANDOM_INTEGER) | FIRST(0) | 8},
+    };
+    for (size_t i = 0; i < sizeof unconverted / sizeof unconverted[0]; i++) {
+        begin_random();
+        EMIT(OP_MEMORY_ASSIGN + FNB_BOOLEAN, 0, 5);
+        EMIT(OP_CONVERT_PAIR(FNB_TEXT, unconverted[i].target), RANDOM, unconverted[i].slot,
+             unconverted[i].operand);
+        rejected("app.fnb, instruction 5: the instruction is damaged.");
+    }
+    begin_random(); /* random text converts as any text does */
+    EMIT(OP_MEMORY_ASSIGN + FNB_BOOLEAN, 0, 5);
+    EMIT(OP_CONVERT_PAIR(FNB_TEXT, FNB_BOOLEAN), RANDOM, 5, KIND(FNB_RANDOM_TEXT) | FIRST(six));
+    EMIT(OP_CONVERT_PAIR(FNB_TEXT, FNB_INTEGER), RANDOM, 2, KIND(FNB_RANDOM_UUID));
+    CHECK(load());
+    /* A random value is neither a constant nor widened. */
+    begin_random();
+    EMIT(OP_PRINT_TEXT, RANDOM | FNB_VALUE_CONSTANT, KIND(FNB_RANDOM_UUID));
+    rejected("app.fnb, instruction 4: the instruction is damaged.");
+    begin_random();
+    EMIT(OP_IF, 0,
+         OP_COMPARE_AS(FNB_EQUALS, FNB_DECIMAL) |
+             ((uint64_t)FNB_SOURCE_RANDOM << FNB_LEFT_SOURCE_SHIFT) | FNB_LEFT_WIDEN |
+             FNB_RIGHT_CONSTANT,
+         KIND(FNB_RANDOM_INTEGER) | FIRST(one) | six, 0);
+    fnb_emit(&writer, OP_END, 0, NULL, 0);
+    rejected("app.fnb, instruction 4: its condition is damaged.");
+    /* A slot a random value reads must be assigned on every way there. */
+    begin_random();
+    EMIT(OP_MEMORY_FREE, 0, 2);
+    EMIT(OP_PRINT_TEXT, RANDOM,
+         KIND(FNB_RANDOM_INTEGER) | FIRST(one) | FNB_RANDOM_SECOND_SLOT | 2);
+    rejected("app.fnb, instruction 5: memory 2 isn't assigned.");
+#undef SLOTS
+#undef LITERAL_SLOTS
+#undef TYPED
+#undef NUMBERS
+}
+
 void test_things(void)
 {
     diagnostics_init(&diagnostics);
@@ -1382,6 +1874,7 @@ void test_things(void)
     databases();
     attempts();
     on_error();
+    randoms();
     fnb_writer_free(&writer);
     diagnostics_free(&diagnostics);
     free(bytes);

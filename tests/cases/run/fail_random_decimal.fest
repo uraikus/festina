@@ -1,0 +1,5 @@
+comment A decimal's bounds run upward too, in a condition as anywhere.
+assign $low as a decimal
+set $low to 1.5
+if get random decimal between $low and 1 less than 2 then print not reached
+print not reached either

@@ -900,28 +900,6 @@ static int open_socket(const FestPostgresTarget *target, const char **reason)
     return made;
 }
 
-/* Random bytes for the SCRAM nonce, from the system's secure source. */
-static bool random_bytes(uint8_t *into, size_t length)
-{
-    int source = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
-    if (source < 0) {
-        return false;
-    }
-    size_t got = 0;
-    while (got < length) {
-        ssize_t count = read(source, into + got, length - got);
-        if (count < 0 && errno == EINTR) {
-            continue;
-        }
-        if (count <= 0) {
-            break;
-        }
-        got += (size_t)count;
-    }
-    (void)close(source);
-    return got == length;
-}
-
 /* Sends a password message: type `p`, then the bytes. */
 static bool send_password(const void *data, size_t length)
 {
@@ -1007,9 +985,7 @@ static const char *sign_in(const FestPostgresTarget *target, char *said, size_t 
             if (!offered) {
                 return "the server asks for a way of signing in that Festina doesn't have";
             }
-            if (!random_bytes(nonce, sizeof nonce)) {
-                return "the system gave no random bytes";
-            }
+            festrt_random_bytes(nonce, sizeof nonce); /* from the system's secure source */
             base64_write(nonce, sizeof nonce, encoded);
             snprintf(client_first, sizeof client_first, "n=,r=%s", encoded);
             size_t message = begin_message('p');

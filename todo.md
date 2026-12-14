@@ -9,7 +9,7 @@ Each step is written specification first, tests second and implementation last.
 1. Databases, in parts. Built: groups of plain values, `for each` over them and `stop loop`; things and their properties; groups of things, with `index … of`, `extract`, `position of` and `for each thing`; reading and writing JSON, with things and groups inside things; `connect`, `query`, `unsafe query` and `changed rows` for SQLite.
 2. Error handling. Built: `attempt`, `if attempt failed`, `message of attempt` and `line of attempt`; `on error`, with `the message` and `the line`, and what follows an uncaught failure in a request, a block and the main program.
 3. PostgreSQL. Built: `connect to postgres` with a connection string, signing in with a password, and queries on one connection. Open: the pool, with queries that wait on the event loop instead of holding the program.
-4. Random values with `get random`, from the system's secure source.
+4. Random values. Built: `get random text`, `uuid`, `uuid7`, `number` and `decimal`, wherever a value is read. Open: a random number straight into a number property, a group of numbers or arithmetic.
 5. TLS with Mbed TLS: HTTP and HTTPS requests, HTTPS serving and encrypted PostgreSQL.
 6. Tasks with `define task` and `run`.
 7. Patterns with `define pattern` and `search for`.
@@ -24,6 +24,8 @@ Milestone 1 covers text, numbers, assign, set and print. Milestone 2 adds compar
 
 Open work in `src/compiler/` and `src/runtime/`:
 
+- **Typed values from a source.** SET\_PROPERTY, GROUP\_ADD and the arithmetic opcodes take a slot or a constant of their type and no value source, so a random number can't go straight into them, and neither can a property. Give them the source bits, with the loader and the compiler reading a number from the source.
+- **Random values on other systems.** `arc4random_buf` for macOS and the BSDs and `BCryptGenRandom` for Windows are written in `festrt.c` and have never been compiled or run.
 - **PostgreSQL's pool.** `with <number> connections` is kept in the file and not used: the postgres kit holds one connection and a query holds the program until the answer comes. The pool needs the event loop, which lives in the http kit; it has to move where both kits reach it.
 - **PostgreSQL without tests.** A server that asks for an MD5 digest or a plain password (the tests' server asks for SCRAM-SHA-256), a server that ends the connection while it signs in, and a query with more than 65,535 values.
 - **`$1` written by hand.** `query select $$1` puts a placeholder of the program's own into the SQL, beside the ones Festina numbers. Decide whether to refuse it.
@@ -129,7 +131,7 @@ Open work in `src/compiler/` and `src/runtime/`:
 
 Open work in `src/transpiler/types.c`:
 
-- **Values from later features.** `get random …`, `query`, `request`, `index … of`, `<name> of …`, `the …`, `this …` and `count of` are left untyped. Each needs its type rule when its feature is built.
+- **Values from later features.** `query`, `request`, `index … of`, `<name> of …`, `the …`, `this …` and `count of` are left untyped. Each needs its type rule when its feature is built.
 - **Group item types.** `a group of <type>` is accepted without checking or recording the item type.
 - **Lookups.** Names and live slots are found by linear search. Measure on a real program before replacing them with a hash table.
 

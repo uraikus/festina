@@ -25,6 +25,7 @@ int main(void)
     test_sqlite();
     test_attempts();
     test_postgres();
+    test_random();
     printf("%d checks, %d failed\n", check_count, check_failures);
     return check_failures == 0 ? 0 : 1;
 }

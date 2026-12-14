@@ -357,7 +357,7 @@ static void loader(void)
     EMIT(OP_PRINT_TEXT, FNB_SOURCE_HEADER << FNB_VALUE_SOURCE_SHIFT, bad_name);
     CHECK_STR(loaded(true), damaged);
     begin();
-    EMIT(OP_PRINT_TEXT, 14 << FNB_VALUE_SOURCE_SHIFT, 0); /* no such source */
+    EMIT(OP_PRINT_TEXT, 15 << FNB_VALUE_SOURCE_SHIFT, 0); /* no such source */
     CHECK_STR(loaded(true), damaged);
     begin();
     bad_name = fnb_text(&writer, "x:y", 3);

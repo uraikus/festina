@@ -244,6 +244,18 @@ const char *fnb_opcode_name(uint16_t opcode)
     return info != NULL ? info->name : NULL;
 }
 
+size_t fnb_random_slots(uint64_t operand, uint32_t slots[2])
+{
+    size_t count = 0;
+    if (operand & FNB_RANDOM_FIRST_SLOT) {
+        slots[count++] = (uint32_t)((operand >> FNB_RANDOM_FIRST_SHIFT) & FNB_RANDOM_BOUND_MASK);
+    }
+    if (operand & FNB_RANDOM_SECOND_SLOT) {
+        slots[count++] = (uint32_t)(operand & FNB_RANDOM_BOUND_MASK);
+    }
+    return count;
+}
+
 void fnb_slot_uses(uint16_t opcode, uint16_t flags, const uint64_t *operands, size_t count,
                    void (*visit)(void *context, uint32_t slot, FnbUse use), void *context)
 {
@@ -253,14 +265,21 @@ void fnb_slot_uses(uint16_t opcode, uint16_t flags, const uint64_t *operands, si
     }
     bool named = (flags & ENV) != 0; /* the value is an environment variable's name */
     size_t parts = count;            /* where text parts begin */
-    if (((flags & ENV) >> FNB_VALUE_SOURCE_SHIFT) == FNB_SOURCE_PROPERTY) {
-        /* The value is a property, which reads the thing it belongs to. */
+    unsigned from = (unsigned)(flags & ENV) >> FNB_VALUE_SOURCE_SHIFT;
+    if (from == FNB_SOURCE_PROPERTY || from == FNB_SOURCE_RANDOM) {
+        /* The value is a property, which reads the thing it belongs to, or
+         * a random value, which reads the slots that bound it. */
         size_t at = info->form == FORM_SLOT || info->form == FORM_NUMBER ||
                             info->form == FORM_TEXT_VALUE || info->form == FORM_CONNECT
                         ? 0
                         : 1;
-        if (at < count) {
+        uint32_t bounds[2];
+        if (at < count && from == FNB_SOURCE_PROPERTY) {
             visit(context, (uint32_t)(operands[at] >> 32), FNB_USE_READ);
+        } else if (at < count) {
+            for (size_t i = 0, n = fnb_random_slots(operands[at], bounds); i < n; i++) {
+                visit(context, bounds[i], FNB_USE_READ);
+            }
         }
     }
     switch (info->form) {
@@ -372,6 +391,15 @@ void fnb_slot_uses(uint16_t opcode, uint16_t flags, const uint64_t *operands, si
             }
             unsigned left_source = (unsigned)((comparison >> FNB_LEFT_SOURCE_SHIFT) & 0xF);
             unsigned right_source = (unsigned)((comparison >> FNB_RIGHT_SOURCE_SHIFT) & 0xF);
+            uint32_t bounds[2];
+            for (size_t side = 1; side <= 2; side++) {
+                if ((side == 1 ? left_source : right_source) == FNB_SOURCE_RANDOM) {
+                    for (size_t b = 0, n = fnb_random_slots(operands[i + side], bounds); b < n;
+                         b++) {
+                        visit(context, bounds[b], FNB_USE_READ);
+                    }
+                }
+            }
             if (left_source == FNB_SOURCE_PROPERTY) {
                 visit(context, (uint32_t)(operands[i + 1] >> 32), FNB_USE_READ);
             } else if (!(comparison & FNB_LEFT_CONSTANT) && left_source == 0) {
@@ -536,6 +564,11 @@ const char *fnb_constant_text(const FnbProgram *program, uint64_t packed, size_t
 {
     *length = (size_t)(packed >> 32);
     return (const char *)program->bytes + program->constants + (size_t)(packed & 0xFFFFFFFFu);
+}
+
+uint64_t fnb_constant_number(const FnbProgram *program, uint64_t at)
+{
+    return little(program->bytes + program->constants + (size_t)at, 8);
 }
 
 static const char *type_text(unsigned type)
@@ -796,12 +829,87 @@ static bool property_operand(Loader *l, uint64_t operand)
     return true;
 }
 
+/* One bound of a random value: an integer slot, a decimal slot where
+ * `decimal`, an integer slot widened to one, or a number in the constants. */
+static bool random_bound(Loader *l, uint64_t bound, bool is_slot, bool widen, bool decimal)
+{
+    uint32_t slot;
+    if (is_slot) {
+        return typed_slot(l, bound, decimal && !widen ? (unsigned)FNB_DECIMAL
+                                                      : (unsigned)FNB_INTEGER, &slot);
+    }
+    if (bound + 8 > l->program->constant_bytes) {
+        return FAIL(l, HERE "its number lies outside the file.", l->file,
+                    (unsigned long)l->index);
+    }
+    if (decimal) {
+        uint64_t bits = fnb_constant_number(l->program, bound);
+        double value;
+        memcpy(&value, &bits, sizeof value);
+        if (!isfinite(value)) {
+            return FAIL(l, HERE "its constant is damaged.", l->file, (unsigned long)l->index);
+        }
+    }
+    return true;
+}
+
+/* A random value's operand (see FNB_SOURCE_RANDOM). `type` is what the
+ * comparison it stands in is made in, or 0 where it is read as text or
+ * converted: a whole number compares as an integer or a decimal, a decimal
+ * as a decimal, and random text and UUIDs as text. */
+static bool random_operand(Loader *l, uint64_t operand, unsigned type)
+{
+    unsigned kind = (unsigned)(operand >> FNB_RANDOM_KIND_SHIFT);
+    bool first_slot = (operand & FNB_RANDOM_FIRST_SLOT) != 0;
+    bool second_slot = (operand & FNB_RANDOM_SECOND_SLOT) != 0;
+    bool first_widen = (operand & FNB_RANDOM_FIRST_WIDEN) != 0;
+    bool second_widen = (operand & FNB_RANDOM_SECOND_WIDEN) != 0;
+    uint64_t first = (operand >> FNB_RANDOM_FIRST_SHIFT) & FNB_RANDOM_BOUND_MASK;
+    uint64_t second = operand & FNB_RANDOM_BOUND_MASK;
+    bool numbered = kind == FNB_RANDOM_INTEGER || kind == FNB_RANDOM_DECIMAL;
+    bool decimal = kind == FNB_RANDOM_DECIMAL;
+    bool fits = type == 0 || (type == FNB_TEXT && !numbered) ||
+                (type == FNB_DECIMAL && numbered) ||
+                (type == FNB_INTEGER && kind == FNB_RANDOM_INTEGER);
+    if (kind < FNB_RANDOM_TEXT || kind > FNB_RANDOM_DECIMAL || !fits ||
+        ((first_widen || second_widen) && !decimal) || (first_widen && !first_slot) ||
+        (second_widen && !second_slot) ||
+        (!numbered && (second_slot || second != 0)) ||
+        ((kind == FNB_RANDOM_UUID || kind == FNB_RANDOM_UUID7) && (first_slot || first != 0))) {
+        return FAIL(l, HERE "the instruction is damaged.", l->file, (unsigned long)l->index);
+    }
+    if (kind == FNB_RANDOM_UUID || kind == FNB_RANDOM_UUID7) {
+        return true;
+    }
+    if (!random_bound(l, first, first_slot, first_widen, decimal) ||
+        (numbered && !random_bound(l, second, second_slot, second_widen, decimal))) {
+        return false;
+    }
+    /* Numbers written out are in order, and a count is no less than 0,
+     * as the source that wrote them was held to. */
+    uint64_t low = first_slot ? 0 : fnb_constant_number(l->program, first);
+    uint64_t high = second_slot || !numbered ? 0 : fnb_constant_number(l->program, second);
+    double low_decimal, high_decimal;
+    memcpy(&low_decimal, &low, sizeof low_decimal);
+    memcpy(&high_decimal, &high, sizeof high_decimal);
+    if ((kind == FNB_RANDOM_TEXT && !first_slot && (int64_t)low < 0) ||
+        (numbered && !first_slot && !second_slot &&
+         (decimal ? low_decimal > high_decimal : (int64_t)low > (int64_t)high))) {
+        return FAIL(l, HERE "its random value's numbers are out of range.", l->file,
+                    (unsigned long)l->index);
+    }
+    return true;
+}
+
 /* The operand of a value that comes from `source`: a name where the
  * source has one, and nothing otherwise. */
 static bool source_operand(Loader *l, unsigned source, uint64_t operand)
 {
     if (source == FNB_SOURCE_PROPERTY) {
         return property_operand(l, operand);
+    }
+    if (source == FNB_SOURCE_RANDOM) {
+        return random_operand(l, operand, 0);
     }
     if (source == FNB_SOURCE_ENV) {
         return text_constant(l, operand);
@@ -952,8 +1060,10 @@ static bool check_conditions(Loader *l, const FnbInstruction *instruction)
          * and is neither a constant nor widened. A property is read as
          * the type the comparison is made in. */
         if (left_source > FNB_SOURCE_LAST || right_source > FNB_SOURCE_LAST ||
-            (((left_source && left_source != FNB_SOURCE_PROPERTY) ||
-              (right_source && right_source != FNB_SOURCE_PROPERTY)) &&
+            (((left_source && left_source != FNB_SOURCE_PROPERTY &&
+               left_source != FNB_SOURCE_RANDOM) ||
+              (right_source && right_source != FNB_SOURCE_PROPERTY &&
+               right_source != FNB_SOURCE_RANDOM)) &&
              type != FNB_TEXT) ||
             (left_source && (left_constant || left_widen)) ||
             (right_source && (right_constant || right_widen))) {
@@ -969,11 +1079,13 @@ static bool check_conditions(Loader *l, const FnbInstruction *instruction)
             return FAIL(l, HERE "its condition is damaged.", l->file, (unsigned long)l->index);
         }
         uint32_t slot;
-        if (!(left_source      ? source_operand(l, left_source, left)
+        if (!(left_source == FNB_SOURCE_RANDOM ? random_operand(l, left, type)
+              : left_source      ? source_operand(l, left_source, left)
               : left_constant ? constant(l, left, type)
                               : typed_slot(l, left, left_widen ? (unsigned)FNB_INTEGER : type,
                                            &slot)) ||
-            !(right_source      ? source_operand(l, right_source, right)
+            !(right_source == FNB_SOURCE_RANDOM ? random_operand(l, right, type)
+              : right_source      ? source_operand(l, right_source, right)
               : right_constant ? constant(l, right, type)
                                : typed_slot(l, right, right_widen ? (unsigned)FNB_INTEGER : type,
                                             &slot))) {
@@ -1474,6 +1586,17 @@ static bool check_operands(Loader *l)
         if (l->info->form == FORM_NAME_VALUE) {
             return header_name(l, operand) &&
                    source_operand(l, source, fnb_operand(&instruction, 1));
+        }
+        if (source == FNB_SOURCE_RANDOM && (opcode & 0xFF00) == OP_CONVERT) {
+            /* A random number converts as the number it is: a whole one to
+             * an integer or a decimal, and a decimal to a decimal. */
+            unsigned kind = (unsigned)(fnb_operand(&instruction, 1) >> FNB_RANDOM_KIND_SHIFT);
+            if ((kind == FNB_RANDOM_INTEGER && l->info->target != FNB_INTEGER &&
+                 l->info->target != FNB_DECIMAL) ||
+                (kind == FNB_RANDOM_DECIMAL && l->info->target != FNB_DECIMAL)) {
+                return FAIL(l, HERE "the instruction is damaged.", l->file,
+                            (unsigned long)l->index);
+            }
         }
         return typed_slot(l, operand, l->info->target, &slot) &&
                ((opcode & 0xFF00) != OP_GROUP_ADD || group_takes(l, slot)) &&

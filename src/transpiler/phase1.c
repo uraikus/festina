@@ -311,8 +311,105 @@ static bool is_plain(SlotType type)
            type == TYPE_BOOLEAN;
 }
 
+/* Writes one bound of a random value, or its count of characters, from
+ * tokens[from..to): a number as it stands, or a number slot as a read.
+ * `*decimal` says whether it is a decimal. */
+static bool put_random_bound(Phase1 *p, size_t from, size_t to, bool *decimal)
+{
+    uint32_t slot = 0;
+    SlotType type;
+    char name[128];
+    switch (value_shape(p->registry, p->line, p->tokens, from, to, false, &slot)) {
+    case SHAPE_INTEGER:
+    case SHAPE_DECIMAL:
+        *decimal = memchr(p->line + p->tokens[from].start, '.', p->tokens[from].length) != NULL;
+        put(&p->buffer, p->line + p->tokens[from].start, p->tokens[from].length);
+        return true;
+    case SHAPE_SLOT:
+        if (!live_type(p, slot, &type)) {
+            return false;
+        }
+        if (type != TYPE_INTEGER && type != TYPE_DECIMAL) {
+            error(p, "a random value takes numbers, but %s is %s.",
+                  slot_text(p, slot, name, sizeof name), type_name(type));
+            return false;
+        }
+        *decimal = type == TYPE_DECIMAL;
+        put_read(&p->buffer, slot, type);
+        return true;
+    default:
+        error(p, "a random value takes a number written out, or a slot that holds one.");
+        return false;
+    }
+}
+
+/* Writes the random value in tokens[from..to) (3.20), with each slot as a
+ * read, and gives its type: text, an integer or a decimal. What its
+ * numbers may be is checked on the text written, by the pass that follows. */
+static bool put_random(Phase1 *p, size_t from, size_t to, SlotType *type)
+{
+    RandomRead read;
+    bool first = false, second = false;
+    if (!read_random(p->line, p->tokens, from, to, &read)) {
+        error(p, "\"get random\" goes on as \"text of 8 characters\", \"uuid\", \"uuid7\", "
+                 "\"number between 1 and 6\" or \"decimal between 0 and 1\".");
+        return false;
+    }
+    p->concurrent = true;
+    *type = TYPE_TEXT;
+    switch (read.kind) {
+    case FNB_RANDOM_UUID:
+        put_text(&p->buffer, "get random uuid");
+        return true;
+    case FNB_RANDOM_UUID7:
+        put_text(&p->buffer, "get random uuid7");
+        return true;
+    case FNB_RANDOM_TEXT:
+        put_text(&p->buffer, "get random text of ");
+        if (!put_random_bound(p, read.first_from, read.first_to, &first)) {
+            return false;
+        }
+        if (first) {
+            error(p, "random text has a whole number of characters.");
+            return false;
+        }
+        put_text(&p->buffer, " characters");
+        return true;
+    default:
+        put_text(&p->buffer, read.kind == FNB_RANDOM_DECIMAL ? "get random decimal between "
+                                                             : "get random number between ");
+        if (!put_random_bound(p, read.first_from, read.first_to, &first)) {
+            return false;
+        }
+        put_text(&p->buffer, " and ");
+        if (!put_random_bound(p, read.second_from, read.second_to, &second)) {
+            return false;
+        }
+        *type = read.kind == FNB_RANDOM_DECIMAL || first || second ? TYPE_DECIMAL : TYPE_INTEGER;
+        return true;
+    }
+}
+
+/* Whether tokens[from..to) are a random number, which a place that takes
+ * typed values can't read yet; reports it when so. */
+static bool random_number_here(Phase1 *p, size_t from, size_t to, const char *where)
+{
+    RandomRead read;
+    if (read_random(p->line, p->tokens, from, to, &read) &&
+        (read.kind == FNB_RANDOM_INTEGER || read.kind == FNB_RANDOM_DECIMAL)) {
+        error(p, "a random number can't go straight into %s yet: set a slot to it first.",
+              where);
+        return true;
+    }
+    return false;
+}
+
 static bool put_value(Phase1 *p, ValueShape shape, uint32_t slot, size_t from, size_t to)
 {
+    if (shape == SHAPE_RANDOM) {
+        SlotType made;
+        return put_random(p, from, to, &made);
+    }
     if (shape == SHAPE_PROPERTY) {
         return put_property(p, slot, from, p->wanted);
     }
@@ -563,6 +660,11 @@ static void statement_set_property(Phase1 *p)
     case SHAPE_TEXT:
     case SHAPE_ENV:
         break;
+    case SHAPE_RANDOM:
+        if (random_number_here(p, connector + 1, p->count, "a property")) {
+            return;
+        }
+        break;
     case SHAPE_PROPERTY:
         not_yet(p, "a property set from a property");
         return;
@@ -803,6 +905,31 @@ static bool statement_set(Phase1 *p)
         }
         return false;
     }
+    if (shape == SHAPE_RANDOM) {
+        /* A random value has a type of its own: `to` needs a slot of it,
+         * where a whole number fits a decimal too, and `from` converts. */
+        char name[128];
+        SlotType made = TYPE_TEXT;
+        size_t start = p->buffer.length;
+        put_text(&p->buffer, "set ");
+        put_slot(&p->buffer, slot);
+        put_text(&p->buffer, from ? " from " : " to ");
+        if (!put_random(p, connector + 1, p->count, &made)) {
+            p->buffer.length = start;
+            return false;
+        }
+        bool fits = made == TYPE_TEXT ? type == TYPE_TEXT || (from && is_plain(type))
+                                      : type == made || type == TYPE_DECIMAL ||
+                                            (from && type == TYPE_TEXT);
+        if (!fits) {
+            p->buffer.length = start;
+            error(p, "%s is %s but received %s.", slot_text(p, slot, name, sizeof name),
+                  type_name(type), type_name(made));
+            return false;
+        }
+        put_text(&p->buffer, "\n");
+        return false;
+    }
     if (shape == SHAPE_FILE_PATH && connector + 2 >= p->count) {
         error(p, "\"set\" needs a path after \"file\".");
         return false;
@@ -902,6 +1029,8 @@ static bool put_number(Phase1 *p, size_t from, const char *what)
     case SHAPE_INTEGER:
     case SHAPE_ENV:
         return put_literal(p, from, p->count);
+    case SHAPE_RANDOM:
+        return put_value(p, SHAPE_RANDOM, 0, from, p->count);
     case SHAPE_SLOT: {
         SlotType type;
         char name[128];
@@ -1180,6 +1309,12 @@ static void statement_group_add(Phase1 *p, uint32_t group, ValueShape shape, uin
         given_name = "a boolean";
         break;
     case SHAPE_TEXT:
+        given = TYPE_TEXT;
+        break;
+    case SHAPE_RANDOM:
+        if (item != TYPE_TEXT && random_number_here(p, from, to, "a group")) {
+            return;
+        }
         given = TYPE_TEXT;
         break;
     case SHAPE_PROPERTY:
@@ -1562,6 +1697,10 @@ static void statement_arithmetic(Phase1 *p, Keyword verb)
         statement_group_add(p, slot, shape, source, value_from, value_to);
         return;
     }
+    if (shape == SHAPE_RANDOM && type != TYPE_GROUP &&
+        random_number_here(p, value_from, value_to, "arithmetic")) {
+        return;
+    }
     if (type == TYPE_GROUP || (shape != SHAPE_SLOT && shape != SHAPE_INTEGER &&
                                shape != SHAPE_DECIMAL)) {
         error(p, "this value can't be transpiled yet.");
@@ -1785,6 +1924,8 @@ static bool put_compared(Phase1 *p, size_t from, size_t to, SlotType *type)
     case SHAPE_ENV:
         *type = TYPE_TEXT;
         return put_literal(p, from, to);
+    case SHAPE_RANDOM:
+        return put_random(p, from, to, type);
     case SHAPE_PROPERTY:
         /* Read as the type of what it is compared with. */
         *type = p->wanted;

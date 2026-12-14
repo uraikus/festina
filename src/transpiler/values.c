@@ -81,6 +81,9 @@ ValueShape value_shape(const VariableRegistry *registry, const char *line, const
     if (value_source(line, tokens, from, to, &name) != 0) {
         return SHAPE_ENV;
     }
+    if (is_random_read(line, tokens, from, to)) {
+        return SHAPE_RANDOM;
+    }
 
     /* Inside a loop over things, `this <name>` is a property of the item. */
     if (n == 2 && registry != NULL && registry->this_slot != 0 && token_is(line, first, "this") &&
@@ -242,6 +245,56 @@ unsigned value_source(const char *line, const Token *tokens, size_t from, size_t
     return 0;
 }
 
+bool is_random_read(const char *line, const Token *tokens, size_t from, size_t to)
+{
+    return to - from >= 2 && token_is(line, &tokens[from], "get") &&
+           token_is(line, &tokens[from + 1], "random");
+}
+
+bool read_random(const char *line, const Token *tokens, size_t from, size_t to,
+                 RandomRead *read)
+{
+    size_t n = to - from;
+    *read = (RandomRead){0, to, to, to, to};
+    if (!is_random_read(line, tokens, from, to) || n < 3) {
+        return false;
+    }
+    const Token *what = &tokens[from + 2];
+    if (n == 3 && (token_is(line, what, "uuid") || token_is(line, what, "uuid7"))) {
+        read->kind = token_is(line, what, "uuid") ? FNB_RANDOM_UUID : FNB_RANDOM_UUID7;
+        return true;
+    }
+    if (token_is(line, what, "text")) {
+        if (n < 6 || !token_is(line, &tokens[from + 3], "of") ||
+            !(token_is(line, &tokens[to - 1], "characters") ||
+              token_is(line, &tokens[to - 1], "character"))) {
+            return false;
+        }
+        read->kind = FNB_RANDOM_TEXT;
+        read->first_from = from + 4;
+        read->first_to = to - 1;
+        return true;
+    }
+    bool decimal = token_is(line, what, "decimal");
+    if (!decimal && !token_is(line, what, "number")) {
+        return false;
+    }
+    if (n < 7 || !token_is(line, &tokens[from + 3], "between")) {
+        return false;
+    }
+    read->kind = decimal ? FNB_RANDOM_DECIMAL : FNB_RANDOM_INTEGER;
+    read->first_from = from + 4;
+    for (size_t i = from + 5; i + 1 < to; i++) {
+        if (token_is(line, &tokens[i], "and")) {
+            read->first_to = i;
+            read->second_from = i + 1;
+            read->second_to = to;
+            return true;
+        }
+    }
+    return false;
+}
+
 static bool is_comparison(Keyword keyword)
 {
     return keyword >= KW_EQUALS && keyword <= KW_LESS_EQUAL;
@@ -254,8 +307,16 @@ ConditionResult next_condition(const char *line, const Token *tokens, size_t *at
     size_t end = to;
     KeywordMatch match;
     term->more = false;
+    bool between = false; /* inside `get random … between`, whose `and` is its own */
     for (size_t i = start; i < to; i++) {
-        if (registry_match(line, tokens, to, i, &match) && match.keyword == KW_AND) {
+        if (i >= start + 3 && token_is(line, &tokens[i], "between") &&
+            token_is(line, &tokens[i - 2], "random") && token_is(line, &tokens[i - 3], "get")) {
+            between = true;
+        } else if (registry_match(line, tokens, to, i, &match) && match.keyword == KW_AND) {
+            if (between) {
+                between = false;
+                continue;
+            }
             end = i;
             term->more = true;
             break;

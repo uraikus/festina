@@ -297,7 +297,7 @@ static void untyped_and_unknown(void)
 
     /* Values from features later build steps add are left alone for now. */
     infer("assign $a\nassign $b\nassign $c\nassign $n as a number\n"
-          "set $a to get random uuid\nset $b from query select 1\n"
+          "set $a to get milk now\nset $b from query select 1\n"
           "set $c to name of $user\nset $n to count of $g\n"
           "set name of $user to Bob\nset the http code to 400\n"
           "set $unassigned to 5\n");

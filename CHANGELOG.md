@@ -32,6 +32,12 @@ All notable changes to Festina are tracked here. Dates are in
 
 ### Added
 
+- **Random values** (decisions.md #434). `get random text of 8
+  characters`, `get random uuid`, `get random uuid7`, `get random
+  number between 1 and 6` and `get random decimal between 0 and 1`
+  work wherever a value is read, from `set` and `print` to the
+  condition of a `while`. The values come from the operating system's
+  secure source, with no weaker fallback and no seed.
 - **PostgreSQL** (decisions.md #433). `connect to postgres
   postgres://user:password@localhost/app` connects to a PostgreSQL
   server, and `query`, `unsafe query` and `changed rows` work on it as

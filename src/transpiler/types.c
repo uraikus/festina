@@ -1,3 +1,4 @@
+#include "fnb.h"
 #include "types.h"
 
 #include <stdarg.h>
@@ -406,6 +407,47 @@ static Value classify(State *s, size_t from, size_t to, bool after_from)
     case SHAPE_ENV:
         value.kind = VALUE_ENV;
         break;
+    case SHAPE_RANDOM: {
+        /* Random text and UUIDs are text. A random number is a decimal
+         * when it says so or a bound is one, and otherwise as whole as its
+         * bounds: a bound that is a slot passes its own type on. */
+        RandomRead read;
+        size_t bound;
+        if (!read_random(s->line, s->tokens, from, to, &read)) {
+            break;
+        }
+        if (read.kind != FNB_RANDOM_INTEGER && read.kind != FNB_RANDOM_DECIMAL) {
+            value.kind = VALUE_ENV;
+            break;
+        }
+        value = (Value){VALUE_LITERAL,
+                        read.kind == FNB_RANDOM_DECIMAL ? TYPE_DECIMAL : TYPE_INTEGER, 0};
+        for (int side = 0; side < 2 && value.type == TYPE_INTEGER; side++) {
+            size_t at = side == 0 ? read.first_from : read.second_from;
+            size_t end = side == 0 ? read.first_to : read.second_to;
+            switch (value_shape(s->registry, s->line, s->tokens, at, end, false, &slot)) {
+            case SHAPE_DECIMAL:
+                value.type = TYPE_DECIMAL;
+                break;
+            case SHAPE_SLOT:
+                if (live_definition(s, slot, &bound) && value.kind == VALUE_LITERAL &&
+                    is_numeric(s->definitions[bound].kind)) {
+                    value.kind = VALUE_SLOT;
+                    value.definition = bound;
+                } else if (live_definition(s, slot, &bound) &&
+                           s->definitions[bound].kind == TYPE_DECIMAL) {
+                    value.definition = bound; /* of two slots, a decimal one decides */
+                }
+                break;
+            default:
+                break;
+            }
+        }
+        if (value.type == TYPE_DECIMAL) {
+            value.kind = VALUE_LITERAL;
+        }
+        break;
+    }
     case SHAPE_PROPERTY: /* its type is known only when the program runs */
     case SHAPE_LATER:
         break;

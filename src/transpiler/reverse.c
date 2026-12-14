@@ -407,9 +407,50 @@ static void put_property(Reverser *r, uint64_t operand)
     put_slot(r, operand >> 32);
 }
 
+/* One bound of a random value: a read of its slot, or its number. */
+static void put_random_bound(Reverser *r, uint64_t operand, bool second, bool decimal)
+{
+    uint64_t field = (second ? operand : operand >> FNB_RANDOM_FIRST_SHIFT) &
+                     FNB_RANDOM_BOUND_MASK;
+    bool widen = (operand & (second ? FNB_RANDOM_SECOND_WIDEN : FNB_RANDOM_FIRST_WIDEN)) != 0;
+    if (operand & (second ? FNB_RANDOM_SECOND_SLOT : FNB_RANDOM_FIRST_SLOT)) {
+        put_read(r, field, decimal && !widen ? (unsigned)FNB_DECIMAL : (unsigned)FNB_INTEGER);
+    } else if (decimal) {
+        put_decimal(r, fnb_constant_number(r->program, field));
+    } else {
+        put_integer(r, fnb_constant_number(r->program, field));
+    }
+}
+
+/* Whether a random value's operand makes a number. */
+static bool random_number(uint64_t operand)
+{
+    unsigned kind = (unsigned)(operand >> FNB_RANDOM_KIND_SHIFT);
+    return kind == FNB_RANDOM_INTEGER || kind == FNB_RANDOM_DECIMAL;
+}
+
 /* A value read from a source; `type` is what a property is read as. */
 static void put_source_read(Reverser *r, unsigned source, uint64_t packed, unsigned type)
 {
+    if (source == FNB_SOURCE_RANDOM) {
+        unsigned kind = (unsigned)(packed >> FNB_RANDOM_KIND_SHIFT);
+        if (kind == FNB_RANDOM_TEXT) {
+            put_text(&r->output, "get random text of ");
+            put_random_bound(r, packed, false, false);
+            put_text(&r->output, " characters");
+        } else if (random_number(packed)) {
+            bool decimal = kind == FNB_RANDOM_DECIMAL;
+            put_text(&r->output, decimal ? "get random decimal between "
+                                         : "get random number between ");
+            put_random_bound(r, packed, false, decimal);
+            put_text(&r->output, " and ");
+            put_random_bound(r, packed, true, decimal);
+        } else {
+            put_text(&r->output, kind == FNB_RANDOM_UUID7 ? "get random uuid7"
+                                                          : "get random uuid");
+        }
+        return;
+    }
     if (source == FNB_SOURCE_PROPERTY) {
         put_text(&r->output, "get ");
         put_property(r, packed);
@@ -796,7 +837,11 @@ static void put_statement(Reverser *r, const FnbInstruction *instruction)
                             : opcode == OP_MEMORY_SET_DECIMAL ? FNB_DECIMAL
                             : opcode == OP_MEMORY_SET_BOOLEAN ? FNB_BOOLEAN
                                                               : FNB_FILE;
-            put_set(r, instruction, " to ");
+            /* A random number becomes text with `from`, like any number. */
+            bool converted = type == FNB_TEXT &&
+                             source_of(instruction) == FNB_SOURCE_RANDOM &&
+                             random_number(fnb_operand(instruction, 1));
+            put_set(r, instruction, converted ? " from " : " to ");
             put_value(r, instruction, type, true);
         }
         return;

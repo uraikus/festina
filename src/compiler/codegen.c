@@ -472,9 +472,84 @@ static LLVMValueRef property_as(CompilerContext *ctx, uint64_t operand, unsigned
                 type_of(ctx, type), thing_of(ctx, operand), name, length, location(ctx));
 }
 
+/* One bound of a random value: a slot's number, widened where the
+ * operand says so, or a number from the constants. */
+static LLVMValueRef random_bound(CompilerContext *ctx, uint64_t operand, bool second,
+                                 bool decimal)
+{
+    uint64_t field = (second ? operand : operand >> FNB_RANDOM_FIRST_SHIFT) &
+                     FNB_RANDOM_BOUND_MASK;
+    bool is_slot = (operand & (second ? FNB_RANDOM_SECOND_SLOT : FNB_RANDOM_FIRST_SLOT)) != 0;
+    bool widen = (operand & (second ? FNB_RANDOM_SECOND_WIDEN : FNB_RANDOM_FIRST_WIDEN)) != 0;
+    if (is_slot && widen) {
+        return LLVMBuildSIToFP(ctx->builder, load(ctx, slot_of(ctx, field), FNB_INTEGER),
+                               ctx->f64, "");
+    }
+    if (is_slot) {
+        return load(ctx, slot_of(ctx, field), decimal ? FNB_DECIMAL : FNB_INTEGER);
+    }
+    uint64_t bits = fnb_constant_number(ctx->program, field);
+    if (decimal) {
+        double value;
+        memcpy(&value, &bits, sizeof value);
+        return LLVMConstReal(ctx->f64, value);
+    }
+    return integer(ctx, bits);
+}
+
+static unsigned random_kind(uint64_t operand)
+{
+    return (unsigned)(operand >> FNB_RANDOM_KIND_SHIFT);
+}
+
+/* A random number (3.20): an integer for RANDOM_INTEGER and a decimal for
+ * RANDOM_DECIMAL, or a decimal for either when `as_decimal`. */
+static LLVMValueRef random_number(CompilerContext *ctx, uint64_t operand, bool as_decimal)
+{
+    bool decimal = random_kind(operand) == FNB_RANDOM_DECIMAL;
+    LLVMValueRef first = random_bound(ctx, operand, false, decimal);
+    LLVMValueRef second = random_bound(ctx, operand, true, decimal);
+    LLVMValueRef number =
+        CALL(ctx, decimal ? "festrt_random_decimal" : "festrt_random_integer",
+             decimal ? ctx->f64 : ctx->i64, first, second, location(ctx));
+    return as_decimal && !decimal ? LLVMBuildSIToFP(ctx->builder, number, ctx->f64, "") : number;
+}
+
+static bool random_is_number(uint64_t operand)
+{
+    return random_kind(operand) == FNB_RANDOM_INTEGER ||
+           random_kind(operand) == FNB_RANDOM_DECIMAL;
+}
+
 static LLVMValueRef source_text(CompilerContext *ctx, unsigned source, uint64_t name,
                                 LLVMValueRef *length)
 {
+    if (source == FNB_SOURCE_RANDOM) {
+        /* A random value as text: random text and UUIDs are text, and a
+         * number is written as `print` would write it. */
+        LLVMValueRef text = temporary_text(ctx);
+        unsigned kind = random_kind(name);
+        if (kind == FNB_RANDOM_TEXT) {
+            CALL(ctx, "festrt_random_text", nothing(ctx), text,
+                 random_bound(ctx, name, false, false), location(ctx));
+        } else if (random_is_number(name)) {
+            LLVMValueRef number = random_number(ctx, name, false);
+            leave_if_failed(ctx); /* before the text holds anything to free */
+            append(ctx, text, kind == FNB_RANDOM_DECIMAL ? FNB_DECIMAL : FNB_INTEGER, number,
+                   NULL);
+        } else {
+            CALL(ctx, "festrt_random_uuid", nothing(ctx), text,
+                 LLVMConstInt(ctx->i1, kind == FNB_RANDOM_UUID7, 0));
+        }
+        if (ctx->temporary_count < sizeof ctx->temporaries / sizeof ctx->temporaries[0]) {
+            ctx->temporaries[ctx->temporary_count++] = text;
+        }
+        leave_if_failed(ctx); /* before the instruction does anything with it */
+        LLVMValueRef data_at = LLVMBuildStructGEP2(ctx->builder, ctx->text, text, 0, "");
+        LLVMValueRef length_at = LLVMBuildStructGEP2(ctx->builder, ctx->text, text, 1, "");
+        *length = LLVMBuildLoad2(ctx->builder, ctx->i64, length_at, "");
+        return LLVMBuildLoad2(ctx->builder, ctx->ptr, data_at, "");
+    }
     /* Inside a route, a parameter the route's path names is that piece of
      * the request's path, and comes before the query's (3.16). */
     if (source == FNB_SOURCE_PARAMETER && ctx->route != NULL) {
@@ -1037,6 +1112,16 @@ static void compile_convert(CompilerContext *ctx, const FnbInstruction *instruct
         release_temporaries(ctx);
         return;
     }
+    if (source_of(instruction) == FNB_SOURCE_RANDOM &&
+        random_is_number(fnb_operand(instruction, 1)) &&
+        (target == FNB_DECIMAL ||
+         (target == FNB_INTEGER &&
+          random_kind(fnb_operand(instruction, 1)) == FNB_RANDOM_INTEGER))) {
+        /* A random number is a number already, and is not made text first. */
+        store(ctx, slot, target,
+              random_number(ctx, fnb_operand(instruction, 1), target == FNB_DECIMAL));
+        return;
+    }
     if (source_of(instruction) == FNB_SOURCE_PROPERTY && target != FNB_FILE &&
         target != FNB_TEXT) {
         /* A property knows its own type, so it converts from that and not
@@ -1261,6 +1346,9 @@ static LLVMValueRef compared(CompilerContext *ctx, unsigned type, uint64_t opera
     if (source == FNB_SOURCE_PROPERTY && type != FNB_TEXT) {
         return property_as(ctx, operand, type);
     }
+    if (source == FNB_SOURCE_RANDOM && type != FNB_TEXT) {
+        return random_number(ctx, operand, type == FNB_DECIMAL);
+    }
     if (source != 0) {
         return source_text(ctx, source, operand, length);
     }
@@ -1323,7 +1411,10 @@ static void compile_conditions(CompilerContext *ctx, const FnbInstruction *instr
                          (comparison & (property_left ? FNB_RIGHT_CONSTANT : FNB_LEFT_CONSTANT)) !=
                              0,
                          (comparison & (property_left ? FNB_RIGHT_WIDEN : FNB_LEFT_WIDEN)) != 0,
-                         0, &ignored);
+                         (property_left ? right_source : left_source) == FNB_SOURCE_RANDOM
+                             ? (unsigned)FNB_SOURCE_RANDOM
+                             : 0u,
+                         &ignored);
             if (type == FNB_DECIMAL) {
                 number = LLVMBuildBitCast(ctx->builder, number, ctx->i64, "");
             }

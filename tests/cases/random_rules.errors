@@ -1,0 +1,15 @@
+random_rules.fest, line 7: $t is text but received an integer.
+random_rules.fest, line 8: "get random" goes on as "text of 8 characters", "uuid", "uuid7", "number between 1 and 6" or "decimal between 0 and 1".
+random_rules.fest, line 9: "get random" goes on as "text of 8 characters", "uuid", "uuid7", "number between 1 and 6" or "decimal between 0 and 1".
+random_rules.fest, line 10: "get random" goes on as "text of 8 characters", "uuid", "uuid7", "number between 1 and 6" or "decimal between 0 and 1".
+random_rules.fest, line 11: "get random" goes on as "text of 8 characters", "uuid", "uuid7", "number between 1 and 6" or "decimal between 0 and 1".
+random_rules.fest, line 12: a random value takes numbers, but $t is text.
+random_rules.fest, line 13: a random value takes a number written out, or a slot that holds one.
+random_rules.fest, line 14: random text has a whole number of characters.
+random_rules.fest, line 15: random text has a whole number of characters.
+random_rules.fest, line 16: $missing isn't assigned.
+random_rules.fest, line 17: a random number can't go straight into a property yet: set a slot to it first.
+random_rules.fest, line 18: a random number can't go straight into a group yet: set a slot to it first.
+random_rules.fest, line 19: a random number can't go straight into arithmetic yet: set a slot to it first.
+random_rules.fest, line 20: can't compare text with an integer.
+random_rules.fest, line 21: can't compare an integer with text.

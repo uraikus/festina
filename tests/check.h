@@ -52,5 +52,6 @@ void test_json(void);
 void test_sqlite(void);
 void test_attempts(void);
 void test_postgres(void);
+void test_random(void);
 
 #endif

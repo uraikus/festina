@@ -51,7 +51,25 @@ typedef enum {
 /* Inside ON_ERROR: the failure the block was started for (3.22). */
 #define FNB_SOURCE_ERROR_MESSAGE 12
 #define FNB_SOURCE_ERROR_LINE 13
-#define FNB_SOURCE_LAST 13
+/* A random value (3.20). The operand says which kind in its top four
+ * bits. Below them, RANDOM_TEXT keeps its count of characters, and
+ * RANDOM_INTEGER and RANDOM_DECIMAL their two bounds, in 28 bits each: a
+ * slot when its flag is set, and otherwise where 8 bytes of the constants
+ * hold the number. A decimal's bound may be an integer slot, widened. */
+#define FNB_SOURCE_RANDOM 14
+#define FNB_SOURCE_LAST 14
+#define FNB_RANDOM_TEXT 1
+#define FNB_RANDOM_UUID 2
+#define FNB_RANDOM_UUID7 3
+#define FNB_RANDOM_INTEGER 4
+#define FNB_RANDOM_DECIMAL 5
+#define FNB_RANDOM_KIND_SHIFT 60
+#define FNB_RANDOM_FIRST_SLOT (UINT64_C(1) << 59)
+#define FNB_RANDOM_SECOND_SLOT (UINT64_C(1) << 58)
+#define FNB_RANDOM_FIRST_WIDEN (UINT64_C(1) << 57)
+#define FNB_RANDOM_SECOND_WIDEN (UINT64_C(1) << 56)
+#define FNB_RANDOM_FIRST_SHIFT 28
+#define FNB_RANDOM_BOUND_MASK UINT64_C(0xFFFFFFF)
 #define FNB_VALUE_SOURCE_SHIFT 4
 #define FNB_VALUE_SOURCE_MASK 0x00F0
 #define FNB_VALUE_FROM_ENV (FNB_SOURCE_ENV << FNB_VALUE_SOURCE_SHIFT)
@@ -214,6 +232,10 @@ void fnb_use_slot(FnbWriter *writer, uint32_t slot);
 /* Stores constant text and returns it packed: offset low, length high. */
 uint64_t fnb_text(FnbWriter *writer, const char *text, size_t length);
 
+/* Stores the 8 bytes of a number among the constants and returns where:
+ * a bound of a random value (see FNB_SOURCE_RANDOM). */
+uint64_t fnb_number(FnbWriter *writer, uint64_t bits);
+
 /* Stores a property's name and returns the operand that names it on the
  * thing in `slot` (see FNB_SOURCE_PROPERTY). The name is 1 to 255 bytes. */
 uint64_t fnb_property(FnbWriter *writer, uint32_t slot, const char *name, size_t length);
@@ -232,6 +254,11 @@ void fnb_set_flags(FnbWriter *writer, size_t instruction, uint16_t flags);
 bool fnb_finish(FnbWriter *writer, uint8_t **bytes, size_t *length);
 
 /* ---- Loading (specification.md 5.5) ---- */
+
+/* The slots a random value's operand reads (see FNB_SOURCE_RANDOM): how
+ * many, with each in `slots`. */
+size_t fnb_random_slots(uint64_t operand, uint32_t slots[2]);
+
 
 #include "diag.h"
 
@@ -266,6 +293,9 @@ uint64_t fnb_operand(const FnbInstruction *instruction, size_t index);
 
 /* The text a packed text constant names; it has no terminator. */
 const char *fnb_constant_text(const FnbProgram *program, uint64_t packed, size_t *length);
+/* The 8 bytes of a number kept among the constants at `at`, as fnb_number
+ * stored them. */
+uint64_t fnb_constant_number(const FnbProgram *program, uint64_t at);
 /* Whether a property can have this name: one word of letters, digits, `_`
  * and `-` that starts with a letter or `_`, and is none of the words a
  * condition or a read is built from. Bytes past ASCII count as letters. A

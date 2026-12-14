@@ -70,6 +70,19 @@ uint64_t fnb_text(FnbWriter *writer, const char *text, size_t length)
     return packed;
 }
 
+uint64_t fnb_number(FnbWriter *writer, uint64_t bits)
+{
+    uint8_t bytes[8];
+    for (size_t i = 0; i < 8; i++) {
+        bytes[i] = (uint8_t)(bits >> (8 * i));
+    }
+    uint64_t at = fnb_text(writer, (const char *)bytes, sizeof bytes) & 0xFFFFFFFFu;
+    if (at > FNB_RANDOM_BOUND_MASK) {
+        writer->too_large = true;
+    }
+    return at & FNB_RANDOM_BOUND_MASK;
+}
+
 uint64_t fnb_property(FnbWriter *writer, uint32_t slot, const char *name, size_t length)
 {
     if (length == 0 || length > 255 ||

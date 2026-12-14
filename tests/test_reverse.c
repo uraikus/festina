@@ -354,6 +354,51 @@ static void databases(void)
               "connect to postgres connections=5 with 10 connections\n");
 }
 
+/* Random values come back as they were written, with a decimal bound
+ * written as one, and `number` between decimals as `decimal`. */
+static void randoms(void)
+{
+    CHECK(round_trips("assign memory 1 as text\nassign memory 2 as an integer\n"
+                      "assign memory 3 as a decimal\nassign memory 4 as a group of text\n"
+                      "assign memory 5 as a thing\n"
+                      "set memory 2 to 3\nset memory 3 to 2.5\n"
+                      "set memory 1 to get random text of 8 characters\n"
+                      "set memory 1 to get random text of get memory 2 as an integer "
+                      "characters\n"
+                      "set memory 1 to get random uuid\nset memory 1 to get random uuid7\n"
+                      "set memory 1 from get random number between 1 and 6\n"
+                      "set memory 1 from get random decimal between 0.5 and 9.0\n"
+                      "set memory 2 from get random number between -5 and get memory 2 as an "
+                      "integer\n"
+                      "set memory 2 from get random text of 3 characters\n"
+                      "set memory 3 from get random number between 1 and 6\n"
+                      "set memory 3 from get random decimal between get memory 2 as an "
+                      "integer and get memory 3 as a decimal\n"
+                      "set memory 3 from get random decimal between 0.0 and 1.0\n"
+                      "print get random number between -9223372036854775808 and "
+                      "9223372036854775807\n"
+                      "print get random uuid\n"
+                      "add get random number between 1 and 6 to memory 4\n"
+                      "set id of memory 5 as text to get random uuid7\n"
+                      "connect to sqlite get random text of 8 characters\n"
+                      "connect to postgres get random uuid with 3 connections\n"
+                      "if get random number between 1 and 6 equals 6 and get memory 3 as a "
+                      "decimal less than get random number between 1 and 6 and get random "
+                      "uuid does not equal get memory 1 as text then print lucky\n"
+                      "while get random decimal between 0.0 and 1.0 less than 0.5 do print "
+                      "again\n"));
+    CHECK_STR(reversed("print get random number between 0.5 and 2\n"),
+              "print get random decimal between 0.5 and 2.0\n");
+    CHECK_STR(reversed("print get random decimal between 0 and 1\n"),
+              "print get random decimal between 0.0 and 1.0\n");
+    CHECK_STR(reversed("print get random text of 1 character\n"),
+              "print get random text of 1 characters\n");
+    CHECK_STR(reversed("assign memory 1 as an integer\nset memory 1 to GET RANDOM NUMBER "
+                       "BETWEEN 1 AND 6\n"),
+              "assign memory 1 as an integer\nset memory 1 from get random number between 1 "
+              "and 6\n");
+}
+
 static void environment(void)
 {
     const char *source = "assign memory 1 as text\n"
@@ -505,6 +550,7 @@ void test_reverse(void)
     blocks();
     environment();
     databases();
+    randoms();
     text_festl_cannot_write();
     deep_nesting();
     reset();

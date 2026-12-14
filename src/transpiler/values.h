@@ -26,6 +26,7 @@ typedef enum {
     SHAPE_PROPERTY,    /* `<name> of <slot>`: a property; the slot is the thing and
                           tokens[from] the name. Inside a loop, `this <name>` too:
                           the slot is the loop's item and tokens[from + 1] the name */
+    SHAPE_RANDOM,      /* `get random …`: a random value (3.20) */
     SHAPE_LATER        /* a form that later build steps add */
 } ValueShape;
 
@@ -101,6 +102,23 @@ bool is_env_read(const char *line, const Token *tokens, size_t from, size_t to);
  * holds the name of a variable, a parameter or a header, or `to` for none. */
 unsigned value_source(const char *line, const Token *tokens, size_t from, size_t to,
                       size_t *name);
+
+/* A random value as it is written (3.20): `get random uuid`, `get random
+ * uuid7`, `get random text of <count> characters`, and `get random number`
+ * or `decimal` `between <first> and <second>`. */
+typedef struct {
+    unsigned kind;                 /* an FNB_RANDOM code; a `number` is FNB_RANDOM_INTEGER
+                                      until a bound proves to be a decimal */
+    size_t first_from, first_to;   /* the count, or the first bound */
+    size_t second_from, second_to; /* the second bound */
+} RandomRead;
+
+/* True when tokens[from..to) start `get random`. */
+bool is_random_read(const char *line, const Token *tokens, size_t from, size_t to);
+/* Reads the random value in tokens[from..to); false when it is none of the
+ * forms. The count and the bounds hold at least one token each. */
+bool read_random(const char *line, const Token *tokens, size_t from, size_t to,
+                 RandomRead *read);
 
 typedef enum { COMPARE_OK, COMPARE_TYPES, COMPARE_BOOLEAN_ORDER } CompareCheck;
 

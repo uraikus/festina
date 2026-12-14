@@ -230,7 +230,7 @@ static void not_built_yet(void)
     fails("on timer start\nend\n", 1, "\"on\" can't be transpiled yet.");
     fails("connect to mysql app\n", 1,
           "\"connect to\" needs \"sqlite\" or \"postgres\" and then where the database is.");
-    fails("assign $a as text\nset $a to get random uuid\n", 2,
+    fails("assign $a as text\nset $a to get milk now\n", 2,
           "\"get\" starts a kind of value that can't be transpiled yet. If it is meant as text, "
           "put the text in single quotes.");
     fails("print from input\n", 1, "this value can't be transpiled yet.");

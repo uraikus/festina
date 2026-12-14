@@ -1,0 +1,8 @@
+comment Bounds in slots are checked when the number is picked.
+assign $low as an integer
+assign $high as an integer
+set $low to 10
+set $high to 2
+print before
+print get random number between $low and $high
+print not reached

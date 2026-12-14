@@ -69,7 +69,8 @@ arithmetic, input, files, environment variables, `free`, `clear`, `if`,
 `wait for`, `lock` and `unlock`, and HTTP serving with `open port`,
 `on request`, `respond` and routes, on text, numbers, booleans,
 things with properties, and groups of any of them, read from JSON
-and written as JSON, SQLite and PostgreSQL databases with `connect` and `query`, and
+and written as JSON, SQLite and PostgreSQL databases with `connect` and `query`, random
+values with `get random`, and
 `attempt` and `on error` for what may fail. HTTPS and encrypted
 PostgreSQL connections are not built yet, and serving runs on Linux only so far. The language is defined in
 [specification.md](specification.md), and the build order is in
