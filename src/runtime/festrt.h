@@ -352,6 +352,35 @@ void festrt_fail(uint32_t location, const char *message);
 /* A failure no attempt catches, such as running out of memory. */
 _Noreturn void festrt_fatal(uint32_t location, const char *message);
 
+/* ---- Encryption (specification.md 3.27) ---- */
+
+/* How far a server's certificate is checked. */
+#define FESTRT_TLS_UNCHECKED 0 /* not at all: the connection is encrypted and no more */
+#define FESTRT_TLS_AUTHORITY 1 /* signed by a trusted authority, and in date */
+#define FESTRT_TLS_HOST 2      /* that, and made out to the host connected to */
+
+/* What the tls kit does for the other kits, which reach it through this
+ * table so that a program can be built without it. */
+typedef struct {
+    /* Encrypts the connection `descriptor` as its client and checks the
+     * server's certificate as `check` says, against the authorities in the
+     * file `roots`, or the system's when that is NULL. Gives the
+     * connection, or NULL with why in `*problem`, a sentence without its
+     * full stop that stays readable until the next call. */
+    void *(*begin)(int descriptor, const char *host, const char *roots, int check,
+                   const char **problem);
+    /* Reads up to `size` bytes: how many, 0 when the server closed, and
+     * below 0 when the connection broke. */
+    long (*read)(void *connection, void *into, size_t size);
+    bool (*write)(void *connection, const void *data, size_t length);
+    /* Ends the encryption and frees it; the descriptor stays the caller's. */
+    void (*end)(void *connection);
+} FestTls;
+
+void festrt_tls_set(const FestTls *kit);
+/* The tls kit, or NULL in a program built without it. */
+const FestTls *festrt_tls(void);
+
 /* ---- Random values (specification.md 3.20) ---- */
 
 /* Fills `into` from the system's secure random source, and stops the

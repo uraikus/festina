@@ -32,6 +32,14 @@ All notable changes to Festina are tracked here. Dates are in
 
 ### Added
 
+- **Encrypted PostgreSQL** (decisions.md #435). A connection to a
+  PostgreSQL server on another machine is encrypted, and the server's
+  certificate is checked against the system's trusted authorities and
+  the host name. `sslmode` and `sslrootcert` in the connection string
+  work as in PostgreSQL's own client. The tls kit does the encryption
+  with Mbed TLS 3.6, whose source is in `third_party/mbedtls`, so
+  nothing new is needed to build or to run. `festina doctor` reports
+  the list of authorities it finds.
 - **Random values** (decisions.md #434). `get random text of 8
   characters`, `get random uuid`, `get random uuid7`, `get random
   number between 1 and 6` and `get random decimal between 0 and 1`

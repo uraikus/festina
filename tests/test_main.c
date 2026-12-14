@@ -1,10 +1,24 @@
+#include <stdio.h>
+#include <string.h>
+
+#include "certs.h"
 #include "check.h"
 
 int check_count = 0;
 int check_failures = 0;
 
-int main(void)
+/* With `--write-certificates <folder>`, writes the tests' certificates
+ * there and runs nothing: scripts/test.sh asks for them before it starts
+ * the servers the tests talk to. */
+int main(int argc, char **argv)
 {
+    if (argc == 3 && strcmp(argv[1], "--write-certificates") == 0) {
+        if (!certs_write(argv[2])) {
+            fprintf(stderr, "can't write the tests' certificates into %s.\n", argv[2]);
+            return 1;
+        }
+        return 0;
+    }
     test_lexer();
     test_registry();
     test_blocks();
@@ -26,6 +40,7 @@ int main(void)
     test_attempts();
     test_postgres();
     test_random();
+    test_tls();
     printf("%d checks, %d failed\n", check_count, check_failures);
     return check_failures == 0 ? 0 : 1;
 }

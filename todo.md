@@ -10,13 +10,13 @@ Each step is written specification first, tests second and implementation last.
 2. Error handling. Built: `attempt`, `if attempt failed`, `message of attempt` and `line of attempt`; `on error`, with `the message` and `the line`, and what follows an uncaught failure in a request, a block and the main program.
 3. PostgreSQL. Built: `connect to postgres` with a connection string, signing in with a password, and queries on one connection. Open: the pool, with queries that wait on the event loop instead of holding the program.
 4. Random values. Built: `get random text`, `uuid`, `uuid7`, `number` and `decimal`, wherever a value is read. Open: a random number straight into a number property, a group of numbers or arithmetic.
-5. TLS with Mbed TLS: HTTP and HTTPS requests, HTTPS serving and encrypted PostgreSQL.
+5. TLS with Mbed TLS. Built: the tls kit, with Mbed TLS 3.6 in `third_party/mbedtls`, and encrypted PostgreSQL. Open, in this order: HTTPS serving with `open port … with certificate`, then `request` to other servers.
 6. Tasks with `define task` and `run`.
 7. Patterns with `define pattern` and `search for`.
 8. Splitting and joining text with `split … by` and `join … by`.
 9. Programs of several files with .fuse: `include`, `share memory`, `share tasks`, `use kit` and `auto kit`.
 
-Kits (specification.md 3.27) come with what they hold: the http kit is built, the json kit reads and writes things and groups, the sqlite kit connects and queries, and the postgres kit does the same in the clear; the tls kit comes with step 5, and encrypted PostgreSQL with it. `use kit` and `auto kit` come with step 9, and until then every program gets the kits its statements need.
+Kits (specification.md 3.27) come with what they hold: the http kit is built, the json kit reads and writes things and groups, the sqlite kit connects and queries, the postgres kit does the same, and the tls kit encrypts the postgres kit's connections. `use kit` and `auto kit` come with step 9, and until then every program gets the kits its statements need.
 
 Milestone 1 covers text, numbers, assign, set and print. Milestone 2 adds comparisons, conditionals, loops, arithmetic and input. Milestone 3 runs both JIT and AOT, ahead of the benchmarks. Milestone 4 adds environment variables, non-blocking blocks and request handling. Milestone 5 adds SQLite and PostgreSQL databases, and random values. Milestone 6 adds Mbed TLS, for HTTP requests, HTTPS serving and encrypted PostgreSQL. Milestone 7 adds error handling with attempt and on error.
 
@@ -24,6 +24,11 @@ Milestone 1 covers text, numbers, assign, set and print. Milestone 2 adds compar
 
 Open work in `src/compiler/` and `src/runtime/`:
 
+- **Trusted roots on macOS and Windows.** The tls kit reads the PEM file Linux systems keep, or `SSL_CERT_FILE`. The Keychain and the certificate store are not read.
+- **Time limits on connections.** A PostgreSQL server that stops answering, during the TLS handshake or a query, holds the program. Limits come with the pool on the event loop.
+- **A smaller Mbed TLS.** The kit is built with the library's default configuration, about a megabyte in a compiled program. A configuration of Festina's own would leave out what the kit never uses.
+- **SCRAM with channel binding** (`SCRAM-SHA-256-PLUS`), which ties a PostgreSQL sign-in to its encrypted connection.
+- **A real server.** No test connects over the internet, so no certificate signed by a public authority has been checked by a test; the tests use an authority of their own.
 - **Typed values from a source.** SET\_PROPERTY, GROUP\_ADD and the arithmetic opcodes take a slot or a constant of their type and no value source, so a random number can't go straight into them, and neither can a property. Give them the source bits, with the loader and the compiler reading a number from the source.
 - **Random values on other systems.** `arc4random_buf` for macOS and the BSDs and `BCryptGenRandom` for Windows are written in `festrt.c` and have never been compiled or run.
 - **PostgreSQL's pool.** `with <number> connections` is kept in the file and not used: the postgres kit holds one connection and a query holds the program until the answer comes. The pool needs the event loop, which lives in the http kit; it has to move where both kits reach it.

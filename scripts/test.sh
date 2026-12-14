@@ -66,17 +66,34 @@ if [ ! -f "$sqlite" ]; then
 fi
 
 mkdir -p build
+# Mbed TLS, which the tls kit holds (specification.md 3.27), from the copy
+# in third_party/mbedtls: built once for each compiler and kept, as users
+# get it, optimized and without the sanitizers.
+mbed=third_party/mbedtls
+mbed_flags="-I$mbed/include"
+mbed_stamp="$($CC --version | head -n 1) $(cat $mbed/VERSION)"
+if [ "$(cat build/mbedtls/stamp 2>/dev/null)" != "$mbed_stamp" ]; then
+    rm -rf build/mbedtls
+    mkdir -p build/mbedtls
+    for source in "$mbed"/library/*.c; do
+        $CC -std=c99 -O2 -I"$mbed/include" -I"$mbed/library" -c "$source" \
+            -o "build/mbedtls/$(basename "$source" .c).o"
+    done
+    ar rcs build/mbedtls/libmbedtls.a build/mbedtls/*.o
+    echo "$mbed_stamp" >build/mbedtls/stamp
+fi
+flags="$flags $mbed_flags"
 # shellcheck disable=SC2086 # $flags is a list of flags
 $CC $flags src/transpiler/*.c src/runtime/*.c tests/*.c -o build/festina-tests "$sqlite" \
-    -lm -ldl -pthread
+    build/mbedtls/libmbedtls.a -lm -ldl -pthread
 # shellcheck disable=SC2086
 $CC $flags $llvm_flags src/transpiler/*.c src/runtime/*.c src/compiler/*.c src/main.c \
-    -o build/festina $llvm_libs "$sqlite" -lm -ldl -pthread
+    -o build/festina $llvm_libs "$sqlite" build/mbedtls/libmbedtls.a -lm -ldl -pthread
 # The runtime as a static library, which --compile links into executables.
 # It ships as users get it: optimized, and without the sanitizers.
 $CC -std=c11 -Wall -Wextra -Wpedantic -Werror -O2 -c src/runtime/festrt.c -o build/festrt.o
 rm -f build/libfestrt.a build/libfestkit_http.a build/libfestkit_json.a \
-    build/libfestkit_sqlite.a build/libfestkit_postgres.a
+    build/libfestkit_sqlite.a build/libfestkit_postgres.a build/libfestkit_tls.a
 ar rcs build/libfestrt.a build/festrt.o
 # Each kit is a static library of its own (specification.md 3.27).
 $CC -std=c11 -Wall -Wextra -Wpedantic -Werror -O2 -Isrc/runtime -c src/runtime/festkit_http.c \
@@ -95,12 +112,17 @@ ar rcs build/libfestkit_sqlite.a build/festkit_sqlite.o build/sqlite_objects/*.o
 $CC -std=c11 -Wall -Wextra -Wpedantic -Werror -O2 -Isrc/runtime -c \
     src/runtime/festkit_postgres.c -o build/festkit_postgres.o
 ar rcs build/libfestkit_postgres.a build/festkit_postgres.o
+# The tls kit carries Mbed TLS's objects along with its own.
+# shellcheck disable=SC2086
+$CC -std=c11 -Wall -Wextra -Wpedantic -Werror -O2 -Isrc/runtime $mbed_flags -c \
+    src/runtime/festkit_tls.c -o build/festkit_tls.o
+ar rcs build/libfestkit_tls.a build/festkit_tls.o build/mbedtls/*.o
 # A PostgreSQL server of the tests' own (specification.md 3.18), for the
 # postgres kit: started here on a port and a socket of its own, with a
 # password, and stopped when the script ends. Where no server is installed
 # the tests that need one are passed over, unless FESTINA_NEED_POSTGRES=1
 # says that would be a mistake, as it does in CI.
-unset FESTINA_TEST_POSTGRES FESTINA_TEST_POSTGRES_SOCKET
+unset FESTINA_TEST_POSTGRES FESTINA_TEST_POSTGRES_SOCKET FESTINA_TEST_CERTS
 postgres_bin=""
 for candidate in "$(pg_config --bindir 2>/dev/null || true)" /usr/lib/postgresql/*/bin; do
     if [ -n "$candidate" ] && [ -x "$candidate/initdb" ] && [ -x "$candidate/pg_ctl" ]; then
@@ -130,6 +152,9 @@ if [ -n "$postgres_bin" ]; then
     postgres_home="$(mktemp -d /tmp/festina-postgres.XXXXXX)"
     chmod 755 "$postgres_home"
     echo secret >"$postgres_home/password"
+    # The server offers encryption, with a certificate the tests' own
+    # authority signed (tests/certs.h).
+    build/festina-tests --write-certificates "$postgres_home"
     if [ -n "$postgres_as" ]; then
         chown -R postgres "$postgres_home"
     fi
@@ -141,10 +166,12 @@ if [ -n "$postgres_bin" ]; then
         for _ in 1 2 3 4; do
             if $postgres_as "$postgres_bin/pg_ctl" -D "$postgres_home/data" \
                 -l "$postgres_home/log" -w \
-                -o "-p $postgres_port -k $postgres_home -c listen_addresses=127.0.0.1" start \
+                -o "-p $postgres_port -k $postgres_home -c listen_addresses=127.0.0.1 -c ssl=on -c ssl_cert_file=$postgres_home/server.pem -c ssl_key_file=$postgres_home/server.key" \
+                start \
                 >"$postgres_home/start.log" 2>&1; then
                 export FESTINA_TEST_POSTGRES="postgres://festina:secret@127.0.0.1:$postgres_port/postgres"
                 export FESTINA_TEST_POSTGRES_SOCKET="host=$postgres_home port=$postgres_port user=festina password=secret dbname=postgres"
+                export FESTINA_TEST_CERTS="$postgres_home"
                 break
             fi
             postgres_port=$((postgres_port + 101))
@@ -305,9 +332,9 @@ fi
 count=$((count + 1))
 mkdir -p build/cases/flag
 cat >build/cases/flag/elsewhere.fest <<'PROGRAM'
-connect to postgres postgres://0.0.0.0:1/app
+connect to postgres postgres://0.0.0.0:1/app?sslmode=disable
 PROGRAM
-needs="elsewhere.fest, line 1: 0.0.0.0 needs an encrypted connection, which Festina can't make yet; run with --allow-unencrypted-postgres to connect without one."
+needs="elsewhere.fest, line 1: sslmode=disable leaves the connection to 0.0.0.0 unencrypted; run with --allow-unencrypted-postgres to allow that."
 refused="elsewhere.fest, line 1: can't connect to PostgreSQL at 0.0.0.0: connection refused."
 flag=--allow-unencrypted-postgres
 if ! (

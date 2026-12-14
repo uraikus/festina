@@ -27,6 +27,7 @@ typedef struct {
     char *password; /* NULL for none */
     char *database;
     char *sslmode;  /* NULL when the string doesn't say */
+    char *roots;    /* sslrootcert: a file of authorities, or NULL */
     bool socket;    /* `host` is the folder of a local socket */
 } FestPostgresTarget;
 
@@ -61,6 +62,19 @@ bool festkit_postgres_scram(const char *password, const char *client_first,
 /* True when SQL ends inside quoted text, a quoted name or a comment, where
  * a value's placeholder would not be read as one. */
 bool festkit_postgres_open(const char *text, size_t length);
+
+/* How a connection is to be encrypted, worked out from the connection
+ * string and where the server is (specification.md 3.18). */
+typedef struct {
+    int wanted;        /* 0 never, 1 when the server offers it, 2 always */
+    int check;         /* FESTRT_TLS_UNCHECKED, _AUTHORITY or _HOST */
+    const char *roots; /* the file of authorities, or NULL for the system's */
+} FestPostgresEncryption;
+
+/* False, with `*problem`, when the string's sslmode is no mode. `open`
+ * says that the program may reach a server elsewhere without encryption. */
+bool festkit_postgres_encryption(const FestPostgresTarget *target, bool open,
+                                 FestPostgresEncryption *encryption, const char **problem);
 
 int64_t festkit_postgres_changed(const char *tag);
 

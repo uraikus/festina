@@ -1,7 +1,7 @@
 comment Connecting can fail before a server is reached, and when none answers.
 attempt connect to postgres 'not a connection string'
 print message of attempt
-attempt connect to postgres postgres://localhost/app?sslmode=require with 5 connections
+attempt connect to postgres postgres://localhost:1/app?sslmode=sometimes with 5 connections
 print message of attempt
 attempt connect to postgres 'host=/tmp/festina-no-such-folder dbname=app'
 print message of attempt

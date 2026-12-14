@@ -80,10 +80,17 @@ if attempt failed then print message of attempt
 set $rows from query select count(*) as kept from case_users
 print $rows
 
+comment The server offers encryption, and the connection took it.
+set $rows from query select ssl from pg_stat_ssl where pid = pg_backend_pid()
+print $rows
+
 assign $address as text
 set $address to get FESTINA_TEST_POSTGRES_SOCKET from env
 connect to postgres $address
 set $rows from query select count(*) as kept from case_users
+print $rows
+comment A local socket has none.
+set $rows from query select ssl from pg_stat_ssl where pid = pg_backend_pid()
 print $rows
 query drop table case_users
 disconnect

@@ -351,6 +351,7 @@ void festkit_postgres_target_free(FestPostgresTarget *target)
     free(target->password);
     free(target->database);
     free(target->sslmode);
+    free(target->roots);
     memset(target, 0, sizeof *target);
 }
 
@@ -409,8 +410,8 @@ static char *decoded(const char *text, size_t length)
 static bool set_word(FestPostgresTarget *target, const char *name, size_t name_length,
                      char *value, const char **problem)
 {
-    static const char *const ignored[] = {"application_name", "connect_timeout", "sslrootcert",
-                                          "options", "target_session_attrs"};
+    static const char *const ignored[] = {"application_name", "connect_timeout", "options",
+                                          "target_session_attrs"};
 #define IS(word) (name_length == strlen(word) && memcmp(name, word, name_length) == 0)
     if (IS("host")) {
         keep(&target->host, value);
@@ -424,6 +425,8 @@ static bool set_word(FestPostgresTarget *target, const char *name, size_t name_l
         keep(&target->database, value);
     } else if (IS("sslmode")) {
         keep(&target->sslmode, value);
+    } else if (IS("sslrootcert")) {
+        keep(&target->roots, value);
     } else {
         for (size_t i = 0; i < sizeof ignored / sizeof ignored[0]; i++) {
             if (IS(ignored[i])) {
@@ -687,6 +690,7 @@ typedef struct {
 } Bytes;
 
 static int descriptor = -1;
+static void *encrypted = NULL; /* the tls kit's connection over it, when there is one */
 static Bytes out = {NULL, 0, 0}, in = {NULL, 0, 0};
 static bool lets_go = false;
 
@@ -754,21 +758,42 @@ static void end_message(size_t at)
     out.data[at + 3] = (uint8_t)length;
 }
 
+/* Lets go of the connection without a word to the server. */
+static void drop_connection(void)
+{
+    if (encrypted != NULL) {
+        festrt_tls()->end(encrypted);
+        encrypted = NULL;
+    }
+    if (descriptor >= 0) {
+        (void)close(descriptor);
+        descriptor = -1;
+    }
+}
+
 static void close_connection(void)
 {
     if (descriptor >= 0) {
         /* Terminate: the server ends the session at once. */
         static const uint8_t goodbye[5] = {'X', 0, 0, 0, 4};
-        (void)send(descriptor, goodbye, sizeof goodbye, MSG_NOSIGNAL);
-        (void)close(descriptor);
-        descriptor = -1;
+        if (encrypted != NULL) {
+            (void)festrt_tls()->write(encrypted, goodbye, sizeof goodbye);
+        } else {
+            (void)send(descriptor, goodbye, sizeof goodbye, MSG_NOSIGNAL);
+        }
     }
+    drop_connection();
 }
 
 /* Sends what has gathered in `out`. False when the connection is gone. */
 static bool send_out(void)
 {
     size_t sent = 0;
+    if (encrypted != NULL) {
+        bool went = festrt_tls()->write(encrypted, out.data, out.length);
+        out.length = 0;
+        return went;
+    }
     while (sent < out.length) {
         ssize_t wrote = send(descriptor, out.data + sent, out.length - sent, MSG_NOSIGNAL);
         if (wrote < 0 && errno == EINTR) {
@@ -788,8 +813,10 @@ static bool read_exactly(uint8_t *into, size_t length)
 {
     size_t got = 0;
     while (got < length) {
-        ssize_t count = recv(descriptor, into + got, length - got, 0);
-        if (count < 0 && errno == EINTR) {
+        ssize_t count = encrypted != NULL
+                            ? (ssize_t)festrt_tls()->read(encrypted, into + got, length - got)
+                            : recv(descriptor, into + got, length - got, 0);
+        if (count < 0 && encrypted == NULL && errno == EINTR) {
             continue;
         }
         if (count <= 0) {
@@ -1374,8 +1401,7 @@ static void run(FestContext *context, FestGroup *rows, uint32_t location)
     }
     free_columns(columns, column_count);
     if (lost) {
-        (void)close(descriptor);
-        descriptor = -1;
+        drop_connection();
         festrt_fail(location, "query failed: the connection to the database was lost.");
         return;
     }
@@ -1384,6 +1410,119 @@ static void run(FestContext *context, FestGroup *rows, uint32_t location)
         return;
     }
     festrt_set_changed_rows(context, changed);
+}
+
+bool festkit_postgres_encryption(const FestPostgresTarget *target, bool open,
+                                 FestPostgresEncryption *encryption, const char **problem)
+{
+    static char said[160];
+    const char *mode = target->sslmode;
+    bool local = festkit_postgres_local(target);
+    bool system = target->roots != NULL && strcmp(target->roots, "system") == 0;
+    *encryption = (FestPostgresEncryption){0, FESTRT_TLS_UNCHECKED, system ? NULL : target->roots};
+    if (target->socket) {
+        return true; /* a local socket never leaves the machine, and has no encryption */
+    }
+    if (mode == NULL) {
+        /* A server elsewhere is checked in full, as PostgreSQL's strictest
+         * mode does, and must be encrypted unless the program was started
+         * to allow otherwise. One on this machine is encrypted when it
+         * offers to be, and checked when the string names authorities. */
+        if (local && target->roots == NULL) {
+            encryption->wanted = 1;
+        } else {
+            encryption->wanted = local || !open ? 2 : 1;
+            encryption->check = FESTRT_TLS_HOST;
+        }
+    } else if (strcmp(mode, "disable") == 0) {
+        encryption->wanted = 0;
+    } else if (strcmp(mode, "allow") == 0 || strcmp(mode, "prefer") == 0) {
+        encryption->wanted = 1;
+    } else if (strcmp(mode, "require") == 0) {
+        /* With authorities named, `require` checks against them, as it
+         * does in PostgreSQL's own client. */
+        encryption->wanted = 2;
+        encryption->check = target->roots != NULL ? FESTRT_TLS_AUTHORITY : FESTRT_TLS_UNCHECKED;
+    } else if (strcmp(mode, "verify-ca") == 0) {
+        encryption->wanted = 2;
+        encryption->check = FESTRT_TLS_AUTHORITY;
+    } else if (strcmp(mode, "verify-full") == 0) {
+        encryption->wanted = 2;
+        encryption->check = FESTRT_TLS_HOST;
+    } else {
+        snprintf(said, sizeof said,
+                 "sslmode=%.40s is no mode; the modes are disable, allow, prefer, require, "
+                 "verify-ca and verify-full",
+                 mode);
+        *problem = said;
+        return false;
+    }
+    if (system) {
+        /* The system's authorities are asked for by name: checked in full. */
+        if (encryption->wanted != 2 || encryption->check != FESTRT_TLS_HOST) {
+            if (mode != NULL) {
+                *problem = "sslrootcert=system goes with sslmode=verify-full";
+                return false;
+            }
+            encryption->wanted = 2;
+            encryption->check = FESTRT_TLS_HOST;
+        }
+    }
+    return true;
+}
+
+/* Asks the server for an encrypted connection and sets one up. NULL when
+ * the connection can go on, encrypted or, where that is allowed, not;
+ * otherwise why not, or with `*whole` set, the whole failure in `message`. */
+static const char *encrypt(const FestPostgresTarget *target,
+                           const FestPostgresEncryption *encryption, bool plain,
+                           char *message, size_t size, bool *whole)
+{
+    static const uint8_t request[8] = {0, 0, 0, 8, 0x04, 0xD2, 0x16, 0x2F}; /* SSLRequest */
+    const FestTls *kit = festrt_tls();
+    uint8_t answer = 0;
+    if (kit == NULL) {
+        if (encryption->wanted == 1 && plain) {
+            return NULL;
+        }
+        snprintf(message, size, "this needs the tls kit, which this program was built without.");
+        *whole = true;
+        return NULL;
+    }
+    put_bytes(request, sizeof request);
+    if (!send_out() || !read_exactly(&answer, 1)) {
+        return "the server closed the connection";
+    }
+    if (answer == 'S') {
+        const char *problem = NULL;
+        encrypted = kit->begin(descriptor, target->host, encryption->roots, encryption->check,
+                               &problem);
+        return encrypted != NULL ? NULL : problem;
+    }
+    if (answer != 'N') {
+        return "the server answered with what is no PostgreSQL";
+    }
+    if (encryption->wanted == 1 && plain) {
+        return NULL;
+    }
+    if (encryption->wanted == 2 && target->sslmode != NULL) {
+        snprintf(message, size,
+                 "can't connect to PostgreSQL at %.300s: the server doesn't offer an encrypted "
+                 "connection, which sslmode=%.20s asks for.",
+                 target->host, target->sslmode);
+    } else if (encryption->wanted == 2 && target->roots != NULL) {
+        snprintf(message, size,
+                 "can't connect to PostgreSQL at %.300s: the server doesn't offer an encrypted "
+                 "connection, which sslrootcert asks for.",
+                 target->host);
+    } else {
+        snprintf(message, size,
+                 "%.300s does not offer an encrypted connection; run with "
+                 "--allow-unencrypted-postgres to connect without one.",
+                 target->host);
+    }
+    *whole = true;
+    return NULL;
 }
 
 void festkit_postgres_connect(const char *string, uint64_t length, int64_t connections,
@@ -1408,42 +1547,43 @@ void festkit_postgres_connect(const char *string, uint64_t length, int64_t conne
         festrt_fail(location, message);
         return;
     }
-    /* Encryption comes with the tls kit. Until then a server on this
-     * machine is spoken to in the clear, since nothing leaves the machine,
-     * and one elsewhere only when the program was started to allow it. */
-    const char *mode = target.sslmode != NULL ? target.sslmode : "";
-    bool wants = strcmp(mode, "require") == 0 || strcmp(mode, "verify-ca") == 0 ||
-                 strcmp(mode, "verify-full") == 0;
-    if (wants) {
-        snprintf(message, sizeof message,
-                 "can't connect to PostgreSQL at %.300s: sslmode=%s needs an encrypted "
-                 "connection, which Festina can't make yet.",
-                 target.host, mode);
-    } else if (!festkit_postgres_local(&target) &&
-               !festrt_has_argument("--allow-unencrypted-postgres")) {
-        snprintf(message, sizeof message,
-                 "%.300s needs an encrypted connection, which Festina can't make yet; run with "
-                 "--allow-unencrypted-postgres to connect without one.",
-                 target.host);
-        wants = true;
+    bool open = festrt_has_argument("--allow-unencrypted-postgres");
+    bool plain = festkit_postgres_local(&target) || open; /* may go without encryption */
+    FestPostgresEncryption encryption;
+    if (!festkit_postgres_encryption(&target, open, &encryption, &problem)) {
+        snprintf(message, sizeof message, "can't connect to PostgreSQL at %.300s: %.420s.",
+                 target.host, problem);
+        festkit_postgres_target_free(&target);
+        festrt_fail(location, message);
+        return;
     }
-    if (wants) {
+    if (encryption.wanted == 0 && !plain) {
+        snprintf(message, sizeof message,
+                 "sslmode=disable leaves the connection to %.300s unencrypted; run with "
+                 "--allow-unencrypted-postgres to allow that.",
+                 target.host);
         festkit_postgres_target_free(&target);
         festrt_fail(location, message);
         return;
     }
     const char *reason = NULL;
+    bool whole = false; /* `message` is the whole failure, and not a reason */
     descriptor = open_socket(&target, &reason);
     if (descriptor >= 0) {
+        reason = NULL; /* an address that didn't answer, before one that did */
+    }
+    if (descriptor >= 0 && encryption.wanted != 0) {
+        reason = encrypt(&target, &encryption, plain, message, sizeof message, &whole);
+    }
+    if (descriptor >= 0 && reason == NULL && !whole) {
         reason = sign_in(&target, said, sizeof said);
     }
-    if (reason != NULL) {
-        snprintf(message, sizeof message, "can't connect to PostgreSQL at %.300s: %.420s.",
-                 target.host, reason);
-        if (descriptor >= 0) {
-            (void)close(descriptor);
-            descriptor = -1;
+    if (reason != NULL || whole) {
+        if (!whole) {
+            snprintf(message, sizeof message, "can't connect to PostgreSQL at %.300s: %.420s.",
+                     target.host, reason);
         }
+        drop_connection();
         festkit_postgres_target_free(&target);
         festrt_fail(location, message);
         return;

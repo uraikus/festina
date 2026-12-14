@@ -1,4 +1,4 @@
-comment A server elsewhere needs an encrypted connection.
+comment A server elsewhere is not reached without encryption.
 print before
-connect to postgres postgres://db.example.com/app
+connect to postgres postgres://db.example.com/app?sslmode=disable
 print not reached

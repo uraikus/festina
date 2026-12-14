@@ -2874,6 +2874,20 @@ static void run_contexts(void)
     held_count = held_capacity = 0;
 }
 
+/* ---- Encryption (specification.md 3.27) ---- */
+
+static const FestTls *tls_kit = NULL;
+
+void festrt_tls_set(const FestTls *kit)
+{
+    tls_kit = kit;
+}
+
+const FestTls *festrt_tls(void)
+{
+    return tls_kit;
+}
+
 /* ---- Random values (specification.md 3.20) ---- */
 
 void festrt_random_bytes(void *into, size_t length)

@@ -1388,6 +1388,44 @@ Asked for: "Go ahead with random values", step 4 of the build order.
 
 **Checks.** 11,425 checks and 160 cases pass on the sanitized gcc build, plain gcc and clang. gcc's analyzer is clean on the runtime and the transpiler files touched. valgrind finds no error and no lost memory in the tests and the random programs, compiled and run. All 41 planted faults were caught, 4 of them after tests were added (a UUID's bit layout, the second bound's slot, a decimal second bound, and a property beside a random number) and one only by the sanitized build, as a leak. 5,984 single-bit flips of a program full of random values gave no crash, and every file the loader accepted reversed and compiled again. The tests of the values themselves check ranges, forms and spread, with margins a fair source misses less than once in 10^15 runs; they cannot show that the values are unpredictable, which rests on the system's source.
 
+435. TLS, FIRST PART: THE TLS KIT AND ENCRYPTED POSTGRESQL
+
+Asked for: "Yes you can fetch it", for Mbed TLS, the dependency approved for step 5 of the build order.
+
+**What step 5 holds, and what this part is.** Step 5 is three things that all rest on TLS: encrypted PostgreSQL connections, HTTPS serving, and `request` to other servers. This entry is the library, the tls kit and the first of the three. HTTPS serving and `request` follow as their own parts, since each brings its own statements, tests and work on the event loop.
+
+**Built.**
+
+- Mbed TLS 3.6.8, in `third_party/mbedtls`: the release's `library` and `include` folders and its license, unchanged. The archive came from the project's GitHub releases, and both folders were compared file for file with the tag `v3.6.8`. 3.6 is the long-term support line; the 4.x line moves its cryptography into a second project and changes the interface.
+- The tls kit, `libfestkit_tls.a`: a client's side of TLS 1.2 and 1.3 over a connection another kit has opened, with the server's certificate checked against a file of authorities or the system's list.
+- PostgreSQL connections encrypted through it, with `sslmode` and `sslrootcert` read from the connection string.
+- `festina doctor` reports the list of trusted authorities it finds.
+
+**How it is built.** `scripts/test.sh` compiles Mbed TLS once for each compiler, with its default configuration, and keeps the objects in `build/mbedtls`; the tls kit's library carries them, as the sqlite kit carries SQLite's. Kits don't call each other: the tls kit hands `libfestrt` a table of four functions, `FestTls`, when compiled code calls `festkit_tls_use`, and the postgres kit asks `libfestrt` for it. A program built without the kit gets none, and says `this needs the tls kit, which this program was built without.` where it needs encryption. A program with `connect to postgres` always carries the kit (3.27), which adds about a megabyte to its executable. Mbed TLS draws its random bytes from `festrt_random_bytes`. The handshake runs with the check's result read afterwards, not enforced inside it, so the failure can say which thing was wrong: the authority, the dates or the host.
+
+**Readings I took, for the owner to confirm.**
+
+- With no `sslmode`, a server elsewhere must be encrypted and is checked in full, authority, dates and host. A server on this machine is encrypted when it offers to be and is not checked, since a local server's certificate is usually one it made for itself; naming `sslrootcert` makes it checked in full, and required.
+- An explicit `sslmode` is honored as PostgreSQL's own client reads it, including the weaker ones: `require` encrypts without checking the certificate, unless `sslrootcert` is given, and `prefer` and `allow` encrypt when the server offers. The words are in the connection string for anyone to see, and a managed database's instructions often give them.
+- `--allow-unencrypted-postgres` lets a connection to a server elsewhere go on when the server offers no encryption, or with `sslmode=disable`. When the server does offer it, the connection is still encrypted and still checked.
+- `sslmode=disable` to a server elsewhere, without the flag, fails with its own message, `sslmode=disable leaves the connection to db.example.com unencrypted; run with --allow-unencrypted-postgres to allow that.`, since "does not offer" would not be true of it.
+- `sslrootcert=system` means the system's list and goes only with `verify-full`, as in PostgreSQL 16.
+- The system's list is the PEM file Linux distributions keep, looked for in five places, or the file `SSL_CERT_FILE` names, the variable most programs that check certificates honor. That variable can redirect what a program trusts, like any setting in its environment.
+- A file of authorities with one unreadable certificate in it is refused whole. The system's list is taken with whatever in it can be read, since such lists carry certificates of kinds one library or another doesn't know.
+- On a local socket the connection is never encrypted and `sslmode` is ignored, as in PostgreSQL's own client.
+
+**Not built.**
+
+- HTTPS serving and `request`, the rest of step 5.
+- The macOS Keychain and the Windows certificate store. Only the Linux file is read.
+- A time limit: a server that stops answering during the handshake, or after it, holds the program. The pool's work on the event loop is where limits belong (todo.md).
+- A smaller configuration of Mbed TLS. The default one is used whole.
+- SCRAM with channel binding, which would tie the sign-in to the encrypted connection.
+
+**Changed on the way.** The messages of #433 that said Festina "can't make" an encrypted connection "yet" are gone. A leftover was fixed in the postgres kit: after an address that refused and one that answered, the first's "connection refused" could outlive the connection when nothing after it set a reason.
+
+**Checks.** 12,062 checks and 160 cases pass on the sanitized gcc build, plain gcc and clang. The tests run a TLS server of their own, with Mbed TLS and certificates they make themselves: an authority, a second authority, a server's certificate for `localhost` and `127.0.0.1`, an expired one and one not yet valid. The tests' PostgreSQL server is started with that certificate, so every query test now runs encrypted, and a compiled program was checked to be encrypted by asking the server. gcc's analyzer is clean on both kits. valgrind finds no error and no lost memory in the tests and in a compiled program that connects encrypted. Of 26 planted faults, 25 were caught, 4 of them after tests were added (trust in the system's list, a server's goodbye, a half-readable file of authorities, an empty `SSL_CERT_FILE`) and one only by the sanitized build; the last changes nothing in this release of Mbed TLS. FNB is unchanged, so no bytes were flipped. What no test does: connect to a real server on the internet, since the tests run without a network.
+
 ## Questions settled while the specification was drafted
 
 Every question raised during drafting, by topic, with where its answer lives in specification.md.

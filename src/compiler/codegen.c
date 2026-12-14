@@ -1876,6 +1876,8 @@ static void compile_connect_sqlite(CompilerContext *ctx, const FnbInstruction *i
         path = text_data(ctx, slot_of(ctx, operand), &length);
     }
     if (instruction->opcode == OP_CONNECT_POSTGRES) {
+        /* The connection may be encrypted, which is the tls kit's work. */
+        call(ctx, "festkit_tls_use", nothing(ctx), NULL, 0);
         CALL(ctx, "festkit_postgres_connect", nothing(ctx), path, length,
              integer(ctx, fnb_operand(instruction, 1)), location(ctx));
         return;

@@ -28,6 +28,7 @@
 #include "festkit_json.h"
 #include "festkit_postgres.h"
 #include "festkit_sqlite.h"
+#include "festkit_tls.h"
 #include "festrt.h"
 #include "fnb.h"
 #include "phase2.h"
@@ -72,7 +73,7 @@
     F(festrt_changed_rows) F(festkit_sqlite_connect) F(festrt_disconnect)                \
     F(festrt_query_begin) F(festrt_query_sql) F(festrt_query_text)                       \
     F(festrt_query_integer) F(festrt_query_decimal) F(festrt_query_boolean)              \
-    F(festrt_query_run) F(festkit_postgres_connect) F(festrt_catch) F(festrt_failing) F(festrt_take_failure)       \
+    F(festrt_query_run) F(festkit_postgres_connect) F(festkit_tls_use) F(festrt_catch) F(festrt_failing) F(festrt_take_failure)       \
     F(festrt_unlock_own) F(festrt_on_error) F(festrt_uncaught) F(festrt_error_text)      \
     F(festrt_wait_failed)
 
@@ -416,7 +417,7 @@ static char *write_object(const FnbProgram *program, const size_t *lines, const 
     return error;
 }
 
-#define KIT_COUNT 4 /* the kits that are built: http, json, sqlite and postgres */
+#define KIT_COUNT 5 /* the kits that are built: http, json, sqlite, postgres and tls */
 
 /* Runs `cc` to link the object and the runtime into `output`. Returns
  * false when the linker could not be started or did not succeed. */
@@ -469,14 +470,17 @@ bool compile_executable(const FnbProgram *program, const size_t *lines, const ch
     /* The kits a program uses are worked out from its instructions
      * (specification.md 3.27): the http kit when it has any of its
      * family, and the json kit when it writes a group as text. */
-    static const char *const names[KIT_COUNT] = {"http", "json", "sqlite", "postgres"};
+    static const char *const names[KIT_COUNT] = {"http", "json", "sqlite", "postgres", "tls"};
     static char paths[KIT_COUNT][PATH_MAX + 32];
-    bool needed[KIT_COUNT] = {false, false, false, false};
+    bool needed[KIT_COUNT] = {false, false, false, false, false};
     for (size_t i = 0; i < program->instruction_count; i++) {
         unsigned opcode = fnb_instruction(program, i).opcode;
         needed[0] = needed[0] || (opcode >> 8) == (OP_OPEN_PORT >> 8);
         needed[2] = needed[2] || opcode == OP_CONNECT_SQLITE;
         needed[3] = needed[3] || opcode == OP_CONNECT_POSTGRES;
+        /* Whether a PostgreSQL connection is encrypted is known only while
+         * running, so the tls kit comes with every one (3.27). */
+        needed[4] = needed[4] || opcode == OP_CONNECT_POSTGRES;
         needed[1] = needed[1] || opcode == OP_PRINT_GROUP || opcode == OP_PRINT_THING ||
                     opcode == OP_RESPOND_THING || opcode == OP_RESPOND_GROUP ||
                     (opcode & 0xFFF0) == OP_GET_PROPERTY ||
@@ -655,5 +659,18 @@ bool run_doctor(void)
              runtime ? library : folder[0] != '\0' ? folder : "an unknown folder");
     report(runtime, found,
            "Put libfestrt.a, which the build makes, in the same folder as festina.");
+    /* Only a connection whose certificate is checked needs the list. */
+    const char *roots = festkit_tls_system_roots();
+    bool listed = roots != NULL && access(roots, R_OK) == 0;
+    char trusted[PATH_MAX + 96];
+    snprintf(trusted, sizeof trusted,
+             listed ? "trusted certificate authorities found: %s (needed by encrypted "
+                      "connections)"
+                    : "no list of trusted certificate authorities (needed only by encrypted "
+                      "connections)%s",
+             listed ? roots : "");
+    report(listed, trusted,
+           "Install your system's CA certificates (ca-certificates on Debian, Ubuntu and "
+           "Fedora), or set SSL_CERT_FILE to a PEM file of the authorities to trust.");
     return healthy;
 }

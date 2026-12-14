@@ -21,5 +21,7 @@ no rows
 query failed: relation "case_userz" does not exist.
 query failed: a query runs one statement, and this SQL has more than one.
 [{"kept":4}]
+[{"ssl":true}]
 [{"kept":4}]
+[{"ssl":false}]
 no database is connected: "connect" comes before a query.

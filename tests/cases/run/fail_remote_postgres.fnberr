@@ -1,1 +1,1 @@
-fail_remote_postgres.fnb, instruction 1: db.example.com needs an encrypted connection, which Festina can't make yet; run with --allow-unencrypted-postgres to connect without one.
+fail_remote_postgres.fnb, instruction 1: sslmode=disable leaves the connection to db.example.com unencrypted; run with --allow-unencrypted-postgres to allow that.

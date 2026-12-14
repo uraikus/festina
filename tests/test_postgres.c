@@ -3,15 +3,20 @@
  * (scripts/test.sh starts one), connecting and queries. */
 #define _POSIX_C_SOURCE 200809L
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include "check.h"
 #include "festkit_json.h"
 #include "festkit_postgres.h"
+#include "festkit_tls.h"
 #include "festrt.h"
 
 static const char *hex_of(const uint8_t *bytes, size_t length)
@@ -390,6 +395,366 @@ static void binds_untyped(const char *unused)
     festrt_query_run(NULL, NULL, 0);
 }
 
+/* ---- Encryption (specification.md 3.18) ---- */
+
+/* What a connection string asks for, by where its server is and whether
+ * the program may go without encryption elsewhere. */
+static void asks(const char *string, bool open, int wanted, int check, const char *roots)
+{
+    FestPostgresTarget target;
+    FestPostgresEncryption encryption;
+    const char *problem = NULL;
+    CHECK(festkit_postgres_parse(string, strlen(string), &target, &problem));
+    if (target.host == NULL) {
+        return;
+    }
+    CHECK(festkit_postgres_encryption(&target, open, &encryption, &problem));
+    if (encryption.wanted != wanted || encryption.check != check) {
+        fprintf(stderr, "    %s: wanted %d, check %d\n", string, encryption.wanted,
+                encryption.check);
+    }
+    CHECK(encryption.wanted == wanted && encryption.check == check);
+    CHECK((encryption.roots == NULL) == (roots == NULL));
+    CHECK_STR(encryption.roots != NULL ? encryption.roots : "", roots != NULL ? roots : "");
+    festkit_postgres_target_free(&target);
+}
+
+static void modes(void)
+{
+    enum { NEVER, OFFERED, ALWAYS };
+    setenv("USER", "me", 1);
+    /* With nothing said: a server on this machine encrypts when it offers
+     * to, unchecked; one elsewhere must, and is checked in full, unless
+     * the program may go without, and even then is checked when it does. */
+    asks("postgres://localhost/app", false, OFFERED, FESTRT_TLS_UNCHECKED, NULL);
+    asks("postgres://127.0.0.1/app", true, OFFERED, FESTRT_TLS_UNCHECKED, NULL);
+    asks("postgres://[::1]/app", false, OFFERED, FESTRT_TLS_UNCHECKED, NULL);
+    asks("postgres://db.example.com/app", false, ALWAYS, FESTRT_TLS_HOST, NULL);
+    asks("postgres://db.example.com/app", true, OFFERED, FESTRT_TLS_HOST, NULL);
+    /* Authorities named: checked in full, wherever the server is. */
+    asks("postgres://localhost/app?sslrootcert=/ca.pem", false, ALWAYS, FESTRT_TLS_HOST,
+         "/ca.pem");
+    asks("postgres://db.example.com/app?sslrootcert=/ca.pem", false, ALWAYS, FESTRT_TLS_HOST,
+         "/ca.pem");
+    asks("host=db.example.com sslrootcert=/ca.pem", true, OFFERED, FESTRT_TLS_HOST, "/ca.pem");
+    asks("postgres://localhost/app?sslrootcert=system", false, ALWAYS, FESTRT_TLS_HOST, NULL);
+    asks("postgres://db.example.com/app?sslrootcert=system", true, ALWAYS, FESTRT_TLS_HOST, NULL);
+    asks("postgres://db.example.com/app?sslrootcert=system&sslmode=verify-full", true, ALWAYS,
+         FESTRT_TLS_HOST, NULL);
+    /* The modes, as PostgreSQL's own client reads them. */
+    static const char *const hosts[] = {"localhost", "db.example.com"};
+    for (size_t i = 0; i < 2; i++) {
+        for (int open = 0; open < 2; open++) {
+            char string[200];
+#define ASKS(words, wanted, check, roots)                                                \
+    snprintf(string, sizeof string, "host=%s " words, hosts[i]);                         \
+    asks(string, open != 0, wanted, check, roots)
+            ASKS("sslmode=disable", NEVER, FESTRT_TLS_UNCHECKED, NULL);
+            ASKS("sslmode=allow", OFFERED, FESTRT_TLS_UNCHECKED, NULL);
+            ASKS("sslmode=prefer", OFFERED, FESTRT_TLS_UNCHECKED, NULL);
+            ASKS("sslmode=prefer sslrootcert=/ca.pem", OFFERED, FESTRT_TLS_UNCHECKED, "/ca.pem");
+            ASKS("sslmode=require", ALWAYS, FESTRT_TLS_UNCHECKED, NULL);
+            ASKS("sslmode=require sslrootcert=/ca.pem", ALWAYS, FESTRT_TLS_AUTHORITY, "/ca.pem");
+            ASKS("sslmode=verify-ca", ALWAYS, FESTRT_TLS_AUTHORITY, NULL);
+            ASKS("sslmode=verify-ca sslrootcert=/ca.pem", ALWAYS, FESTRT_TLS_AUTHORITY,
+                 "/ca.pem");
+            ASKS("sslmode=verify-full", ALWAYS, FESTRT_TLS_HOST, NULL);
+            ASKS("sslmode=verify-full sslrootcert=/ca.pem", ALWAYS, FESTRT_TLS_HOST, "/ca.pem");
+#undef ASKS
+        }
+    }
+    /* A local socket has no encryption, whatever the string says. */
+    asks("host=/tmp sslmode=verify-full sslrootcert=/ca.pem", false, NEVER, FESTRT_TLS_UNCHECKED,
+         "/ca.pem");
+    asks("postgres:///app", false, NEVER, FESTRT_TLS_UNCHECKED, NULL);
+}
+
+/* A server of the test's own that is asked for encryption and answers
+ * with one byte, `answer`, then reads until the client goes. It takes
+ * connections until it is stopped. */
+static pid_t pretender = -1;
+static int pretender_port = 0;
+
+static void pretend(char answer)
+{
+    struct sockaddr_in address;
+    socklen_t length = sizeof address;
+    int listener = socket(AF_INET, SOCK_STREAM, 0);
+    memset(&address, 0, sizeof address);
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    CHECK(listener >= 0 && bind(listener, (struct sockaddr *)&address, sizeof address) == 0 &&
+          listen(listener, 8) == 0 &&
+          getsockname(listener, (struct sockaddr *)&address, &length) == 0);
+    pretender_port = ntohs(address.sin_port);
+    fflush(NULL);
+    pretender = fork();
+    if (pretender == 0) {
+        for (;;) {
+            char bytes[64];
+            int client = accept(listener, NULL, NULL);
+            if (client < 0) {
+                _exit(1);
+            }
+            if (recv(client, bytes, 8, MSG_WAITALL) == 8) {
+                (void)send(client, &answer, 1, MSG_NOSIGNAL);
+                (void)recv(client, bytes, sizeof bytes, 0);
+            }
+            close(client);
+        }
+    }
+    close(listener);
+}
+
+static void pretend_no_more(void)
+{
+    int status = 0;
+    kill(pretender, SIGKILL);
+    waitpid(pretender, &status, 0);
+}
+
+/* Connects to the pretender as `words` say, with %d for its port. */
+static void connects_pretender(const char *words)
+{
+    char string[400];
+    snprintf(string, sizeof string, words, pretender_port);
+    connects(string);
+}
+
+/* A server that offers no encryption, and one that is no PostgreSQL. */
+static void unoffered(void)
+{
+    char program[] = "app", flag[] = "--allow-unencrypted-postgres";
+    char *with[] = {program, flag, NULL};
+    festkit_tls_use();
+    pretend('N');
+    /* On this machine the connection goes on in the clear, which this
+     * server then ends; asked for, encryption is not done without. */
+    stops(connects_pretender, "postgres://u:p@127.0.0.1:%d/app",
+          "can't connect to PostgreSQL at 127.0.0.1: the server closed the connection.");
+    stops(connects_pretender, "postgres://u:p@127.0.0.1:%d/app?sslmode=prefer",
+          "can't connect to PostgreSQL at 127.0.0.1: the server closed the connection.");
+    stops(connects_pretender, "postgres://u:p@127.0.0.1:%d/app?sslmode=require",
+          "can't connect to PostgreSQL at 127.0.0.1: the server doesn't offer an encrypted "
+          "connection, which sslmode=require asks for.");
+    stops(connects_pretender, "postgres://u:p@127.0.0.1:%d/app?sslmode=verify-full",
+          "can't connect to PostgreSQL at 127.0.0.1: the server doesn't offer an encrypted "
+          "connection, which sslmode=verify-full asks for.");
+    stops(connects_pretender, "postgres://u:p@127.0.0.1:%d/app?sslrootcert=/ca.pem",
+          "can't connect to PostgreSQL at 127.0.0.1: the server doesn't offer an encrypted "
+          "connection, which sslrootcert asks for.");
+    /* Elsewhere, only a program started to allow it goes on. */
+    stops(connects_pretender, "postgres://u:p@0.0.0.0:%d/app",
+          "0.0.0.0 does not offer an encrypted connection; run with "
+          "--allow-unencrypted-postgres to connect without one.");
+    stops(connects_pretender, "postgres://u:p@0.0.0.0:%d/app?sslmode=prefer",
+          "0.0.0.0 does not offer an encrypted connection; run with "
+          "--allow-unencrypted-postgres to connect without one.");
+    festrt_set_arguments(2, with);
+    stops(connects_pretender, "postgres://u:p@0.0.0.0:%d/app",
+          "can't connect to PostgreSQL at 0.0.0.0: the server closed the connection.");
+    stops(connects_pretender, "postgres://u:p@0.0.0.0:%d/app?sslmode=allow",
+          "can't connect to PostgreSQL at 0.0.0.0: the server closed the connection.");
+    stops(connects_pretender, "postgres://u:p@0.0.0.0:%d/app?sslmode=require",
+          "can't connect to PostgreSQL at 0.0.0.0: the server doesn't offer an encrypted "
+          "connection, which sslmode=require asks for.");
+    stops(connects_pretender, "postgres://u:p@0.0.0.0:%d/app?sslrootcert=system",
+          "can't connect to PostgreSQL at 0.0.0.0: the server doesn't offer an encrypted "
+          "connection, which sslrootcert asks for.");
+    festrt_set_arguments(0, NULL);
+    /* A program built without the tls kit says so where encryption is
+     * needed. */
+    festrt_tls_set(NULL);
+    stops(connects_pretender, "postgres://u:p@127.0.0.1:%d/app?sslmode=require",
+          "this needs the tls kit, which this program was built without.");
+    stops(connects_pretender, "postgres://u:p@0.0.0.0:%d/app",
+          "this needs the tls kit, which this program was built without.");
+    stops(connects_pretender, "postgres://u:p@0.0.0.0:%d/app?sslmode=prefer",
+          "this needs the tls kit, which this program was built without.");
+    festkit_tls_use();
+    pretend_no_more();
+
+    pretend('E'); /* what a server from before encryption answers with */
+    stops(connects_pretender, "postgres://u:p@127.0.0.1:%d/app",
+          "can't connect to PostgreSQL at 127.0.0.1: the server answered with what is no "
+          "PostgreSQL.");
+    pretend_no_more();
+    pretend('S'); /* says yes, and then speaks no TLS */
+    {
+        FestText kept = {NULL, 0, 0};
+        int64_t line = -1;
+        festrt_catch(NULL, true);
+        connects_pretender("postgres://u:p@127.0.0.1:%d/app");
+        festrt_catch(NULL, false);
+        CHECK(festrt_take_failure(&kept, &line));
+        festrt_append_text(&kept, "", 1);
+        static const char start[] = "can't connect to PostgreSQL at 127.0.0.1: the encrypted "
+                                    "connection couldn't be set up (";
+        CHECK(kept.data != NULL && strncmp(kept.data, start, sizeof start - 1) == 0);
+        festrt_text_free(&kept);
+    }
+    pretend_no_more();
+}
+
+/* The tests' server, with words after its address; {certs} stands for the
+ * folder of the tests' certificates and {host} for the host. */
+static const char *host_now = "127.0.0.1";
+
+static void connects_with(const char *words)
+{
+    char string[1200], filled[1200];
+    const char *at = strrchr(server, '@');
+    const char *port = at != NULL ? strrchr(at, ':') : NULL;
+    const char *certs = getenv("FESTINA_TEST_CERTS");
+    snprintf(string, sizeof string, "postgres://festina:secret@%s:%d/postgres%s", host_now,
+             port != NULL ? atoi(port + 1) : 0, words);
+    const char *mark = strstr(string, "{certs}");
+    if (mark != NULL) {
+        snprintf(filled, sizeof filled, "%.*s%s%s", (int)(mark - string), string,
+                 certs != NULL ? certs : "", mark + 7);
+        connects(filled);
+    } else {
+        connects(string);
+    }
+}
+
+static void is_encrypted(bool expected)
+{
+    query_is("select ssl from pg_stat_ssl where pid = pg_backend_pid()",
+             expected ? "[{\"ssl\":true}]" : "[{\"ssl\":false}]");
+}
+
+static void encrypts(void)
+{
+    static const char *const untrusted =
+        "can't connect to PostgreSQL at 127.0.0.1: its certificate isn't signed by an "
+        "authority this machine trusts.";
+    char program[] = "app", flag[] = "--allow-unencrypted-postgres";
+    char *with[] = {program, flag, NULL};
+    char expected[900];
+    const char *certs = getenv("FESTINA_TEST_CERTS");
+    bool trusts = festkit_tls_system_roots() != NULL;
+    if (certs == NULL) {
+        return;
+    }
+    /* The tests' server offers encryption, so a connection takes it
+     * unless told not to; what was sent and read above went encrypted. */
+    host_now = "127.0.0.1";
+    connects(server);
+    is_encrypted(true);
+    connects_with("?sslmode=disable");
+    is_encrypted(false);
+    connects_with("?sslmode=allow");
+    is_encrypted(true);
+    connects_with("?sslmode=prefer");
+    is_encrypted(true);
+    connects_with("?sslmode=require");
+    is_encrypted(true);
+    /* Checked against the tests' authority, by address and by name. */
+    connects_with("?sslrootcert={certs}/ca.pem");
+    is_encrypted(true);
+    connects_with("?sslmode=verify-full&sslrootcert={certs}/ca.pem");
+    is_encrypted(true);
+    connects_with("?sslmode=verify-ca&sslrootcert={certs}/ca.pem");
+    is_encrypted(true);
+    connects_with("?sslmode=require&sslrootcert={certs}/ca.pem");
+    is_encrypted(true);
+    host_now = "localhost";
+    connects_with("?sslmode=verify-full&sslrootcert={certs}/ca.pem");
+    is_encrypted(true);
+    host_now = "127.0.0.1";
+    /* Everything still works encrypted and checked: values, rows, failures. */
+    run("create temporary table festina_sealed (n bigint, t text)");
+    festrt_query_begin(false);
+    sql("insert into festina_sealed select n, repeat(");
+    festrt_query_text("x", 1);
+    sql(", 2000) from generate_series(1, 3000) as n");
+    festrt_query_run(NULL, NULL, 0);
+    CHECK(festrt_changed_rows(NULL) == 3000);
+    query_is("select count(*) as rows, sum(length(t)) as letters from festina_sealed",
+             "[{\"rows\":3000,\"letters\":6000000}]");
+    {
+        FestGroup rows = {NULL, 0, 0, 0, 0};
+        festrt_group_assign(&rows, 6);
+        festrt_query_begin(false);
+        sql("select n, t from festina_sealed order by n");
+        festrt_query_run(NULL, &rows, 0);
+        CHECK(festrt_group_count(&rows) == 3000);
+        festrt_group_free(&rows);
+    }
+    stops(connects_with, "?sslmode=verify-full&sslrootcert={certs}/ca.pem&dbname=none",
+          "can't connect to PostgreSQL at 127.0.0.1: database \"none\" does not exist.");
+
+    /* Certificates that are turned down. */
+    if (trusts) {
+        stops(connects_with, "?sslmode=verify-full", untrusted);
+        stops(connects_with, "?sslmode=verify-ca", untrusted);
+        stops(connects_with, "?sslrootcert=system", untrusted);
+    }
+    stops(connects_with, "?sslrootcert={certs}/other-ca.pem",
+          "can't connect to PostgreSQL at 127.0.0.1: its certificate isn't signed by an "
+          "authority in the sslrootcert file.");
+    stops(connects_with, "?sslmode=require&sslrootcert={certs}/other-ca.pem",
+          "can't connect to PostgreSQL at 127.0.0.1: its certificate isn't signed by an "
+          "authority in the sslrootcert file.");
+    snprintf(expected, sizeof expected,
+             "can't connect to PostgreSQL at 127.0.0.1: can't read the certificates in "
+             "%s/none.pem.",
+             certs);
+    stops(connects_with, "?sslrootcert={certs}/none.pem", expected);
+
+    /* Reached by an address its certificate doesn't name: a server
+     * elsewhere, which is checked in full without a word. */
+    host_now = "0.0.0.0";
+    if (trusts) {
+        stops(connects_with, "",
+              "can't connect to PostgreSQL at 0.0.0.0: its certificate isn't signed by an "
+              "authority this machine trusts.");
+    }
+    stops(connects_with, "?sslrootcert={certs}/ca.pem",
+          "can't connect to PostgreSQL at 0.0.0.0: its certificate is for another host.");
+    stops(connects_with, "?sslmode=verify-full&sslrootcert={certs}/ca.pem",
+          "can't connect to PostgreSQL at 0.0.0.0: its certificate is for another host.");
+    stops(connects_with, "?sslmode=disable",
+          "sslmode=disable leaves the connection to 0.0.0.0 unencrypted; run with "
+          "--allow-unencrypted-postgres to allow that.");
+    /* Encrypted, it needs no leave to be elsewhere. */
+    connects_with("?sslmode=verify-ca&sslrootcert={certs}/ca.pem");
+    is_encrypted(true);
+    connects_with("?sslmode=require");
+    is_encrypted(true);
+    /* A program started to allow it goes without encryption when told
+     * to, and is still checked when the server offers it. */
+    festrt_set_arguments(2, with);
+    connects_with("?sslmode=disable");
+    is_encrypted(false);
+    query_is("select 2 as n", "[{\"n\":2}]");
+    stops(connects_with, "?sslrootcert={certs}/ca.pem",
+          "can't connect to PostgreSQL at 0.0.0.0: its certificate is for another host.");
+    festrt_set_arguments(0, NULL);
+    host_now = "127.0.0.1";
+
+    /* A local socket is never encrypted, and takes the words in silence. */
+    const char *socket_string = getenv("FESTINA_TEST_POSTGRES_SOCKET");
+    if (socket_string != NULL) {
+        char string[900];
+        snprintf(string, sizeof string, "%s sslmode=verify-full", socket_string);
+        connects(string);
+        is_encrypted(false);
+    }
+
+    /* Built without the tls kit, a program still reaches a server on this
+     * machine, in the clear. */
+    festrt_tls_set(NULL);
+    connects(server);
+    is_encrypted(false);
+    stops(connects_with, "?sslmode=require",
+          "this needs the tls kit, which this program was built without.");
+    festkit_tls_use();
+    connects(server);
+    is_encrypted(true);
+}
+
 static void with_server(void)
 {
     char message[600];
@@ -564,34 +929,13 @@ static void with_server(void)
           "can't connect to PostgreSQL at 127.0.0.1: database "
           "\"no_such_database\" does not "
           "exist.");
-    stops(connects_as, "postgres://festina:secret@127.0.0.1:%d/postgres?sslmode=verify-full",
-          "can't connect to PostgreSQL at 127.0.0.1: sslmode=verify-full needs "
-          "an encrypted "
-          "connection, which Festina can't make yet.");
     /* After a connect that failed there is no connection. */
     snprintf(message, sizeof message, "%s",
              "no database is connected: \"connect\" comes before "
              "a query.");
     stops(run, "select 1", message);
 
-    /* A server that isn't on this machine is reached only when the
-     * program was started with the flag that allows it in the clear. */
-    {
-        char program[] = "app", flag[] = "--allow-unencrypted-postgres";
-        char *with[] = {program, flag, NULL};
-        stops(connects_as, "postgres://festina:secret@0.0.0.0:%d/postgres",
-              "0.0.0.0 needs an encrypted connection, which Festina can't make "
-              "yet; run with "
-              "--allow-unencrypted-postgres to connect without one.");
-        festrt_set_arguments(2, with);
-        connects_as("postgres://festina:secret@0.0.0.0:%d/postgres");
-        query_is("select 2 as n", "[{\"n\":2}]");
-        stops(connects_as, "postgres://festina:secret@0.0.0.0:%d/postgres?sslmode=require",
-              "can't connect to PostgreSQL at 0.0.0.0: sslmode=require needs an "
-              "encrypted "
-              "connection, which Festina can't make yet.");
-        festrt_set_arguments(0, NULL);
-    }
+    encrypts();
     connects(server);
     run("drop table festina_people");
     festrt_disconnect();
@@ -626,29 +970,33 @@ void test_postgres(void)
           "can't connect to PostgreSQL: the connection string is neither a "
           "postgres:// address "
           "nor words such as host=localhost dbname=app.");
-    stops(connects, "postgres://db.example.com/app",
-          "db.example.com needs an encrypted connection, which Festina can't "
-          "make yet; run with "
-          "--allow-unencrypted-postgres to connect without one.");
-    stops(connects, "postgres://localhost/app?sslmode=require",
-          "can't connect to PostgreSQL at localhost: sslmode=require needs an "
-          "encrypted "
-          "connection, which Festina can't make yet.");
+    stops(connects, "postgres://db.example.com/app?sslmode=disable",
+          "sslmode=disable leaves the connection to db.example.com unencrypted; run with "
+          "--allow-unencrypted-postgres to allow that.");
+    stops(connects, "postgres://localhost:1/app?sslmode=require",
+          "can't connect to PostgreSQL at localhost: connection refused.");
+    stops(connects, "postgres://127.0.0.1:1/app?sslmode=sometimes",
+          "can't connect to PostgreSQL at 127.0.0.1: sslmode=sometimes is no mode; the modes "
+          "are disable, allow, prefer, require, verify-ca and verify-full.");
+    stops(connects, "postgres://127.0.0.1:1/app?sslmode=require&sslrootcert=system",
+          "can't connect to PostgreSQL at 127.0.0.1: sslrootcert=system goes with "
+          "sslmode=verify-full.");
     {
         char program[] = "--allow-unencrypted-postgres", other[] = "--allow",
              flag[] = "--allow-unencrypted-postgres";
         char *without[] = {program, other, NULL};
         char *with[] = {program, other, flag, NULL};
         festrt_set_arguments(2, without); /* the program's own name is no flag */
-        stops(connects, "postgres://0.0.0.0:1/app",
-              "0.0.0.0 needs an encrypted connection, which Festina can't make "
-              "yet; run with "
-              "--allow-unencrypted-postgres to connect without one.");
+        stops(connects, "postgres://0.0.0.0:1/app?sslmode=disable",
+              "sslmode=disable leaves the connection to 0.0.0.0 unencrypted; run with "
+              "--allow-unencrypted-postgres to allow that.");
         festrt_set_arguments(3, with);
-        stops(connects, "postgres://0.0.0.0:1/app",
+        stops(connects, "postgres://0.0.0.0:1/app?sslmode=disable",
               "can't connect to PostgreSQL at 0.0.0.0: connection refused.");
         festrt_set_arguments(0, NULL);
     }
+    modes();
+    unoffered();
     server = getenv("FESTINA_TEST_POSTGRES");
     if (server != NULL && server[0] != '\0') {
         with_server();
