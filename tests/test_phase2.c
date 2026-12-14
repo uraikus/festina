@@ -387,7 +387,8 @@ static void line_errors(void)
 
 static void not_built_yet(void)
 {
-    fails("connect to postgres app\n", 1, "\"connect to postgres\" can't be compiled yet.");
+    fails("connect to mysql app\n", 1,
+          "\"connect to\" needs \"sqlite\" or \"postgres\" and then where the database is.");
 }
 
 static void mapped_lines(void)

@@ -1956,6 +1956,94 @@ struct FestContext {
 /* Only the thread that runs the program touches any of these. */
 static int64_t changed_rows_alone = 0; /* the count of a program with no contexts */
 
+/* ---- Databases (specification.md 3.18) ---- */
+
+static const FestDatabase *database = NULL;
+
+void festrt_database_set(const FestDatabase *connected)
+{
+    const FestDatabase *before = database;
+    database = connected;
+    if (before != NULL && before != connected && before->disconnect != NULL) {
+        before->disconnect();
+    }
+}
+
+void festrt_disconnect(void)
+{
+    festrt_database_set(NULL);
+}
+
+void festrt_query_begin(bool unsafe)
+{
+    if (database != NULL) {
+        database->begin(unsafe);
+    }
+}
+
+void festrt_query_sql(const char *data, uint64_t length)
+{
+    if (database != NULL) {
+        database->sql(data, length);
+    }
+}
+
+void festrt_query_text(const char *data, uint64_t length)
+{
+    if (database != NULL) {
+        database->text(data, length);
+    }
+}
+
+void festrt_query_integer(int64_t value)
+{
+    if (database != NULL) {
+        database->integer(value);
+    }
+}
+
+void festrt_query_decimal(double value)
+{
+    if (database != NULL) {
+        database->decimal(value);
+    }
+}
+
+void festrt_query_boolean(bool value)
+{
+    if (database != NULL) {
+        database->boolean(value);
+    }
+}
+
+void festrt_query_run(FestContext *context, FestGroup *rows, uint32_t location)
+{
+    if (database == NULL) {
+        fail(location, "no database is connected: \"connect\" comes before a query.");
+        return;
+    }
+    database->run(context, rows, location);
+}
+
+static int argument_count = 0;
+static char **argument_list = NULL;
+
+void festrt_set_arguments(int count, char **arguments)
+{
+    argument_count = count;
+    argument_list = arguments;
+}
+
+bool festrt_has_argument(const char *flag)
+{
+    for (int i = 1; i < argument_count; i++) {
+        if (argument_list[i] != NULL && strcmp(argument_list[i], flag) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static void context_catches(FestContext *context, bool on)
 {
     context->catching = on;

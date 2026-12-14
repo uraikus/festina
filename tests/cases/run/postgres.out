@@ -1,0 +1,25 @@
+0
+2
+[{"id":1,"name":"O'Brien","score":2.5,"active":true,"joined":"2024-05-06"},{"id":2,"name":"x'); drop table case_users; --","score":10,"active":false,"note":"costs $5 {each}"},{"id":3,"name":"Zoë","score":7.25,"active":true},{"id":4,"name":"Li","score":0.5,"active":true}]
+0
+O'Brien
+x'); drop table case_users; --
+Zoë
+Li
+[{"name":"x'); drop table case_users; --","score":10},{"name":"Zoë","score":7.25}]
+x'); drop table case_users; --
+no note
+2
+0
+[{"total":4,"count":4,"points":20.25}]
+4
+no rows
+[{"id":5,"name":"New"}]
+1
+[{"id":1},{"id":2}]
+1
+query failed: relation "case_userz" does not exist.
+query failed: a query runs one statement, and this SQL has more than one.
+[{"kept":4}]
+[{"kept":4}]
+no database is connected: "connect" comes before a query.

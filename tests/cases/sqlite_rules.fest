@@ -9,7 +9,7 @@ connect to
 connect to mysql app.db
 connect to sqlite
 connect to sqlite $n
-connect to postgres app
+connect to postgres
 query
 unsafe query
 query select $user

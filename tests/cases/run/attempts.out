@@ -16,7 +16,7 @@ can't convert 'Ann' to an integer.
 "home" is a thing, so it can't be read as text or a number. Read it into a slot of its own type first.
 the group has no item 3: it holds 1.
 [5]
-no database is connected: "connect to sqlite" comes before a query.
+no database is connected: "connect" comes before a query.
 can't open the SQLite database at no_such_folder/app.db: unable to open database file.
 query failed: no such table: nowhere.
 []

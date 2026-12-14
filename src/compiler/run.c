@@ -26,6 +26,7 @@
 #include "codegen.h"
 #include "festkit_http.h"
 #include "festkit_json.h"
+#include "festkit_postgres.h"
 #include "festkit_sqlite.h"
 #include "festrt.h"
 #include "fnb.h"
@@ -66,10 +67,10 @@
     F(festrt_thing_set_group) F(festkit_json_get_thing) F(festkit_json_get_group)        \
     F(festkit_json_to_thing) F(festkit_json_to_group) F(festkit_json_from_thing)         \
     F(festkit_json_from_group) F(festkit_http_respond_json)                              \
-    F(festrt_changed_rows) F(festkit_sqlite_connect) F(festkit_sqlite_disconnect)        \
-    F(festkit_sqlite_begin) F(festkit_sqlite_sql) F(festkit_sqlite_text)                 \
-    F(festkit_sqlite_integer) F(festkit_sqlite_decimal) F(festkit_sqlite_boolean)        \
-    F(festkit_sqlite_run) F(festrt_catch) F(festrt_failing) F(festrt_take_failure)       \
+    F(festrt_changed_rows) F(festkit_sqlite_connect) F(festrt_disconnect)                \
+    F(festrt_query_begin) F(festrt_query_sql) F(festrt_query_text)                       \
+    F(festrt_query_integer) F(festrt_query_decimal) F(festrt_query_boolean)              \
+    F(festrt_query_run) F(festkit_postgres_connect) F(festrt_catch) F(festrt_failing) F(festrt_take_failure)       \
     F(festrt_unlock_own) F(festrt_on_error) F(festrt_uncaught) F(festrt_error_text)      \
     F(festrt_wait_failed)
 
@@ -348,10 +349,19 @@ static void add_main(LLVMModuleRef module, const char *file, bool lines)
     unsigned zeroext = LLVMGetEnumAttributeKindForName("zeroext", 7);
     LLVMAddAttributeAtIndex(run, 3, LLVMCreateEnumAttribute(context, zeroext, 0));
 
-    LLVMValueRef main_function = LLVMAddFunction(module, "main", LLVMFunctionType(i32, NULL, 0, 0));
+    /* main hands libfestrt what the program was started with, for flags
+     * such as --allow-unencrypted-postgres (7). */
+    LLVMTypeRef main_parameters[2] = {i32, ptr};
+    LLVMTypeRef main_type = LLVMFunctionType(i32, main_parameters, 2, 0);
+    LLVMValueRef main_function = LLVMAddFunction(module, "main", main_type);
     LLVMBuilderRef builder = LLVMCreateBuilderInContext(context);
     LLVMPositionBuilderAtEnd(builder,
                              LLVMAppendBasicBlockInContext(context, main_function, "entry"));
+    LLVMTypeRef set_type =
+        LLVMFunctionType(LLVMVoidTypeInContext(context), main_parameters, 2, 0);
+    LLVMValueRef set = LLVMAddFunction(module, "festrt_set_arguments", set_type);
+    LLVMValueRef given[2] = {LLVMGetParam(main_function, 0), LLVMGetParam(main_function, 1)};
+    LLVMBuildCall2(builder, set_type, set, given, 2, "");
     LLVMValueRef arguments[3] = {LLVMGetNamedFunction(module, FESTINA_MAIN), name_global,
                                  LLVMConstInt(i1, lines, 0)};
     LLVMValueRef code = LLVMBuildCall2(builder, run_type, run, arguments, 3, "");
@@ -404,7 +414,7 @@ static char *write_object(const FnbProgram *program, const size_t *lines, const 
     return error;
 }
 
-#define KIT_COUNT 3 /* the kits that are built: http, json and sqlite */
+#define KIT_COUNT 4 /* the kits that are built: http, json, sqlite and postgres */
 
 /* Runs `cc` to link the object and the runtime into `output`. Returns
  * false when the linker could not be started or did not succeed. */
@@ -457,13 +467,14 @@ bool compile_executable(const FnbProgram *program, const size_t *lines, const ch
     /* The kits a program uses are worked out from its instructions
      * (specification.md 3.27): the http kit when it has any of its
      * family, and the json kit when it writes a group as text. */
-    static const char *const names[KIT_COUNT] = {"http", "json", "sqlite"};
+    static const char *const names[KIT_COUNT] = {"http", "json", "sqlite", "postgres"};
     static char paths[KIT_COUNT][PATH_MAX + 32];
-    bool needed[KIT_COUNT] = {false, false, false};
+    bool needed[KIT_COUNT] = {false, false, false, false};
     for (size_t i = 0; i < program->instruction_count; i++) {
         unsigned opcode = fnb_instruction(program, i).opcode;
         needed[0] = needed[0] || (opcode >> 8) == (OP_OPEN_PORT >> 8);
-        needed[2] = needed[2] || (opcode >> 8) == (OP_CONNECT_SQLITE >> 8);
+        needed[2] = needed[2] || opcode == OP_CONNECT_SQLITE;
+        needed[3] = needed[3] || opcode == OP_CONNECT_POSTGRES;
         needed[1] = needed[1] || opcode == OP_PRINT_GROUP || opcode == OP_PRINT_THING ||
                     opcode == OP_RESPOND_THING || opcode == OP_RESPOND_GROUP ||
                     (opcode & 0xFFF0) == OP_GET_PROPERTY ||

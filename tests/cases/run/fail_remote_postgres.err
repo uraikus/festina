@@ -1,0 +1,1 @@
+fail_remote_postgres.fest, line 3: db.example.com needs an encrypted connection, which Festina can't make yet; run with --allow-unencrypted-postgres to connect without one.

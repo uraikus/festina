@@ -25,7 +25,9 @@ static Bound *bound = NULL;
 static size_t bound_count = 0, bound_capacity = 0;
 static bool pasting = false; /* an unsafe query: values go into the SQL */
 
-void festkit_sqlite_disconnect(void)
+/* Closes the file; libfestrt calls it when the program disconnects or
+ * connects to something else. */
+static void close_database(void)
 {
     if (database != NULL) {
         sqlite3_close(database);
@@ -33,10 +35,15 @@ void festkit_sqlite_disconnect(void)
     }
 }
 
+void festkit_sqlite_disconnect(void)
+{
+    close_database();
+}
+
 /* What the kit holds is let go when the program ends, however it ends. */
 static void at_exit(void)
 {
-    festkit_sqlite_disconnect();
+    close_database();
     festrt_text_free(&sql);
     free(bound);
     bound = NULL;
@@ -55,7 +62,8 @@ void festkit_sqlite_connect(const char *path, uint64_t length, uint32_t location
 {
     char message[1200];
     const char *problem = NULL;
-    festkit_sqlite_disconnect();
+    festrt_database_set(NULL); /* whatever the program was connected to is closed */
+    close_database();
     let_go_at_exit();
     char *resolved = festrt_resolve_path(path, length, getenv("HOME"), &problem);
     if (resolved == NULL) {
@@ -75,11 +83,16 @@ void festkit_sqlite_connect(const char *path, uint64_t length, uint32_t location
         snprintf(message, sizeof message, "can't open the SQLite database at %.400s: %.600s.",
                  resolved, database != NULL ? sqlite3_errmsg(database) : "out of memory");
         free(resolved);
-        festkit_sqlite_disconnect();
+        close_database();
         festrt_fail(location, message);
         return;
     }
     free(resolved);
+    static const FestDatabase connected = {close_database,        festkit_sqlite_begin,
+                                           festkit_sqlite_sql,    festkit_sqlite_text,
+                                           festkit_sqlite_integer, festkit_sqlite_decimal,
+                                           festkit_sqlite_boolean, festkit_sqlite_run};
+    festrt_database_set(&connected);
 }
 
 void festkit_sqlite_begin(bool unsafe)
@@ -205,8 +218,7 @@ static bool add_row(sqlite3_stmt *statement, FestGroup *rows, uint32_t location)
 void festkit_sqlite_run(FestContext *context, FestGroup *rows, uint32_t location)
 {
     if (database == NULL) {
-        festrt_fail(location, "no database is connected: \"connect to sqlite\" comes before "
-                              "a query.");
+        festrt_fail(location, "no database is connected: \"connect\" comes before a query.");
         return;
     }
     if (sql.length > 1000000000) {

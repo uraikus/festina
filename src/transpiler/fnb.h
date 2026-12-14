@@ -163,6 +163,8 @@ typedef enum {
     OP_RESPOND_FILE = 0x0D19,
     OP_RESPOND_STATUS = 0x0D1A,
     OP_CONNECT_SQLITE = 0x0F01, /* its operand is the path, as text */
+    OP_CONNECT_POSTGRES = 0x0F02, /* the connection string, as text, then how many
+                                     connections the pool may hold */
     OP_DISCONNECT = 0x0F03,
     OP_QUERY = 0x0F11,             /* the SQL as text parts; a slot part is a value */
     OP_QUERY_ROWS = 0x0F12,        /* a group of things, then the parts */

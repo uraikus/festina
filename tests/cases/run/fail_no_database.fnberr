@@ -1,1 +1,1 @@
-fail_no_database.fnb, instruction 1: no database is connected: "connect to sqlite" comes before a query.
+fail_no_database.fnb, instruction 1: no database is connected: "connect" comes before a query.

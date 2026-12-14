@@ -3,7 +3,7 @@ sqlite_rules.fest, line 8: "connect" needs a database, as in "connect to sqlite 
 sqlite_rules.fest, line 9: "connect to" needs "sqlite" or "postgres" and then where the database is.
 sqlite_rules.fest, line 10: "connect to sqlite" needs the path of a database file.
 sqlite_rules.fest, line 11: a database's path is text, but $n is an integer.
-sqlite_rules.fest, line 12: "connect to postgres" can't be transpiled yet.
+sqlite_rules.fest, line 12: "connect to postgres" needs a connection string, as in "connect to postgres postgres://localhost/app".
 sqlite_rules.fest, line 13: "query" needs its SQL after it, on the same line.
 sqlite_rules.fest, line 14: "query" needs its SQL after it, on the same line.
 sqlite_rules.fest, line 15: a query's values are text, numbers and booleans, but $user is a thing.

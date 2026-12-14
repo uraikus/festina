@@ -333,6 +333,27 @@ static void blocks(void)
                       "end\n"));
 }
 
+/* A pool of 10 is the size a line gives when it names none, so that is
+ * how it is written back; text that ends like a pool's size is quoted. */
+static void databases(void)
+{
+    CHECK(round_trips("assign memory 1 as text\n"
+                      "connect to sqlite app.db\n"
+                      "connect to postgres postgres://localhost/app\n"
+                      "connect to postgres get memory 1 as text with 1 connections\n"
+                      "connect to postgres get DATABASE_URL from env with 1000 connections\n"
+                      "connect to postgres 'host=localhost dbname=app' with 20 connections\n"
+                      "connect to postgres 'app with 5 connections'\n"
+                      "connect to postgres 'app with 5 connections' with 7 connections\n"
+                      "disconnect\n"));
+    CHECK_STR(reversed("connect to postgres dbname=app with 10 connections\n"),
+              "connect to postgres dbname=app\n");
+    CHECK_STR(reversed("connect to postgres 'app WITH 5 Connections'\n"),
+              "connect to postgres app WITH 5 Connections with 10 connections\n");
+    CHECK_STR(reversed("connect to postgres 'connections=5'\n"),
+              "connect to postgres connections=5 with 10 connections\n");
+}
+
 static void environment(void)
 {
     const char *source = "assign memory 1 as text\n"
@@ -483,6 +504,7 @@ void test_reverse(void)
     numbers_and_conditions();
     blocks();
     environment();
+    databases();
     text_festl_cannot_write();
     deep_nesting();
     reset();

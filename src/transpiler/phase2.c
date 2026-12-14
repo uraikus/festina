@@ -959,48 +959,84 @@ static bool statement_respond(Phase2 *p)
 
 /* ---- Databases (specification.md 3.18) ---- */
 
-/* `connect to sqlite <path>`: the path is text on one line. */
+/* Where the value of a `connect` ends: before `with <number> connections`
+ * when the line ends with that, and `*pool` is then the number; -1 for one
+ * that is no pool's size. */
+static size_t connect_value_end(const Phase2 *p, int64_t *pool)
+{
+    *pool = 10;
+    if (p->count >= 6 && word_at(p, p->count - 3, "with") &&
+        word_at(p, p->count - 1, "connections")) {
+        const Token *number = &p->tokens[p->count - 2];
+        int64_t value = 0;
+        bool digits = number->length > 0 && number->length <= 4;
+        for (size_t i = 0; digits && i < number->length; i++) {
+            char c = p->line[number->start + i];
+            digits = c >= '0' && c <= '9';
+            value = value * 10 + (c - '0');
+        }
+        *pool = digits && value >= 1 && value <= 1000 ? value : -1;
+        return p->count - 3;
+    }
+    return p->count;
+}
+
+/* `connect to sqlite <path>` and `connect to postgres <connection string>`,
+ * which may end `with <number> connections`: the value is text on one
+ * line. */
 static void statement_connect(Phase2 *p)
 {
     if (!word_at(p, 1, "to") || p->count < 3) {
         error(p, "\"connect\" needs a database, as in \"connect to sqlite app.db\".");
         return;
     }
-    if (word_at(p, 2, "postgres")) {
-        not_yet(p, "connect to postgres");
-        return;
-    }
-    if (!word_at(p, 2, "sqlite")) {
+    bool postgres = word_at(p, 2, "postgres");
+    if (!postgres && !word_at(p, 2, "sqlite")) {
         error(p, "\"connect to\" needs \"sqlite\" or \"postgres\" and then where the "
                  "database is.");
         return;
     }
-    if (p->count == 3) {
-        error(p, "\"connect to sqlite\" needs the path of a database file.");
+    int64_t pool = 10;
+    size_t end = postgres ? connect_value_end(p, &pool) : p->count;
+    if (end <= 3) {
+        error(p, postgres ? "\"connect to postgres\" needs a connection string, as in "
+                            "\"connect to postgres postgres://localhost/app\"."
+                          : "\"connect to sqlite\" needs the path of a database file.");
         return;
     }
-    Value value = read_value(p, 3, p->count, false);
+    if (pool < 0) {
+        error(p, "a pool holds from 1 to 1000 connections, as in \"with 20 connections\".");
+        return;
+    }
+    uint16_t opcode = postgres ? OP_CONNECT_POSTGRES : OP_CONNECT_SQLITE;
+    const char *what = postgres ? "a connection string" : "a database's path";
+    uint64_t operands[2] = {0, (uint64_t)pool};
+    size_t count = postgres ? 2 : 1;
+    Value value = read_value(p, 3, end, false);
     switch (value.kind) {
     case VALUE_ENV:
         if (sourced_text(p, &value)) {
-            emit1(p, OP_CONNECT_SQLITE, source_flags(&value), env_name(p, &value));
+            operands[0] = env_name(p, &value);
+            emit(p, opcode, source_flags(&value), operands, count);
         }
         break;
     case VALUE_READ:
         if (value.type != TYPE_TEXT) {
-            error(p, "a database's path is text, but memory %lu is %s.",
-                  (unsigned long)value.slot, type_name(value.type));
+            error(p, "%s is text, but memory %lu is %s.", what, (unsigned long)value.slot,
+                  type_name(value.type));
         } else {
-            emit1(p, OP_CONNECT_SQLITE, 0, value.slot);
+            operands[0] = value.slot;
+            emit(p, opcode, 0, operands, count);
         }
         break;
     case VALUE_LITERAL:
-        emit1(p, OP_CONNECT_SQLITE, FNB_VALUE_CONSTANT, literal_text(p, &value));
+        operands[0] = literal_text(p, &value);
+        emit(p, opcode, FNB_VALUE_CONSTANT, operands, count);
         break;
     case VALUE_BAD:
         break;
     default:
-        error(p, "a database's path is text on one line.");
+        error(p, "%s is text on one line.", what);
         break;
     }
 }

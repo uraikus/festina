@@ -1784,13 +1784,18 @@ static void compile_connect_sqlite(CompilerContext *ctx, const FnbInstruction *i
     } else {
         path = text_data(ctx, slot_of(ctx, operand), &length);
     }
+    if (instruction->opcode == OP_CONNECT_POSTGRES) {
+        CALL(ctx, "festkit_postgres_connect", nothing(ctx), path, length,
+             integer(ctx, fnb_operand(instruction, 1)), location(ctx));
+        return;
+    }
     CALL(ctx, "festkit_sqlite_connect", nothing(ctx), path, length, location(ctx));
 }
 
 static void compile_disconnect(CompilerContext *ctx, const FnbInstruction *instruction)
 {
     (void)instruction;
-    call(ctx, "festkit_sqlite_disconnect", nothing(ctx), NULL, 0);
+    call(ctx, "festrt_disconnect", nothing(ctx), NULL, 0);
 }
 
 /* A query is handed to the kit a piece at a time: its SQL, and each value
@@ -1801,7 +1806,7 @@ static void compile_query(CompilerContext *ctx, const FnbInstruction *instructio
                   instruction->opcode == OP_UNSAFE_QUERY_ROWS;
     bool rows = instruction->opcode == OP_QUERY_ROWS ||
                 instruction->opcode == OP_UNSAFE_QUERY_ROWS;
-    CALL(ctx, "festkit_sqlite_begin", nothing(ctx), LLVMConstInt(ctx->i1, unsafe, 0));
+    CALL(ctx, "festrt_query_begin", nothing(ctx), LLVMConstInt(ctx->i1, unsafe, 0));
     for (size_t i = rows ? 1 : 0; i + 1 < instruction->operand_count; i += 2) {
         uint64_t kind = fnb_operand(instruction, i);
         uint64_t value = fnb_operand(instruction, i + 1);
@@ -1809,22 +1814,22 @@ static void compile_query(CompilerContext *ctx, const FnbInstruction *instructio
         switch (kind) {
         case FNB_PART_CONSTANT:
             data = constant_text(ctx, value, &length);
-            CALL(ctx, "festkit_sqlite_sql", nothing(ctx), data, length);
+            CALL(ctx, "festrt_query_sql", nothing(ctx), data, length);
             break;
         case FNB_TEXT:
             data = text_data(ctx, slot_of(ctx, value), &length);
-            CALL(ctx, "festkit_sqlite_text", nothing(ctx), data, length);
+            CALL(ctx, "festrt_query_text", nothing(ctx), data, length);
             break;
         case FNB_INTEGER:
-            CALL(ctx, "festkit_sqlite_integer", nothing(ctx),
+            CALL(ctx, "festrt_query_integer", nothing(ctx),
                  load(ctx, slot_of(ctx, value), FNB_INTEGER));
             break;
         case FNB_DECIMAL:
-            CALL(ctx, "festkit_sqlite_decimal", nothing(ctx),
+            CALL(ctx, "festrt_query_decimal", nothing(ctx),
                  load(ctx, slot_of(ctx, value), FNB_DECIMAL));
             break;
         default:
-            CALL(ctx, "festkit_sqlite_boolean", nothing(ctx),
+            CALL(ctx, "festrt_query_boolean", nothing(ctx),
                  load(ctx, slot_of(ctx, value), FNB_BOOLEAN));
             break;
         }
@@ -1832,7 +1837,7 @@ static void compile_query(CompilerContext *ctx, const FnbInstruction *instructio
     LLVMValueRef group = rows ? storage_of(ctx, slot_of(ctx, fnb_operand(instruction, 0)),
                                            FNB_GROUP)
                               : LLVMConstNull(ctx->ptr);
-    CALL(ctx, "festkit_sqlite_run", nothing(ctx), runtime_of(ctx), group, location(ctx));
+    CALL(ctx, "festrt_query_run", nothing(ctx), runtime_of(ctx), group, location(ctx));
 }
 
 static void compile_changed_rows(CompilerContext *ctx, const FnbInstruction *instruction)
@@ -2516,6 +2521,7 @@ static const InstructionHandler instruction_table[TABLE_SIZE] = {
     [OP_RESPOND_FILE] = compile_respond_file,
     [OP_RESPOND_STATUS] = compile_respond_status,
     [OP_CONNECT_SQLITE] = compile_connect_sqlite,
+    [OP_CONNECT_POSTGRES] = compile_connect_sqlite,
     [OP_DISCONNECT] = compile_disconnect,
     [OP_QUERY] = compile_query,
     [OP_QUERY_ROWS] = compile_query,

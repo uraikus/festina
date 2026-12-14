@@ -1326,6 +1326,40 @@ Asked for: "Go ahead with \"on error\"", the second half of error handling after
 
 **Changed on the way.** `festrt_run` now ends the process with the exit code when the main program failed, after writing out open files, as a failure that stops the program does.
 
+433. POSTGRESQL
+
+Asked for: "Go ahead", for step 3 of the build order, `connect to postgres` and its pool.
+
+**Built.**
+
+- `connect to postgres <connection string>`, with the string written out, in a text slot, or from a source such as `get DATABASE_URL from env`, and `with <number> connections` after it.
+- `query`, `set … from query`, `unsafe query`, `changed rows` and `disconnect` on that connection, by the rules SQLite's follow (#430), and failures that an attempt or `on error` catches (#431, #432).
+- The connection string as an address or as words, with the defaults of PostgreSQL's own client.
+- Signing in with a password by SCRAM-SHA-256, by MD5, or sent as it is, whichever the server asks for.
+- Rows typed by their columns: integers, decimals, booleans, and text for everything else.
+- `--allow-unencrypted-postgres`, for `festina` and for compiled programs.
+
+**How it is built.** The postgres kit, `libfestkit_postgres.a`, is Festina's own client for PostgreSQL's wire protocol, version 3, in C on the system's sockets: no library was added, and `libpq` is not used. It holds its own MD5, SHA-256, HMAC and PBKDF2, each checked in the tests against the published values of RFC 1321, FIPS 180-4, RFC 4231, RFC 7914 and RFC 7677. A query goes by the extended protocol, as one Parse, Bind, Describe, Execute and Sync, so values travel beside the SQL and one query is one statement. `libfestrt` no longer knows which database is connected: a kit hands it a `FestDatabase`, a table of functions, when it connects, and compiled code calls `festrt_query_begin`, `festrt_query_sql`, `festrt_query_text` and the rest, which pass through to whichever kit is connected. CONNECT\_POSTGRES is opcode 0x0F02, with the connection string and the pool's size as operands. A program's arguments reach the runtime through `festrt_set_arguments`, which the `main` of a compiled program calls, so the flag works there too. The tests start a PostgreSQL server of their own, in a folder under `/tmp`, on a port and a socket of its own, with a password, and stop it when they end. They use the PostgreSQL that is on the machine, as GitHub's runners have, and nothing is installed for them; on a machine without one, the tests that need a server are passed over with a note, unless `FESTINA_NEED_POSTGRES=1` asks for them, as CI does.
+
+**Not built, and why.**
+
+- **The pool.** `with <number> connections` is read, checked and kept in the file, but the kit holds one connection, and a query holds the program until the server answers. The pool belongs with queries that wait on the event loop, which is the http kit's today; sharing it between kits is its own piece of work, in todo.md.
+- **Encryption.** It waits for the tls kit (step 5). Until then a local server is reached in the clear, a server elsewhere only with `--allow-unencrypted-postgres`, and `sslmode=require`, `verify-ca` and `verify-full` fail, since they ask for what can't be given.
+
+**Readings I took, for the owner to confirm.**
+
+- Text is sent with no type, so PostgreSQL reads it as what the SQL needs where it stands: text fills a date or a JSON column without a cast. An integer goes as `bigint`, a decimal as `double precision`, a boolean as `boolean`.
+- A `$name` inside quoted SQL, a quoted name or an SQL comment fails with SQLite's message, `a value can only stand where SQL expects a value.` PostgreSQL itself would have used or ignored such a value, depending on its type, so the kit reads the SQL far enough to see where each value stands.
+- Columns come back by type: `smallint`, `integer`, `bigint` and `oid` as integers; `real`, `double precision` and `numeric` as decimals; `boolean` as a boolean, where SQLite gives 1 and 0; all else as text. A `numeric` with more digits than a decimal holds loses the digits beyond it.
+- A connection string's unknown words are refused instead of ignored, so a misspelt `pasword` is found at once. `application_name`, `connect_timeout`, `options` and `target_session_attrs` are accepted and not used.
+- When the server ends a connection, the query fails with `the connection to the database was lost`, and later queries find no database connected until the program connects again. Nothing reconnects by itself.
+- `connect to sqlite app.db with 5 connections` opens a file named `app.db with 5 connections`: the pool's words belong to PostgreSQL only.
+- A password sent "as it is" goes out in the clear when the server asks for that. With a local server it never leaves the machine; with a server elsewhere it can only happen under `--allow-unencrypted-postgres`.
+
+**Changed on the way.** The message for a query with no connection reads `"connect" comes before a query`, since it no longer names SQLite. The reverser writes a pool of 10 only where leaving it out would let the text before it be read as a pool's size.
+
+**Checks.** 10,730 checks and 153 cases pass on the sanitized gcc build, plain gcc and clang. gcc's analyzer is clean on the kit. valgrind finds no error and no lost memory in the tests and the PostgreSQL programs, compiled and run. Of 29 planted faults, 2 did not compile; of the other 27, 25 were caught, 3 of them after tests were added (a decimal cut to `real`, rows nobody keeps, a lost connection), and 2 change nothing that can be observed. 1,952 single-bit flips of a program that connects were each loaded or refused without a crash.
+
 ## Questions settled while the specification was drafted
 
 Every question raised during drafting, by topic, with where its answer lives in specification.md.

@@ -33,6 +33,7 @@ typedef enum {
     FORM_POSITION,      /* an integer slot, a group of things, and a thing's slot */
     FORM_LOOP,          /* the index of a WHILE or FOR_EACH instruction */
     FORM_TEXT_VALUE,    /* text: a text slot, a constant, or a source */
+    FORM_CONNECT,       /* text as FORM_TEXT_VALUE has it, then a count from 1 to 1000 */
     FORM_ATTEMPT,       /* the index of an ATTEMPT instruction */
     FORM_SLOT_ATTEMPT   /* a slot, then the index of an ATTEMPT instruction */
 } OperandForm;
@@ -211,6 +212,7 @@ static const OpcodeInfo opcodes[] = {
     {OP_RESPOND_STATUS, "RESPOND_STATUS", FORM_NUMBER, 0, 0, CONSTANT | ENV, 0},
 
     {OP_CONNECT_SQLITE, "CONNECT_SQLITE", FORM_TEXT_VALUE, 0, 0, CONSTANT | ENV, 0},
+    {OP_CONNECT_POSTGRES, "CONNECT_POSTGRES", FORM_CONNECT, 0, 0, CONSTANT | ENV, 0},
     {OP_DISCONNECT, "DISCONNECT", FORM_NONE, 0, 0, 0, 0},
     {OP_QUERY, "QUERY", FORM_PARTS, 0, 0, 0, 0},
     {OP_QUERY_ROWS, "QUERY_ROWS", FORM_SLOT_PARTS, FNB_GROUP, 0, 0, 0},
@@ -254,7 +256,7 @@ void fnb_slot_uses(uint16_t opcode, uint16_t flags, const uint64_t *operands, si
     if (((flags & ENV) >> FNB_VALUE_SOURCE_SHIFT) == FNB_SOURCE_PROPERTY) {
         /* The value is a property, which reads the thing it belongs to. */
         size_t at = info->form == FORM_SLOT || info->form == FORM_NUMBER ||
-                            info->form == FORM_TEXT_VALUE
+                            info->form == FORM_TEXT_VALUE || info->form == FORM_CONNECT
                         ? 0
                         : 1;
         if (at < count) {
@@ -301,6 +303,7 @@ void fnb_slot_uses(uint16_t opcode, uint16_t flags, const uint64_t *operands, si
         break;
     case FORM_NUMBER:
     case FORM_TEXT_VALUE:
+    case FORM_CONNECT:
         if (!named && !(flags & CONSTANT)) {
             visit(context, (uint32_t)operands[0], FNB_USE_READ);
         }
@@ -1198,6 +1201,7 @@ static bool check_operands(Loader *l)
     case FORM_PROPERTY:
     case FORM_SLOT_PROPERTY:
     case FORM_SLOT_ATTEMPT:
+    case FORM_CONNECT:
         counted = count == 2;
         break;
     case FORM_PLACE:
@@ -1458,8 +1462,13 @@ static bool check_operands(Loader *l)
         if (flags & (CONSTANT | WIDEN)) {
             return FAIL(l, HERE "the instruction is damaged.", l->file, (unsigned long)l->index);
         }
+        if (l->info->form == FORM_CONNECT &&
+            (fnb_operand(&instruction, 1) < 1 || fnb_operand(&instruction, 1) > 1000)) {
+            return FAIL(l, HERE "a pool holds from 1 to 1000 connections.", l->file,
+                        (unsigned long)l->index);
+        }
         if (l->info->form == FORM_SLOT || l->info->form == FORM_NUMBER ||
-            l->info->form == FORM_TEXT_VALUE) {
+            l->info->form == FORM_TEXT_VALUE || l->info->form == FORM_CONNECT) {
             return source_operand(l, source, operand);
         }
         if (l->info->form == FORM_NAME_VALUE) {
@@ -1531,6 +1540,13 @@ static bool check_operands(Loader *l)
             }
         }
         return check_parts(l, &instruction, 1);
+    case FORM_CONNECT:
+        if (fnb_operand(&instruction, 1) < 1 || fnb_operand(&instruction, 1) > 1000) {
+            return FAIL(l, HERE "a pool holds from 1 to 1000 connections.", l->file,
+                        (unsigned long)l->index);
+        }
+        return (flags & CONSTANT) ? text_constant(l, operand)
+                                  : typed_slot(l, operand, FNB_TEXT, &slot);
     case FORM_TEXT_VALUE:
         return (flags & CONSTANT) ? text_constant(l, operand)
                                   : typed_slot(l, operand, FNB_TEXT, &slot);

@@ -26,3 +26,5 @@ jobs:
           CC: ${{ matrix.compiler }}
           SANITIZE: ${{ matrix.sanitize }}
           LLVM_CONFIG: llvm-config-18
+          # The runner's image comes with PostgreSQL, and the tests must find it.
+          FESTINA_NEED_POSTGRES: "1"

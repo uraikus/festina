@@ -389,6 +389,48 @@ bool festrt_take_failure(FestText *message, int64_t *line);
 void festrt_set_starting(void *data, void (*ended)(void *data));
 void *festrt_context_data(const FestContext *context);
 
+/* ---- Databases (3.18) ----
+ * A program is connected to one database at a time. The kit that connects
+ * hands libfestrt its way of running a query, and compiled code runs
+ * queries through libfestrt, so a program holds only the kits of the
+ * databases it connects to. */
+typedef struct {
+    /* Closes the connection. */
+    void (*disconnect)(void);
+    /* A query is built a piece at a time and then run: `begin`, then its
+     * SQL and its values in the order they stand, then `run`. A value is
+     * sent beside the SQL, so the database never reads it as SQL; in an
+     * unsafe query it is pasted into the SQL as `print` would show it. */
+    void (*begin)(bool unsafe);
+    void (*sql)(const char *data, uint64_t length);
+    void (*text)(const char *data, uint64_t length);
+    void (*integer)(int64_t value);
+    void (*decimal)(double value);
+    void (*boolean)(bool value);
+    /* `rows`, when given, is a group of things, which is emptied and
+     * filled with one thing for each row. The context's count of changed
+     * rows is set. */
+    void (*run)(FestContext *context, FestGroup *rows, uint32_t location);
+} FestDatabase;
+
+/* A kit has connected: the connection there was is closed, and queries go
+ * to this one. NULL when a kit has closed its own. */
+void festrt_database_set(const FestDatabase *database);
+/* What compiled code calls. */
+void festrt_disconnect(void);
+void festrt_query_begin(bool unsafe);
+void festrt_query_sql(const char *data, uint64_t length);
+void festrt_query_text(const char *data, uint64_t length);
+void festrt_query_integer(int64_t value);
+void festrt_query_decimal(double value);
+void festrt_query_boolean(bool value);
+void festrt_query_run(FestContext *context, FestGroup *rows, uint32_t location);
+
+/* What a program was started with, for the flags a kit looks for, such as
+ * --allow-unencrypted-postgres (7). */
+void festrt_set_arguments(int count, char **arguments);
+bool festrt_has_argument(const char *flag);
+
 /* How many rows the context's most recent query changed (3.18). A program
  * with no contexts passes NULL, and has one count. */
 int64_t festrt_changed_rows(const FestContext *context);

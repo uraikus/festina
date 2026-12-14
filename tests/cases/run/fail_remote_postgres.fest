@@ -1,0 +1,4 @@
+comment A server elsewhere needs an encrypted connection.
+print before
+connect to postgres postgres://db.example.com/app
+print not reached

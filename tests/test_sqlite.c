@@ -141,7 +141,7 @@ static void binds_wrongly(const char *how)
 static void failures(void)
 {
     stops(runs_unconnected, "select 1",
-          "no database is connected: \"connect to sqlite\" comes before a query.");
+          "no database is connected: \"connect\" comes before a query.");
     stops(connects, "build/no_such_folder/app.db",
           "can't open the SQLite database at build/no_such_folder/app.db: unable to open "
           "database file.");

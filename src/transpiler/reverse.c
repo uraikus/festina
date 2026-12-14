@@ -831,6 +831,24 @@ static void put_statement(Reverser *r, const FnbInstruction *instruction)
             put_text_operand(r, instruction);
             return;
         }
+        if (opcode == OP_CONNECT_POSTGRES) {
+            put_text(&r->output, "connect to postgres ");
+            size_t start = r->output.length;
+            put_text_operand(r, instruction);
+            /* A pool of 10 goes unsaid, unless the text before it could
+             * then be read as ending with a pool's size of its own. */
+            bool said = fnb_operand(instruction, 1) != 10;
+            for (size_t i = start; !said && i + 11 <= r->output.length; i++) {
+                said = word_is(r->output.data + i, 11, "connections");
+            }
+            if (said) {
+                char pool[48];
+                snprintf(pool, sizeof pool, " with %lu connections",
+                         (unsigned long)fnb_operand(instruction, 1));
+                put_text(&r->output, pool);
+            }
+            return;
+        }
         if (opcode == OP_DISCONNECT) {
             put_text(&r->output, "disconnect");
             return;

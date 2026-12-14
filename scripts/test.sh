@@ -76,7 +76,7 @@ $CC $flags $llvm_flags src/transpiler/*.c src/runtime/*.c src/compiler/*.c src/m
 # It ships as users get it: optimized, and without the sanitizers.
 $CC -std=c11 -Wall -Wextra -Wpedantic -Werror -O2 -c src/runtime/festrt.c -o build/festrt.o
 rm -f build/libfestrt.a build/libfestkit_http.a build/libfestkit_json.a \
-    build/libfestkit_sqlite.a
+    build/libfestkit_sqlite.a build/libfestkit_postgres.a
 ar rcs build/libfestrt.a build/festrt.o
 # Each kit is a static library of its own (specification.md 3.27).
 $CC -std=c11 -Wall -Wextra -Wpedantic -Werror -O2 -Isrc/runtime -c src/runtime/festkit_http.c \
@@ -92,6 +92,77 @@ rm -rf build/sqlite_objects
 mkdir -p build/sqlite_objects
 (cd build/sqlite_objects && ar x "$sqlite")
 ar rcs build/libfestkit_sqlite.a build/festkit_sqlite.o build/sqlite_objects/*.o
+$CC -std=c11 -Wall -Wextra -Wpedantic -Werror -O2 -Isrc/runtime -c \
+    src/runtime/festkit_postgres.c -o build/festkit_postgres.o
+ar rcs build/libfestkit_postgres.a build/festkit_postgres.o
+# A PostgreSQL server of the tests' own (specification.md 3.18), for the
+# postgres kit: started here on a port and a socket of its own, with a
+# password, and stopped when the script ends. Where no server is installed
+# the tests that need one are passed over, unless FESTINA_NEED_POSTGRES=1
+# says that would be a mistake, as it does in CI.
+unset FESTINA_TEST_POSTGRES FESTINA_TEST_POSTGRES_SOCKET
+postgres_bin=""
+for candidate in "$(pg_config --bindir 2>/dev/null || true)" /usr/lib/postgresql/*/bin; do
+    if [ -n "$candidate" ] && [ -x "$candidate/initdb" ] && [ -x "$candidate/pg_ctl" ]; then
+        postgres_bin="$candidate"
+    fi
+done
+postgres_as=""
+if [ "$(id -u)" = 0 ]; then
+    # The server refuses to run as root.
+    if id postgres >/dev/null 2>&1 && command -v runuser >/dev/null 2>&1; then
+        postgres_as="runuser -u postgres --"
+    else
+        postgres_bin=""
+    fi
+fi
+postgres_home=""
+stop_postgres() {
+    if [ -n "$postgres_home" ]; then
+        # shellcheck disable=SC2086 # $postgres_as is a command and its flags
+        $postgres_as "$postgres_bin/pg_ctl" -D "$postgres_home/data" -m immediate stop \
+            >/dev/null 2>&1 || true
+        rm -rf "$postgres_home"
+    fi
+}
+trap stop_postgres EXIT
+if [ -n "$postgres_bin" ]; then
+    postgres_home="$(mktemp -d /tmp/festina-postgres.XXXXXX)"
+    chmod 755 "$postgres_home"
+    echo secret >"$postgres_home/password"
+    if [ -n "$postgres_as" ]; then
+        chown -R postgres "$postgres_home"
+    fi
+    postgres_port=$((20000 + $$ % 20000))
+    # shellcheck disable=SC2086
+    if $postgres_as "$postgres_bin/initdb" -D "$postgres_home/data" -A scram-sha-256 \
+        --pwfile="$postgres_home/password" -U festina >"$postgres_home/initdb.log" 2>&1; then
+        # Another program may hold the port, so a few are tried.
+        for _ in 1 2 3 4; do
+            if $postgres_as "$postgres_bin/pg_ctl" -D "$postgres_home/data" \
+                -l "$postgres_home/log" -w \
+                -o "-p $postgres_port -k $postgres_home -c listen_addresses=127.0.0.1" start \
+                >"$postgres_home/start.log" 2>&1; then
+                export FESTINA_TEST_POSTGRES="postgres://festina:secret@127.0.0.1:$postgres_port/postgres"
+                export FESTINA_TEST_POSTGRES_SOCKET="host=$postgres_home port=$postgres_port user=festina password=secret dbname=postgres"
+                break
+            fi
+            postgres_port=$((postgres_port + 101))
+        done
+    fi
+    if [ -z "${FESTINA_TEST_POSTGRES:-}" ]; then
+        cat "$postgres_home/initdb.log" "$postgres_home/start.log" "$postgres_home/log" \
+            2>/dev/null || true
+    fi
+fi
+if [ -z "${FESTINA_TEST_POSTGRES:-}" ]; then
+    if [ "${FESTINA_NEED_POSTGRES:-0}" = 1 ]; then
+        echo "no PostgreSQL server could be started, and FESTINA_NEED_POSTGRES=1 asks for one." >&2
+        exit 1
+    fi
+    echo "note: no PostgreSQL server here, so the tests that need one are passed over."
+fi
+
 ./build/festina-tests
 if ! ./build/festina doctor >build/doctor.txt; then
     cat build/doctor.txt
@@ -170,6 +241,12 @@ run_case() {
 }
 for source in tests/cases/run/*.fest; do
     name="$(basename "$source" .fest)"
+    case "$name" in
+    postgres* | fail_postgres*)
+        # These talk to the tests' own PostgreSQL server.
+        [ -n "${FESTINA_TEST_POSTGRES:-}" ] || continue
+        ;;
+    esac
     count=$((count + 1))
     cp "$source" "build/cases/$name.fest"
     : >"build/cases/$name.stdin"
@@ -219,6 +296,33 @@ done
 count=$((count + 1))
 if [ "$(cat build/cases/fail_flush.txt 2>/dev/null)" != "4612" ]; then
     echo "fail_flush: the file holds '$(cat build/cases/fail_flush.txt 2>/dev/null)', not '4612'"
+    failed=$((failed + 1))
+fi
+
+# --allow-unencrypted-postgres lets a program reach a server that isn't on
+# this machine, run by festina, from its .fnb, or compiled: nothing listens
+# where this one connects, so it gets as far as being refused.
+count=$((count + 1))
+mkdir -p build/cases/flag
+cat >build/cases/flag/elsewhere.fest <<'PROGRAM'
+connect to postgres postgres://0.0.0.0:1/app
+PROGRAM
+needs="elsewhere.fest, line 1: 0.0.0.0 needs an encrypted connection, which Festina can't make yet; run with --allow-unencrypted-postgres to connect without one."
+refused="elsewhere.fest, line 1: can't connect to PostgreSQL at 0.0.0.0: connection refused."
+flag=--allow-unencrypted-postgres
+if ! (
+    cd build/cases/flag && ../../festina elsewhere.fest --compile >/dev/null 2>&1
+    [ "$(../../festina elsewhere.fest 2>&1)" = "$needs" ] &&
+        [ "$(./elsewhere 2>&1)" = "$needs" ] &&
+        [ "$(./elsewhere --allow 2>&1)" = "$needs" ] &&
+        [ "$(../../festina elsewhere.fest $flag 2>&1)" = "$refused" ] &&
+        [ "$(../../festina $flag elsewhere.fest 2>&1)" = "$refused" ] &&
+        [ "$(./elsewhere $flag 2>&1)" = "$refused" ] &&
+        ../../festina elsewhere.fest --save-fnb --no-run $flag &&
+        [ "$(../../festina elsewhere.fnb $flag 2>&1)" = "elsewhere.fnb, instruction 0: ${refused#*: }" ]
+); then
+    echo "--allow-unencrypted-postgres: wrong result"
+    (cd build/cases/flag && ../../festina elsewhere.fnb $flag) 2>&1 || true
     failed=$((failed + 1))
 fi
 

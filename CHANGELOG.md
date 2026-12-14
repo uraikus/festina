@@ -32,6 +32,14 @@ All notable changes to Festina are tracked here. Dates are in
 
 ### Added
 
+- **PostgreSQL** (decisions.md #433). `connect to postgres
+  postgres://user:password@localhost/app` connects to a PostgreSQL
+  server, and `query`, `unsafe query` and `changed rows` work on it as
+  they do on SQLite. The postgres kit is Festina's own client, so
+  nothing new is needed to build or to run. Connections aren't
+  encrypted yet: a server on another machine is reached only with
+  `--allow-unencrypted-postgres`. The tests start a PostgreSQL server
+  of their own when one is installed.
 - **`on error`** (decisions.md #432). A program with an `on error`
   block no longer stops at a failure no attempt catches: the block runs
   with `the message` and `the line`, a request gets status 500, a

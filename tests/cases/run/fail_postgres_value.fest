@@ -1,0 +1,6 @@
+comment A value inside quoted SQL is no value to the server.
+assign $name as text
+set $name to Ann
+connect to postgres get FESTINA_TEST_POSTGRES from env
+query select '$name' as name
+print not reached

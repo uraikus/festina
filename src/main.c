@@ -9,6 +9,7 @@
 #include "phase1.h"
 #include "phase2.h"
 #include "reverse.h"
+#include "festrt.h"
 #include "run.h"
 
 static char *read_file(const char *path, size_t *length)
@@ -218,6 +219,20 @@ static int transpile(const char *path, int mode)
 int main(int argc, char **argv)
 {
     run_set_program(argc > 0 ? argv[0] : NULL);
+    /* A flag for the program that runs, wherever it stands: libfestrt
+     * keeps the arguments, and the rest are read as if it were not there. */
+    festrt_set_arguments(argc, argv);
+    static char *kept[8];
+    if (argc <= 8) {
+        int count = 0;
+        for (int i = 0; i < argc; i++) {
+            if (i == 0 || strcmp(argv[i], "--allow-unencrypted-postgres") != 0) {
+                kept[count++] = argv[i];
+            }
+        }
+        argv = kept; /* libfestrt still has the list as it was given */
+        argc = count;
+    }
     int source = argc >= 2 && (ends_with(argv[1], ".fest") || ends_with(argv[1], ".festl"));
     if (argc == 2 && strcmp(argv[1], "doctor") == 0) {
         return run_doctor() ? 0 : 1;
@@ -251,6 +266,8 @@ int main(int argc, char **argv)
                     "       festina <program>.fest | .fnb --to-festl\n"
                     "       festina <program>.fest | .festl --save-fnb [--no-run]\n"
                     "       festina <program>.fest | .festl | .fnb --compile\n"
-                    "       festina doctor                           check this machine\n");
+                    "       festina doctor                           check this machine\n"
+                    "With --allow-unencrypted-postgres, a program may reach a PostgreSQL\n"
+                    "server on another machine without encryption.\n");
     return 2;
 }

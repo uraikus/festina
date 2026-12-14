@@ -971,29 +971,49 @@ static void put_attempt_read(Phase1 *p, size_t at)
 
 /* ---- Databases (specification.md 3.18) ---- */
 
-/* `connect to sqlite <path>`: the path is text, a text slot, or a source
- * such as `get DATABASE from env`. */
+/* `connect to sqlite <path>` and `connect to postgres <connection string>`,
+ * which may end `with <number> connections`: the value is text, a text
+ * slot, or a source such as `get DATABASE_URL from env`. */
 static void statement_connect(Phase1 *p)
 {
     if (!word_at(p, 1, "to") || p->count < 3) {
         error(p, "\"connect\" needs a database, as in \"connect to sqlite app.db\".");
         return;
     }
-    if (word_at(p, 2, "postgres")) {
-        not_yet(p, "connect to postgres");
-        return;
-    }
-    if (!word_at(p, 2, "sqlite")) {
+    bool postgres = word_at(p, 2, "postgres");
+    if (!postgres && !word_at(p, 2, "sqlite")) {
         error(p, "\"connect to\" needs \"sqlite\" or \"postgres\" and then where the "
                  "database is.");
         return;
     }
-    if (p->count == 3) {
-        error(p, "\"connect to sqlite\" needs the path of a database file.");
+    /* The pool's size, when the line ends with one. */
+    size_t end = p->count;
+    bool sized = true;
+    if (postgres && p->count >= 6 && word_at(p, p->count - 3, "with") &&
+        word_at(p, p->count - 1, "connections")) {
+        const Token *number = &p->tokens[p->count - 2];
+        int value = 0;
+        sized = number->length > 0 && number->length <= 4;
+        for (size_t i = 0; sized && i < number->length; i++) {
+            char c = p->line[number->start + i];
+            sized = c >= '0' && c <= '9';
+            value = value * 10 + (c - '0');
+        }
+        sized = sized && value >= 1 && value <= 1000;
+        end = p->count - 3;
+    }
+    if (end <= 3) {
+        error(p, postgres ? "\"connect to postgres\" needs a connection string, as in "
+                            "\"connect to postgres postgres://localhost/app\"."
+                          : "\"connect to sqlite\" needs the path of a database file.");
+        return;
+    }
+    if (!sized) {
+        error(p, "a pool holds from 1 to 1000 connections, as in \"with 20 connections\".");
         return;
     }
     uint32_t slot = 0;
-    ValueShape shape = value_shape(p->registry, p->line, p->tokens, 3, p->count, false, &slot);
+    ValueShape shape = value_shape(p->registry, p->line, p->tokens, 3, end, false, &slot);
     SlotType type = TYPE_TEXT;
     char shown[128];
     if (shape == SHAPE_SLOT && !live_type(p, slot, &type)) {
@@ -1004,17 +1024,22 @@ static void statement_connect(Phase1 *p)
         return;
     }
     if (type != TYPE_TEXT) {
-        error(p, "a database's path is text, but %s is %s.",
+        error(p, "%s is text, but %s is %s.",
+              postgres ? "a connection string" : "a database's path",
               slot_text(p, slot, shown, sizeof shown), type_name(type));
         return;
     }
     size_t mark = p->buffer.length;
-    put_text(&p->buffer, "connect to sqlite ");
-    if (put_value(p, shape, slot, 3, p->count)) {
-        put_text(&p->buffer, "\n");
-    } else {
+    put_text(&p->buffer, postgres ? "connect to postgres " : "connect to sqlite ");
+    if (!put_value(p, shape, slot, 3, end)) {
         p->buffer.length = mark;
+        return;
     }
+    for (size_t i = end; i < p->count; i++) {
+        put_text(&p->buffer, " ");
+        put_lower(&p->buffer, p->line + p->tokens[i].start, p->tokens[i].length);
+    }
+    put_text(&p->buffer, "\n");
 }
 
 /* Writes the SQL of a query whose word `query` is tokens[at]: the rest of

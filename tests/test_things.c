@@ -894,6 +894,52 @@ static void databases(void)
                   "\"connect to sqlite\" needs the path of a database file.");
     literal_fails(LITERAL_ROWS "connect to sqlite get memory 1 as a group\n", 3,
                   "a database's path is text, but memory 1 is a group.");
+    /* PostgreSQL: a connection string, and a pool's size after it. */
+    gives("assign $url as text\nconnect to postgres $url\n"
+          "connect to postgres $url WITH 20 Connections\n"
+          "connect to postgres postgres://localhost/app with 1 connections\n"
+          "connect to postgres get DATABASE_URL from env with 1000 connections\n",
+          "assign memory 1 as text\nconnect to postgres get memory 1 as text\n"
+          "connect to postgres get memory 1 as text with 20 connections\n"
+          "connect to postgres postgres://localhost/app with 1 connections\n"
+          "connect to postgres get DATABASE_URL from env with 1000 connections\n");
+    source_fails("connect to postgres\n", 1,
+                 "\"connect to postgres\" needs a connection string, as in \"connect to "
+                 "postgres postgres://localhost/app\".");
+    source_fails("connect to postgres with 5 connections\n", 1,
+                 "\"connect to postgres\" needs a connection string, as in \"connect to "
+                 "postgres postgres://localhost/app\".");
+    source_fails(ROWS "connect to postgres $rows\n", 3,
+                 "a connection string is text, but $rows is a group.");
+    {
+        static const char *const sizes[] = {"0", "1001", "00001", "many", "$name", "-5", "2.5"};
+        char line[160];
+        for (size_t i = 0; i < sizeof sizes / sizeof sizes[0]; i++) {
+            snprintf(line, sizeof line, ROWS "connect to postgres $name with %s connections\n",
+                     sizes[i]);
+            source_fails(line, 3, "a pool holds from 1 to 1000 connections, as in \"with 20 "
+                                  "connections\".");
+            snprintf(line, sizeof line,
+                     LITERAL_ROWS "connect to postgres get memory 2 as text with %s "
+                                  "connections\n",
+                     strcmp(sizes[i], "$name") == 0 ? "x" : sizes[i]);
+            literal_fails(line, 3, "a pool holds from 1 to 1000 connections, as in \"with 20 "
+                                   "connections\".");
+        }
+    }
+    compiles(LITERAL_ROWS "connect to postgres get memory 2 as text\n"
+                          "connect to postgres get DB from env with 1 connections\n"
+                          "connect to postgres 'host=localhost dbname=app' with 1000 "
+                          "connections\n"
+                          "connect to postgres postgres://localhost/app\n");
+    literal_fails("connect to postgres\n", 1,
+                  "\"connect to postgres\" needs a connection string, as in \"connect to "
+                  "postgres postgres://localhost/app\".");
+    literal_fails("connect to postgres with 5 connections\n", 1,
+                  "\"connect to postgres\" needs a connection string, as in \"connect to "
+                  "postgres postgres://localhost/app\".");
+    literal_fails(LITERAL_ROWS "connect to postgres get memory 1 as a group\n", 3,
+                  "a connection string is text, but memory 1 is a group.");
     literal_fails("disconnect now\n", 1, "\"disconnect\" stands alone.");
     literal_fails("query\n", 1, "\"query\" needs its SQL after it, on the same line.");
     literal_fails("unsafe query   \n", 1, "\"query\" needs its SQL after it, on the same line.");
@@ -947,6 +993,41 @@ static void databases(void)
     GROUPS();
     EMIT(OP_CONNECT_SQLITE, 0, 3, 3);
     rejected("app.fnb, instruction 5: CONNECT_SQLITE has the wrong number of operands.");
+    GROUPS();
+    EMIT(OP_CONNECT_POSTGRES, FNB_VALUE_CONSTANT, fnb_text(&writer, "dbname=a", 8), 1);
+    EMIT(OP_CONNECT_POSTGRES, 0, 3, 1000);
+    EMIT(OP_CONNECT_POSTGRES, FNB_VALUE_FROM_ENV, fnb_text(&writer, "DB", 2), 10);
+    CHECK(load());
+    {
+        static const uint64_t sizes[] = {0, 1001, UINT64_MAX};
+        for (size_t i = 0; i < 3; i++) {
+            GROUPS();
+            EMIT(OP_CONNECT_POSTGRES, 0, 3, sizes[i]);
+            rejected("app.fnb, instruction 5: a pool holds from 1 to 1000 connections.");
+            GROUPS();
+            EMIT(OP_CONNECT_POSTGRES, FNB_VALUE_FROM_ENV, fnb_text(&writer, "DB", 2), sizes[i]);
+            rejected("app.fnb, instruction 5: a pool holds from 1 to 1000 connections.");
+        }
+    }
+    GROUPS();
+    EMIT(OP_CONNECT_POSTGRES, 0, 2, 10);
+    rejected("app.fnb, instruction 5: memory 2 is an integer, but CONNECT_POSTGRES needs text.");
+    GROUPS();
+    EMIT(OP_CONNECT_POSTGRES, FNB_VALUE_CONSTANT, (uint64_t)9 << 32, 10);
+    rejected("app.fnb, instruction 5: its text lies outside the file.");
+    GROUPS();
+    EMIT(OP_CONNECT_POSTGRES, FNB_VALUE_CONSTANT | FNB_VALUE_FROM_ENV, fnb_text(&writer, "DB", 2),
+         10);
+    rejected("app.fnb, instruction 5: the instruction is damaged.");
+    GROUPS();
+    EMIT(OP_CONNECT_POSTGRES, FNB_VALUE_WIDEN, 3, 10);
+    rejected("app.fnb, instruction 5: the instruction is damaged.");
+    GROUPS();
+    EMIT(OP_CONNECT_POSTGRES, 0, 3);
+    rejected("app.fnb, instruction 5: CONNECT_POSTGRES has the wrong number of operands.");
+    GROUPS();
+    EMIT(OP_CONNECT_POSTGRES, 0, 3, 10, 10);
+    rejected("app.fnb, instruction 5: CONNECT_POSTGRES has the wrong number of operands.");
     GROUPS();
     EMIT(OP_DISCONNECT, 0, 3);
     rejected("app.fnb, instruction 5: DISCONNECT has the wrong number of operands.");

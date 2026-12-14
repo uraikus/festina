@@ -1,0 +1,11 @@
+assign $n as an integer
+assign $address as text
+connect to postgres
+connect to postgres with 5 connections
+connect to postgres $n
+connect to postgres $address with 0 connections
+connect to postgres $address with 1001 connections
+connect to postgres $address with $n connections
+connect to postgres $address with many connections
+connect to sqlite app.db with 5 connections
+connect to postgres $missing
