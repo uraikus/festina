@@ -1352,9 +1352,9 @@ present every slice compares against it, byte for byte where possible:
    surface (the Win32 and macOS backends already did) -- see "Slice 7,
    presentation"
 8. ✅ non-default text (decision 2): families found by scanning the system's fonts, with the fallbacks decided -- see "Slice 8, non-default text" and "Slice 8, as built"
-9. PNG encode (phase 6, gated on building a `blob` from bytes), then
-   delete Cairo from the link line, `setup.md`, CI's package lists and
-   the `FESTINA_CAIRO_TEXT` switch
+9. ◐ PNG encode, then delete Cairo from the runtime, the link line,
+   `setup.md`, CI's package lists and the `FESTINA_CAIRO_*` switches --
+   specified in "Slice 9, specified", done in the sub-slices 9a-9g there
 
 **Slice 1, as built.** Every ARGB32 and RGB24 surface the runtime makes --
 the canvas, `img.new`, `clone`, `resize`, `fromPixels`, the decoders' and
@@ -2067,6 +2067,73 @@ does), hinting, kerning, and text under a scale or rotation -- the last is
 slice 9's, since Cairo's text API goes with Cairo. On macOS and Windows the
 scan has been compiled and run only by CI; `festina_fontscan.h`'s Windows
 branch (FindFirstFileW, `_wfopen`) has not run anywhere yet.
+
+**Slice 9, specified.** What is left of Cairo, measured (2026-12-15;
+`festina_runtime_graphics.c` has about 570 `cairo_` references, in 25 call
+sites that build a context):
+
+| what | where | replaced by |
+|---|---|---|
+| the surface and matrix TYPES (`cairo_surface_t`, `cairo_matrix_t`) | everywhere, and the three window backends | `FestinaSurface`, `FestinaMatrix` -- a struct of width, height, stride, format and the bytes; six doubles |
+| the draw fallbacks (rect, circle, pixel, clear, path, gradient patterns), reached when draw.f is not linked or `FESTINA_CAIRO_DRAW=1` | `festina_raster_*`, the `g_path_*`, `g_fill_gradient` | nothing: draw.f is always linked with graphics, so the fallback is dead code outside the oracle switch |
+| text under a scale, rotation or fractional translation, and the measures when text.f declines | `festina_text_draw`, `festina_measure_*` | text.f: the glyph outlines filled through draw.f's path under the matrix |
+| PNG encode (`save`, `saveCanvas`, `img` bound to a blob, `clone`, a clip's bytes) | `cairo_surface_write_to_png[_stream]` | a deflate encoder in Festina (`deflate.f`, `pngenc.f`), reached from C the way text.f is |
+| PNG decode of bytes in memory (`festina_decode_image_surface`: blobs, database columns, `loadImage` from bytes) | `cairo_image_surface_create_from_png_stream` | png.f, through the imageload component the `img x = 'file'` literal already uses |
+| the X11 window | gone in slice 7 | -- |
+| the tests' ORACLE: about 20 test files compare with Cairo, live, through `FESTINA_CAIRO_DRAW=1`, `FESTINA_CAIRO_TEXT=1` or ctypes | -- | stored pictures (below) |
+
+libjpeg is NOT part of this: it decodes the JPEGs jpeg.f refuses
+(arithmetic-coded, 12-bit), and nothing in decision 3 asked for it to go.
+
+**The order, each sub-slice ending green, and each with what decides it:**
+
+- **9a. PNG encode, first, alone.** It is the one hard dependency (nothing
+  else in the language writes a PNG) and it is independent of the rest, so
+  it lands before anything is cut. `deflate.f`: LZ77 with a hash chain and
+  dynamic Huffman blocks (stored blocks would make every saved image
+  several times its size), `pngenc.f`: the filter choice per row (the
+  adaptive heuristic libpng uses -- the filter that minimises the sum of
+  absolute values), chunks, CRC-32 and Adler-32 (checksums.f has both).
+  **What the oracle is:** the decoder of every other program -- Python's
+  zlib, libpng through FreeType's PNG support, and png.f itself -- must read
+  back the exact pixels; and the SIZE is compared with Cairo's, which is
+  zlib at its default level: the bound is 1.25x. The bytes of a saved PNG
+  are no longer Cairo's, which is a visible change only to something that
+  hashes a saved file; the pixels are the same.
+- **9b. Decode in memory through png.f.** `festina_image_from_bytes` and
+  the async loaders ask the imageload component, not Cairo; the C JPEG path
+  stays for what jpeg.f refuses. Then `clone` need not round-trip through
+  an encoder at all: it copies the pixels (this closes slice 5's last item).
+- **9c. Freeze the oracle.** Every test that compares with live Cairo gets
+  its Cairo picture from a stored PNG instead, generated ONCE by the current
+  code with `FESTINA_CAIRO_DRAW=1` (and a script that regenerates them, so
+  it is not a mystery file), with the bounds unchanged -- a re-baselining
+  with its reason written down, never a loosening. Where Cairo's own
+  versions disagreed (slice 5: Ubuntu's pixman and MSYS2's) the picture is
+  Linux's and the test's bound is the one that already held on both. After
+  this the tests need no Cairo, and the oracle switches mean nothing.
+- **9d. Text under a transform through text.f.** A scale, rotation or
+  fractional translation fills the glyph outlines through draw.f's path
+  machinery under the matrix; the measures never need Cairo. The bound is
+  against the frozen Cairo pictures, as every other shape's.
+- **9e. Delete the draw fallbacks** and the oracle switches
+  (`FESTINA_CAIRO_DRAW`, `FESTINA_CAIRO_TEXT`, the `g_fill_gradient`
+  pattern, `festina_path_*` Cairo branch).
+- **9f. The types.** `FestinaSurface` and `FestinaMatrix` replace Cairo's;
+  the window backends (X11, Win32, Cocoa) take the surface struct;
+  `<cairo.h>` is included nowhere in the runtime. The seam tests
+  (`test_surface_seam.py`) become the struct's tests.
+- **9g. The packages.** `cairo-xlib` leaves `_RUNTIME_FEATURES` for `x11`;
+  `libcairo2-dev` leaves `setup.md` and CI's apt lists, Homebrew's `cairo`
+  and MSYS2's `mingw-w64-ucrt-x86_64-cairo` leave their jobs; `festina
+  doctor` stops checking for it; runtime.md's "what removing Cairo buys"
+  becomes what it bought, measured.
+
+**Not decided here because it is not mine to decide, and not needed to
+start:** nothing. The three things a user could notice are written above
+(a saved PNG's bytes, the frozen oracle's origin, and text under a
+transform being outline-filled and so unhinted) and none contradicts an
+answered decision.
 
 **What removing Cairo buys, and what it does not.** `libcairo2-dev`
 leaves `setup.md`'s graphics tier, along with MSYS2's cairo (and the
