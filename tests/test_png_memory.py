@@ -346,15 +346,10 @@ def test_a_clone_of_a_jpeg_saves_as_the_jpeg_it_came_from(tmp_path, cli_mod):
     """What an image was loaded from travels with the copy, as it did when
     clone went through an encode: a JPEG saved after a thread hop is the
     same file, byte for byte."""
-    from PIL import Image
     from tests.test_text_wired import _compile
-    im = Image.new("RGB", (24, 16))
-    px = im.load()
-    for y in range(16):
-        for x in range(24):
-            px[x, y] = (x * 10 % 256, y * 15 % 256, (x * y) % 256)
     jpg = tmp_path / "photo.jpg"
-    im.save(jpg, "JPEG", quality=90)
+    jpg.write_bytes(open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                      "fixtures", "gradient.jpg"), "rb").read())
     src = _CLONE_SRC.replace("reply.out", "reply.jpg") + """
 img a = 'photo.jpg'
 log(pixelsOf(a))

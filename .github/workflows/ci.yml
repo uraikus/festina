@@ -32,7 +32,15 @@ on:
 
 jobs:
   linux:
-    runs-on: ubuntu-latest
+    # Pinned, not ubuntu-latest: that label moved to Ubuntu 26.04 on
+    # 2026-12-15 (run 238), whose mbedTLS 3.6 changed
+    # mbedtls_pk_parse_key's signature (festina_runtime_https.c:145 no
+    # longer compiles), whose wasi-libc is packaged differently, and
+    # and where two Cairo/target-CPU tests differ for reasons not yet
+    # looked into. Those are compatibility work of their own (todo.md),
+    # not something a change to PNG should wait on or hide; the pin keeps
+    # this job comparing like with like.
+    runs-on: ubuntu-24.04
     # Everything but the bootstrap canaries. decisions.md #345 raised this
     # to 45 because the canaries (161 tests, each building a whole
     # compiler) and the rest ran one after the other in this job; run 183
@@ -130,13 +138,7 @@ jobs:
     # they do not: no Node or Playwright (the browser and WASI tests),
     # no wasi-libc, no X server or its tools. FESTINA_STRICT_DEPS=1 so a
     # missing library fails here instead of skipping.
-    # Pinned, not ubuntu-latest: that label moved to Ubuntu 26.04 on
-    # 2026-12-15 (run 238), whose mbedTLS 3.6 changed
-    # mbedtls_pk_parse_key's signature (festina_runtime_https.c:145 no
-    # longer compiles), whose wasi-libc is packaged differently, and
-    # whose Cairo gave different matrices. Those are compatibility work of
-    # their own (todo.md), not something a change to PNG should wait on or
-    # hide; the pin keeps this job comparing like with like.
+    # Same pin as the linux job (see its comment).
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
