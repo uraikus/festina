@@ -225,6 +225,24 @@ written, which is what `bootstrap/canary.py` exists to say out loud.
   yet: no program in the repository carries such a literal, and a
   corpus file cannot contain one without the port reporting it unported.
 
+## Ubuntu 26.04 compatibility (found 2026-12-15, CI run 238)
+
+`ubuntu-latest` became Ubuntu 26.04 and the Linux job failed 34 tests and
+errored 24 there; the job is pinned to `ubuntu-24.04` until these are done.
+Known causes, from that run's log:
+
+- **mbedTLS 3.x.** `festina_runtime_https.c:145` calls
+  `mbedtls_pk_parse_key` with the 2.x signature (5 arguments); 3.x wants
+  the RNG callback and context too (7). Every `openSecurePort` and HTTPS
+  client program fails to compile against mbedTLS 3.6, which is what a
+  current distribution ships -- a product gap, not a test one.
+- **WASI toolchain** packaged differently (the wasm tests error at setup:
+  "no working wasm32-wasi clang").
+- `tests/test_transform_matrix.py::test_the_runtimes_matrices_are_cairos_to_the_bit`
+  (133,648 of 240,000 differ) and
+  `tests/test_target_cpu.py::...test_a_generic_build_drops_the_host_only_encodings`
+  have not been looked into yet.
+
 ## Deliberate behavior (documented, not planned work)
 
 - **Array indexing is not bounds-checked** — a performance choice, see
