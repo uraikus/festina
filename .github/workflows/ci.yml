@@ -39,8 +39,15 @@ jobs:
     # was cancelled at that cap with nothing failing. The canaries are
     # their own job now (`bootstrap` below), so the wall time of the two
     # is the longer of them and not their sum, and this half -- about
-    # 10 minutes of tests plus setup -- gets 30 again.
-    timeout-minutes: 30
+    # 10 minutes of tests plus setup -- got 30 again.
+    #
+    # It is back to 45, because "about 10 minutes" stopped being true: the
+    # suite has grown with every phase 7 slice, and run 195 took 28 minutes
+    # of its 30 (tests 26.4, setup 0.9) with nothing slow or broken -- while
+    # run 191's linux job WAS cancelled at the cap, by a 16-minute
+    # dependency install and not by the tests. The same headroom the
+    # windows job has.
+    timeout-minutes: 45
     env:
       FESTINA_STRICT_DEPS: "1"
     steps:
@@ -150,7 +157,9 @@ jobs:
     # (very large) llvm bottle is deliberately not installed here --
     # the libLLVM fast path is exercised by the Linux job.
     runs-on: macos-14
-    timeout-minutes: 30
+    # 45 for the reason the linux job's comment gives: run 195's took 25 of
+    # its 30 minutes.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
