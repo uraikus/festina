@@ -32,6 +32,14 @@ All notable changes to Festina are tracked here. Dates are in
 
 ### Added
 
+- **HTTPS serving** (decisions.md #436). `open port 443 with
+  certificate cert.pem and key key.pem` serves HTTPS, with TLS 1.2 and
+  1.3. The same `on request` block answers plain and encrypted ports,
+  and a renewed certificate is taken up without a restart.
+- **Responses arrive whole** (decisions.md #436). A response on a
+  connection the server then closes could arrive cut short when the
+  client had sent something more. The server now says it is done
+  sending and gives the client a moment to close.
 - **Encrypted PostgreSQL** (decisions.md #435). A connection to a
   PostgreSQL server on another machine is encrypted, and the server's
   certificate is checked against the system's trusted authorities and

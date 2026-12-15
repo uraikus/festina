@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
 
@@ -19,11 +20,21 @@
 #include "mbedtls/x509_crt.h"
 #include "psa/crypto.h"
 
+/* A server's certificate and key as read at one time. Connections keep
+ * the one they began with, so it lasts until the last of them ends. */
+typedef struct {
+    mbedtls_ssl_config config;
+    mbedtls_x509_crt chain;
+    mbedtls_pk_context key;
+    size_t users;
+} Version;
+
 /* One encrypted connection. */
 typedef struct {
     mbedtls_ssl_context ssl;
     mbedtls_ssl_config config;
     mbedtls_x509_crt roots; /* the authorities of a file the caller named */
+    Version *version;       /* a server's side: what it shows the client */
     int descriptor;
 } Connection;
 
@@ -63,6 +74,14 @@ void festkit_tls_forget_roots(void)
         mbedtls_x509_crt_free(&system_roots);
         system_read = false;
     }
+}
+
+/* Whether `path` is a file, and not a folder or something else that Mbed
+ * TLS would try to read as one. */
+static bool is_file(const char *path)
+{
+    struct stat status;
+    return stat(path, &status) == 0 && S_ISREG(status.st_mode);
 }
 
 static void at_exit(void)
@@ -110,6 +129,16 @@ static int receive_some(void *context, unsigned char *into, size_t size)
     }
 }
 
+static void release(Version *version)
+{
+    if (version != NULL && --version->users == 0) {
+        mbedtls_ssl_config_free(&version->config);
+        mbedtls_x509_crt_free(&version->chain);
+        mbedtls_pk_free(&version->key);
+        free(version);
+    }
+}
+
 static void end(void *handle)
 {
     Connection *connection = handle;
@@ -117,6 +146,7 @@ static void end(void *handle)
         return;
     }
     mbedtls_ssl_free(&connection->ssl);
+    release(connection->version);
     mbedtls_ssl_config_free(&connection->config);
     mbedtls_x509_crt_free(&connection->roots);
     free(connection);
@@ -141,18 +171,27 @@ static const char *refusal(uint32_t flags, bool named)
     return "its certificate was refused";
 }
 
-static void *begin(int descriptor, const char *host, const char *roots, int check,
-                   const char **problem)
+/* Starts the library the first time it is needed. */
+static bool start(const char **problem)
 {
     static bool started = false;
-    *problem = NULL;
     if (!started) {
         if (psa_crypto_init() != PSA_SUCCESS) {
             *problem = "the encryption library couldn't start";
-            return NULL;
+            return false;
         }
         started = true;
         atexit(at_exit);
+    }
+    return true;
+}
+
+static void *begin(int descriptor, const char *host, const char *roots, int check,
+                   const char **problem)
+{
+    *problem = NULL;
+    if (!start(problem)) {
+        return NULL;
     }
     Connection *connection = calloc(1, sizeof *connection);
     if (connection == NULL) {
@@ -178,7 +217,7 @@ static void *begin(int descriptor, const char *host, const char *roots, int chec
         mbedtls_ssl_conf_authmode(&connection->config, MBEDTLS_SSL_VERIFY_OPTIONAL);
         mbedtls_x509_crt *trusted = &connection->roots;
         if (roots != NULL) {
-            if (mbedtls_x509_crt_parse_file(&connection->roots, roots) != 0) {
+            if (!is_file(roots) || mbedtls_x509_crt_parse_file(&connection->roots, roots) != 0) {
                 snprintf(said, sizeof said, "can't read the certificates in %.300s", roots);
                 *problem = said;
                 end(connection);
@@ -190,7 +229,8 @@ static void *begin(int descriptor, const char *host, const char *roots, int chec
                 mbedtls_x509_crt_init(&system_roots);
                 /* A list with a certificate Mbed TLS can't read still
                  * gives the rest, which is a count above 0. */
-                if (list == NULL || mbedtls_x509_crt_parse_file(&system_roots, list) < 0) {
+                if (list == NULL || !is_file(list) ||
+                    mbedtls_x509_crt_parse_file(&system_roots, list) < 0) {
                     mbedtls_x509_crt_free(&system_roots);
                     *problem = "this machine has no list of certificate authorities to trust";
                     end(connection);
@@ -282,8 +322,204 @@ static void finish(void *handle)
     end(connection);
 }
 
+/* ---- A server's side ---- */
+
+/* What tells one state of a file from another. */
+typedef struct {
+    dev_t device;
+    ino_t file;
+    off_t size;
+    struct timespec changed;
+    bool there;
+} Stamp;
+
+typedef struct {
+    char *certificate, *key; /* the two files' paths */
+    Stamp seen[2];           /* the files as they were when last read, or tried */
+    Version *version;
+} Identity;
+
+static Stamp stamp_of(const char *path)
+{
+    struct stat status;
+    Stamp stamp;
+    memset(&stamp, 0, sizeof stamp);
+    if (stat(path, &status) == 0) {
+        stamp.device = status.st_dev;
+        stamp.file = status.st_ino;
+        stamp.size = status.st_size;
+        stamp.changed = status.st_mtim;
+        stamp.there = true;
+    }
+    return stamp;
+}
+
+static bool same_stamp(const Stamp *a, const Stamp *b)
+{
+    return a->there == b->there && a->device == b->device && a->file == b->file &&
+           a->size == b->size && a->changed.tv_sec == b->changed.tv_sec &&
+           a->changed.tv_nsec == b->changed.tv_nsec;
+}
+
+/* Reads a certificate and its key. NULL, with why, when either can't be
+ * read or they don't belong together. */
+static Version *read_version(const char *certificate, const char *key, const char **problem)
+{
+    /* The one version of HTTP the server speaks, said in the handshake so
+     * that a client offering others settles on it. */
+    static const char *protocols[] = {"http/1.1", NULL};
+    Version *version = calloc(1, sizeof *version);
+    if (version == NULL) {
+        festrt_fatal(0, "out of memory.");
+    }
+    version->users = 1;
+    mbedtls_ssl_config_init(&version->config);
+    mbedtls_x509_crt_init(&version->chain);
+    mbedtls_pk_init(&version->key);
+    if (certificate[0] == '\0' || key[0] == '\0') {
+        snprintf(said, sizeof said, "the %s's path is empty",
+                 certificate[0] == '\0' ? "certificate" : "key");
+    } else if (!is_file(certificate) ||
+               mbedtls_x509_crt_parse_file(&version->chain, certificate) != 0) {
+        snprintf(said, sizeof said, "can't read the certificate in %.300s", certificate);
+    } else if (!is_file(key) ||
+               mbedtls_pk_parse_keyfile(&version->key, key, NULL, random_for, NULL) != 0) {
+        snprintf(said, sizeof said, "can't read the key in %.300s", key);
+    } else if (mbedtls_pk_check_pair(&version->chain.pk, &version->key, random_for, NULL) != 0) {
+        snprintf(said, sizeof said,
+                 "the key in %.170s doesn't belong to the certificate in %.170s", key,
+                 certificate);
+    } else if (mbedtls_ssl_config_defaults(&version->config, MBEDTLS_SSL_IS_SERVER,
+                                           MBEDTLS_SSL_TRANSPORT_STREAM,
+                                           MBEDTLS_SSL_PRESET_DEFAULT) != 0 ||
+               mbedtls_ssl_conf_own_cert(&version->config, &version->chain, &version->key) !=
+                   0 ||
+               mbedtls_ssl_conf_alpn_protocols(&version->config, protocols) != 0) {
+        snprintf(said, sizeof said, "the encryption library couldn't start");
+    } else {
+        mbedtls_ssl_conf_rng(&version->config, random_for, NULL);
+        return version;
+    }
+    *problem = said;
+    release(version);
+    return NULL;
+}
+
+static void identity_end(void *handle)
+{
+    Identity *identity = handle;
+    if (identity != NULL) {
+        release(identity->version);
+        free(identity->certificate);
+        free(identity->key);
+        free(identity);
+    }
+}
+
+static char *copy_text(const char *text)
+{
+    size_t size = strlen(text) + 1;
+    char *copy = malloc(size);
+    if (copy == NULL) {
+        festrt_fatal(0, "out of memory.");
+    }
+    memcpy(copy, text, size);
+    return copy;
+}
+
+static void *identity_of(const char *certificate, const char *key, const char **problem)
+{
+    *problem = NULL;
+    if (!start(problem)) {
+        return NULL;
+    }
+    Stamp seen[2] = {stamp_of(certificate), stamp_of(key)};
+    Version *version = read_version(certificate, key, problem);
+    if (version == NULL) {
+        return NULL;
+    }
+    Identity *identity = calloc(1, sizeof *identity);
+    if (identity == NULL) {
+        festrt_fatal(0, "out of memory.");
+    }
+    identity->certificate = copy_text(certificate);
+    identity->key = copy_text(key);
+    identity->seen[0] = seen[0];
+    identity->seen[1] = seen[1];
+    identity->version = version;
+    return identity;
+}
+
+static void *accept_as(void *handle, int descriptor)
+{
+    Identity *identity = handle;
+    /* A renewed certificate is taken up here: when either file has
+     * changed, both are read again. Until they can be read and belong
+     * together, as halfway through a renewal they may not, the ones in
+     * use stay, and the files are tried again only once they change again. */
+    Stamp now[2] = {stamp_of(identity->certificate), stamp_of(identity->key)};
+    if (!same_stamp(&now[0], &identity->seen[0]) || !same_stamp(&now[1], &identity->seen[1])) {
+        const char *problem = NULL;
+        Version *renewed = read_version(identity->certificate, identity->key, &problem);
+        identity->seen[0] = now[0];
+        identity->seen[1] = now[1];
+        if (renewed != NULL) {
+            release(identity->version);
+            identity->version = renewed;
+        }
+    }
+    Connection *connection = calloc(1, sizeof *connection);
+    if (connection == NULL) {
+        festrt_fatal(0, "out of memory.");
+    }
+    connection->descriptor = descriptor;
+    connection->version = identity->version;
+    connection->version->users++;
+    mbedtls_ssl_init(&connection->ssl);
+    mbedtls_ssl_config_init(&connection->config);
+    mbedtls_x509_crt_init(&connection->roots);
+    if (mbedtls_ssl_setup(&connection->ssl, &connection->version->config) != 0) {
+        end(connection);
+        return NULL;
+    }
+    mbedtls_ssl_set_bio(&connection->ssl, connection, send_some, receive_some, NULL);
+    return connection;
+}
+
+/* What Mbed TLS answered, as the runtime's callers know it. */
+static long outcome(int result)
+{
+    if (result > 0) {
+        return result;
+    }
+    if (result == 0 || result == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY) {
+        return 0;
+    }
+    if (result == MBEDTLS_ERR_SSL_WANT_READ) {
+        return FESTRT_TLS_WANTS_READ;
+    }
+    if (result == MBEDTLS_ERR_SSL_WANT_WRITE) {
+        return FESTRT_TLS_WANTS_WRITE;
+    }
+    return FESTRT_TLS_BROKEN;
+}
+
+static long take(void *handle, void *into, size_t size)
+{
+    Connection *connection = handle;
+    return outcome(mbedtls_ssl_read(&connection->ssl, into, size));
+}
+
+static long give(void *handle, const void *data, size_t length)
+{
+    Connection *connection = handle;
+    long gave = outcome(mbedtls_ssl_write(&connection->ssl, data, length));
+    return gave == 0 ? FESTRT_TLS_BROKEN : gave; /* the client is gone, so nothing went */
+}
+
 void festkit_tls_use(void)
 {
-    static const FestTls kit = {begin, read_some, write_all, finish};
+    static const FestTls kit = {begin,       read_some, write_all, finish, identity_of,
+                                identity_end, accept_as, take,      give};
     festrt_tls_set(&kit);
 }

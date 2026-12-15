@@ -275,8 +275,61 @@ static void statements(void)
               "failed: app.festl, line 1: a port is a number from 1 to 65535.");
     CHECK_STR(reversed("open port 65536\n"),
               "failed: app.festl, line 1: a port is a number from 1 to 65535.");
+    /* A port that serves HTTPS: each path written out, in a text slot or
+     * from the environment. A path with a space is written back in quotes. */
+#define ANSWER "on request start\n    respond with ok\nend\n"
+#define SECURE                                                                           \
+    "a port that serves HTTPS reads \"open port 443 with certificate cert.pem and key "   \
+    "key.pem\"."
+    const char *secure =
+        "assign memory 1 as text\nassign memory 2 as an integer\n"
+        "open port 443 with certificate /etc/festina/cert.pem and key /etc/festina/key.pem\n"
+        "open port get memory 2 as an integer with certificate get memory 1 as text and key "
+        "get KEY from env\n"
+        "open port get PORT from env with certificate 'my cert.pem' and key 'a and key b.pem'\n"
+        "open port 8443 with certificate get CERT from env and key get memory 1 as text\n"
+        ANSWER;
+    CHECK_STR(reversed(secure), secure);
+    CHECK_STR(reversed("open port 443 with certificate 'cert.pem' and key   key.pem\n" ANSWER),
+              "open port 443 with certificate cert.pem and key key.pem\n" ANSWER);
+    CHECK_STR(reversed("OPEN PORT 443 WITH CERTIFICATE a AND KEY b\n" ANSWER),
+              "open port 443 with certificate a and key b\n" ANSWER);
+    static const char *const shapeless[] = {
+        "open port 80 with certificate a\n",
+        "open port 80 with certificate a and key\n",
+        "open port 80 with certificate and key b\n",
+        "open port 80 with certificate a and b\n",
+        "open port 80 with certificate a key b\n",
+    };
+    for (size_t i = 0; i < sizeof shapeless / sizeof shapeless[0]; i++) {
+        CHECK_STR(reversed(shapeless[i]), "failed: app.festl, line 1: " SECURE);
+    }
+    CHECK_STR(reversed("open port with certificate a and key b\n"),
+              "failed: app.festl, line 1: \"open port\" needs a whole number.");
+    CHECK_STR(reversed("open port 0 with certificate a and key b\n"),
+              "failed: app.festl, line 1: a port is a number from 1 to 65535.");
+    CHECK_STR(reversed("open port 80 with a certificate\n"),
+              "failed: app.festl, line 1: \"open port\" needs a whole number.");
+    CHECK_STR(reversed("assign memory 2 as an integer\nopen port 80 with certificate get "
+                       "memory 2 as an integer and key b\n"),
+              "failed: app.festl, line 2: a path is text, but memory 2 is an integer.");
+    CHECK_STR(reversed("assign memory 2 as an integer\nopen port 80 with certificate a and key "
+                       "get memory 2 as an integer\n"),
+              "failed: app.festl, line 2: a path is text, but memory 2 is an integer.");
+    CHECK_STR(reversed("open port 80 with certificate a and key get memory 9 as text\n"),
+              "failed: app.festl, line 1: memory 9 isn't assigned.");
+    CHECK_STR(reversed("open port 80 with certificate the path and key b\n"),
+              "failed: app.festl, line 1: a certificate's path and its key's are written out, "
+              "read from a text slot, or read from the environment.");
+    CHECK_STR(reversed("open port 80 with certificate a and key get random uuid\n"),
+              "failed: app.festl, line 1: a certificate's path and its key's are written out, "
+              "read from a text slot, or read from the environment.");
+    /* It needs a request block like any port. */
     CHECK_STR(reversed("open port 80 with certificate a and key b\n"),
-              "failed: app.festl, line 1: \"open port with certificate\" can't be compiled yet.");
+              "failed: app.festl, line 1: a program that opens a port needs an \"on request\" "
+              "block to answer what arrives.");
+#undef ANSWER
+#undef SECURE
     CHECK_STR(reversed("open port 80\non request start\n    respond with status 99\nend\n"),
               "failed: app.festl, line 3: an http code is a number from 100 to 599.");
     CHECK_STR(reversed("assign memory 1 as a file\nopen port 80\non request start\n"

@@ -12,6 +12,8 @@
  *   server.pem, server.key    for localhost and 127.0.0.1
  *   expired.pem, expired.key  the same, valid only in the year 2001
  *   future.pem, future.key    the same, valid only from the year 2090
+ *   renewed.pem, renewed.key  for the same names, with a key of its own,
+ *                             signed by the other authority
  * False when a file could not be made. */
 bool certs_write(const char *folder);
 

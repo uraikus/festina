@@ -375,7 +375,30 @@ typedef struct {
     bool (*write)(void *connection, const void *data, size_t length);
     /* Ends the encryption and frees it; the descriptor stays the caller's. */
     void (*end)(void *connection);
+
+    /* ---- A server's side, on descriptors that don't block ---- */
+
+    /* Reads a server's certificate and key from two PEM files. Gives what
+     * `accept` takes, or NULL with why in `*problem`, as `begin` does.
+     * When the files change later, connections accepted from then on get
+     * the new ones, once both can be read and belong together. */
+    void *(*identity)(const char *certificate, const char *key, const char **problem);
+    void (*identity_end)(void *identity);
+    /* The server's side of a connection that has just been accepted. The
+     * handshake is done by `take` and `give` as they go. NULL when it
+     * can't be set up. */
+    void *(*accept)(void *identity, int descriptor);
+    /* Reads up to `size` bytes without waiting: how many, 0 when the
+     * client has said it is done, or one of the values below. */
+    long (*take)(void *connection, void *into, size_t size);
+    /* Writes without waiting: how many bytes went, or one of the values
+     * below. After FESTRT_TLS_WANTS_…, the next call gives the same bytes. */
+    long (*give)(void *connection, const void *data, size_t length);
 } FestTls;
+
+#define FESTRT_TLS_BROKEN (-1)      /* the connection can't go on */
+#define FESTRT_TLS_WANTS_READ (-2)  /* call again once the descriptor can be read */
+#define FESTRT_TLS_WANTS_WRITE (-3) /* call again once it can be written */
 
 void festrt_tls_set(const FestTls *kit);
 /* The tls kit, or NULL in a program built without it. */

@@ -54,7 +54,7 @@
     F(festrt_context_end) F(festrt_start_wait) F(festrt_wait) F(festrt_wait_all) F(festrt_lock)               \
     F(festrt_unlock) F(festrt_path_read_start) F(festrt_path_read_finish)                \
     F(festrt_path_write_start) F(festrt_path_write_finish)                               \
-    F(festkit_http_open_port) F(festkit_http_on_request) F(festkit_http_request_text)    \
+    F(festkit_http_open_port) F(festkit_http_open_port_secure) F(festkit_http_on_request) F(festkit_http_request_text)    \
     F(festkit_http_set_status) F(festkit_http_set_header) F(festkit_http_respond)        \
     F(festkit_http_respond_status) F(festkit_http_file_start)                            \
     F(festkit_http_file_finish) F(festkit_http_piece_count) F(festkit_http_piece)        \
@@ -480,7 +480,7 @@ bool compile_executable(const FnbProgram *program, const size_t *lines, const ch
         needed[3] = needed[3] || opcode == OP_CONNECT_POSTGRES;
         /* Whether a PostgreSQL connection is encrypted is known only while
          * running, so the tls kit comes with every one (3.27). */
-        needed[4] = needed[4] || opcode == OP_CONNECT_POSTGRES;
+        needed[4] = needed[4] || opcode == OP_CONNECT_POSTGRES || opcode == OP_OPEN_PORT_SECURE;
         needed[1] = needed[1] || opcode == OP_PRINT_GROUP || opcode == OP_PRINT_THING ||
                     opcode == OP_RESPOND_THING || opcode == OP_RESPOND_GROUP ||
                     (opcode & 0xFFF0) == OP_GET_PROPERTY ||

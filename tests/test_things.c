@@ -1860,6 +1860,165 @@ static void randoms(void)
 #undef NUMBERS
 }
 
+/* ---- A port that serves HTTPS (specification.md 3.16) ---- */
+
+static void secure_ports(void)
+{
+#define ANSWER "on request start\n    respond with ok\nend\n"
+#define SECURE                                                                           \
+    "a port that serves HTTPS reads \"open port 443 with certificate cert.pem and key "   \
+    "key.pem\"."
+#define PATHS                                                                            \
+    "a certificate's path and its key's are written out, read from a text slot, or "     \
+    "read from the environment."
+    gives("assign $cert as text\nassign $port as an integer\nset $cert to /etc/cert.pem\n"
+          "set $port to 8443\n"
+          "open port 443 with certificate /etc/festina/cert.pem and key /etc/festina/key.pem\n"
+          "open port $port with certificate $cert and key get KEY from env\n"
+          "open port get PORT from env with certificate 'my cert.pem' and key $cert\n"
+          "Open Port 80\n" ANSWER,
+          "assign memory 1 as text\nassign memory 2 as an integer\n"
+          "set memory 1 to /etc/cert.pem\nset memory 2 to 8443\n"
+          "open port 443 with certificate /etc/festina/cert.pem and key /etc/festina/key.pem\n"
+          "open port get memory 2 as an integer with certificate get memory 1 as text and key "
+          "get KEY from env\n"
+          "open port get PORT from env with certificate 'my cert.pem' and key get memory 1 as "
+          "text\n"
+          "open port 80\n" ANSWER);
+#define TYPED "assign $cert as text\nassign $n as an integer\nset $n to 1\nset $cert to a\n"
+    source_fails(TYPED "open port 443 with certificate $cert\n" ANSWER, 5, SECURE);
+    source_fails(TYPED "open port 443 with certificate $cert and key\n" ANSWER, 5, SECURE);
+    source_fails(TYPED "open port 443 with certificate and key $cert\n" ANSWER, 5, SECURE);
+    source_fails(TYPED "open port 443 with certificate $n and key $cert\n" ANSWER, 5,
+                 "a path is text, but $n is an integer.");
+    source_fails(TYPED "open port 443 with certificate $cert and key $n\n" ANSWER, 5,
+                 "a path is text, but $n is an integer.");
+    source_fails(TYPED "open port 443 with certificate $missing and key $cert\n" ANSWER, 5,
+                 "$missing isn't assigned.");
+    source_fails(TYPED "open port 443 with certificate the path and key $cert\n" ANSWER, 5,
+                 PATHS);
+    source_fails(TYPED "open port 443 with certificate $cert and key get random uuid\n" ANSWER,
+                 5, PATHS);
+    source_fails(TYPED "open port $cert with certificate $cert and key $cert\n" ANSWER, 5,
+                 "\"open port\" needs a whole number, but $cert is text.");
+    source_fails(TYPED "open port with certificate $cert and key $cert\n" ANSWER, 5,
+                 "\"open port\" needs a whole number.");
+    source_fails(TYPED "open port 70000 with certificate $cert and key $cert\n" ANSWER, 5,
+                 "a port is a number from 1 to 65535.");
+    source_fails(TYPED "open port 443 with certificate $cert and key $cert\n", 5,
+                 "a program that opens a port needs an \"on request\" block to answer what "
+                 "arrives.");
+
+    /* A slot that holds a path is read, so one a block changes needs its
+     * lock, whichever path it is. */
+    static const char *const shared[] = {
+        "open port 443 with certificate $path and key key.pem",
+        "open port 443 with certificate cert.pem and key $path",
+        "open port $port with certificate cert.pem and key key.pem",
+    };
+    for (size_t i = 0; i < sizeof shared / sizeof shared[0]; i++) {
+        char program[500];
+        snprintf(program, sizeof program,
+                 "assign $path as text\nassign $port as an integer\nset $path to a\nset $port "
+                 "to 1\nwithout blocking start\n    lock $path and $port\n    set $path to "
+                 "b\n    set $port to 2\n    unlock $path and $port\nend\n%s\n" ANSWER,
+                 shared[i]);
+        source_fails(program, 11, i == 2 ? "$port can be used by another context at the same "
+                                           "time, so lock it first."
+                                         : "$path can be used by another context at the same "
+                                           "time, so lock it first.");
+    }
+
+    /* Files built by hand. Slots: 2 an integer, 3 text. */
+#define REQUEST()                                                                        \
+    do {                                                                                 \
+        fnb_emit(&writer, OP_ON_REQUEST, 0, NULL, 0);                                    \
+        EMIT(OP_RESPOND_TEXT_CONSTANT, 0, fnb_text(&writer, "ok", 2));                   \
+        fnb_emit(&writer, OP_END, 0, NULL, 0);                                           \
+    } while (0)
+    uint64_t cert, name;
+    begin();
+    cert = fnb_text(&writer, "cert.pem", 8);
+    name = fnb_text(&writer, "KEY", 3);
+    EMIT(OP_OPEN_PORT_SECURE, FNB_VALUE_CONSTANT, 443, FNB_PATH_CONSTANT, cert, FNB_PATH_ENV,
+         name);
+    EMIT(OP_OPEN_PORT_SECURE, 0, 2, FNB_PATH_SLOT, 3, FNB_PATH_SLOT, 3);
+    EMIT(OP_OPEN_PORT_SECURE, FNB_VALUE_FROM_ENV, name, FNB_PATH_ENV, name, FNB_PATH_CONSTANT,
+         cert);
+    REQUEST();
+    CHECK(load());
+    static const struct {
+        unsigned flags;
+        uint64_t operands[5];
+        const char *message;
+    } broken[] = {
+        {FNB_VALUE_CONSTANT, {0, 0, 0, 0, 0}, "its constant is damaged."},
+        {FNB_VALUE_CONSTANT, {65536, 0, 0, 0, 0}, "its constant is damaged."},
+        {FNB_VALUE_CONSTANT, {443, 3, 0, 0, 0}, "the instruction is damaged."},
+        {FNB_VALUE_CONSTANT, {443, 0, 0, 3, 0}, "the instruction is damaged."},
+        {FNB_VALUE_CONSTANT, {443, UINT64_MAX, 0, 0, 0}, "the instruction is damaged."},
+        {FNB_VALUE_CONSTANT,
+         {443, FNB_PATH_CONSTANT, (uint64_t)9 << 32, 0, 0},
+         "its text lies outside the file."},
+        {FNB_VALUE_CONSTANT,
+         {443, 0, 0, FNB_PATH_CONSTANT, (uint64_t)9 << 32},
+         "its text lies outside the file."},
+        {FNB_VALUE_CONSTANT,
+         {443, FNB_PATH_ENV, (uint64_t)9 << 32, 0, 0},
+         "its text lies outside the file."},
+        {FNB_VALUE_CONSTANT,
+         {443, FNB_PATH_SLOT, 2, 0, 0},
+         "memory 2 is an integer, but OPEN_PORT_SECURE needs text."},
+        {FNB_VALUE_CONSTANT,
+         {443, 0, 0, FNB_PATH_SLOT, 2},
+         "memory 2 is an integer, but OPEN_PORT_SECURE needs text."},
+        {FNB_VALUE_CONSTANT, {443, 0, 0, FNB_PATH_SLOT, 9}, "memory 9 is no slot of this file."},
+        {0, {3, 0, 0, 0, 0}, "memory 3 is text, but OPEN_PORT_SECURE needs an integer."},
+        {0, {9, 0, 0, 0, 0}, "memory 9 is no slot of this file."},
+        {FNB_VALUE_CONSTANT | FNB_VALUE_FROM_ENV, {443, 0, 0, 0, 0},
+         "the instruction is damaged."},
+        {FNB_VALUE_FROM_ENV, {(uint64_t)9 << 32, 0, 0, 0, 0}, "its text lies outside the file."},
+        /* The paths are checked whatever the port comes from. */
+        {FNB_VALUE_FROM_ENV, {0, 3, 0, 0, 0}, "the instruction is damaged."},
+        {FNB_VALUE_FROM_ENV, {0, 0, 0, FNB_PATH_SLOT, 2},
+         "memory 2 is an integer, but OPEN_PORT_SECURE needs text."},
+        {FNB_VALUE_FROM_ENV, {0, FNB_PATH_CONSTANT, (uint64_t)9 << 32, 0, 0},
+         "its text lies outside the file."},
+    };
+    for (size_t i = 0; i < sizeof broken / sizeof broken[0]; i++) {
+        char expected[200];
+        begin();
+        fnb_emit(&writer, OP_OPEN_PORT_SECURE, (uint16_t)broken[i].flags, broken[i].operands, 5);
+        REQUEST();
+        snprintf(expected, sizeof expected, "app.fnb, instruction 3: %s", broken[i].message);
+        rejected(expected);
+    }
+    for (size_t count = 0; count <= 6; count++) {
+        static const uint64_t operands[6] = {443, 0, 0, 0, 0, 0};
+        if (count == 5) {
+            continue;
+        }
+        begin();
+        fnb_emit(&writer, OP_OPEN_PORT_SECURE, FNB_VALUE_CONSTANT, operands, count);
+        REQUEST();
+        rejected("app.fnb, instruction 3: OPEN_PORT_SECURE has the wrong number of operands.");
+    }
+    /* It needs a request block, and its slots must be assigned on the way. */
+    begin();
+    EMIT(OP_OPEN_PORT_SECURE, FNB_VALUE_CONSTANT, 443, 0, 0, 0, 0);
+    rejected("app.fnb, instruction 3: OPEN_PORT in a program with no ON_REQUEST.");
+    begin();
+    EMIT(OP_MEMORY_FREE, 0, 3);
+    EMIT(OP_OPEN_PORT_SECURE, FNB_VALUE_CONSTANT, 443, 0, 0, FNB_PATH_SLOT, 3);
+    REQUEST();
+    rejected("app.fnb, instruction 4: memory 3 isn't assigned.");
+#undef ANSWER
+#undef SECURE
+#undef PATHS
+#undef TYPED
+#undef REQUEST
+}
+
 void test_things(void)
 {
     diagnostics_init(&diagnostics);
@@ -1875,6 +2034,7 @@ void test_things(void)
     attempts();
     on_error();
     randoms();
+    secure_ports();
     fnb_writer_free(&writer);
     diagnostics_free(&diagnostics);
     free(bytes);

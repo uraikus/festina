@@ -122,7 +122,18 @@ ar rcs build/libfestkit_tls.a build/festkit_tls.o build/mbedtls/*.o
 # password, and stopped when the script ends. Where no server is installed
 # the tests that need one are passed over, unless FESTINA_NEED_POSTGRES=1
 # says that would be a mistake, as it does in CI.
-unset FESTINA_TEST_POSTGRES FESTINA_TEST_POSTGRES_SOCKET FESTINA_TEST_CERTS
+# Certificates of the tests' own (tests/certs.h): an authority, and what
+# it signed for localhost. The servers the tests start show them, and the
+# tests check them against that authority.
+rm -rf build/certs
+mkdir -p build/certs
+build/festina-tests --write-certificates build/certs
+FESTINA_TEST_CERTS="$(pwd)/build/certs"
+FESTINA_TEST_CERT="$FESTINA_TEST_CERTS/server.pem"
+FESTINA_TEST_KEY="$FESTINA_TEST_CERTS/server.key"
+export FESTINA_TEST_CERTS FESTINA_TEST_CERT FESTINA_TEST_KEY
+
+unset FESTINA_TEST_POSTGRES FESTINA_TEST_POSTGRES_SOCKET
 postgres_bin=""
 for candidate in "$(pg_config --bindir 2>/dev/null || true)" /usr/lib/postgresql/*/bin; do
     if [ -n "$candidate" ] && [ -x "$candidate/initdb" ] && [ -x "$candidate/pg_ctl" ]; then
@@ -152,9 +163,10 @@ if [ -n "$postgres_bin" ]; then
     postgres_home="$(mktemp -d /tmp/festina-postgres.XXXXXX)"
     chmod 755 "$postgres_home"
     echo secret >"$postgres_home/password"
-    # The server offers encryption, with a certificate the tests' own
-    # authority signed (tests/certs.h).
-    build/festina-tests --write-certificates "$postgres_home"
+    # The server offers encryption, with the tests' certificate.
+    cp "$FESTINA_TEST_CERTS"/ca.pem "$FESTINA_TEST_CERTS"/server.pem \
+        "$FESTINA_TEST_CERTS"/server.key "$postgres_home"/
+    chmod 600 "$postgres_home/server.key"
     if [ -n "$postgres_as" ]; then
         chown -R postgres "$postgres_home"
     fi
@@ -171,7 +183,6 @@ if [ -n "$postgres_bin" ]; then
                 >"$postgres_home/start.log" 2>&1; then
                 export FESTINA_TEST_POSTGRES="postgres://festina:secret@127.0.0.1:$postgres_port/postgres"
                 export FESTINA_TEST_POSTGRES_SOCKET="host=$postgres_home port=$postgres_port user=festina password=secret dbname=postgres"
-                export FESTINA_TEST_CERTS="$postgres_home"
                 break
             fi
             postgres_port=$((postgres_port + 101))
@@ -410,18 +421,22 @@ fi
 # must be name.expected and what the program prints name.out; asked to
 # stop, it must end with exit code 0. Each is run from .fest, from .fnb
 # and as a native executable.
-$CC -std=c11 -Wall -Wextra -Wpedantic -Werror -O1 tests/tools/http_client.c -o build/http-client
+# shellcheck disable=SC2086
+$CC -std=c11 -Wall -Wextra -Wpedantic -Werror -O1 $mbed_flags tests/tools/http_client.c \
+    -o build/http-client build/mbedtls/libmbedtls.a
 port=18431
 # $1 names the run; the rest is the command, run in build/cases.
 serve_case() {
     label="$1"
     shift
     count=$((count + 1))
-    (cd build/cases && FESTINA_TEST_HTTP_PORT=$port exec "$@" >"$name.stdout" 2>"$name.stderr") &
+    (cd build/cases && FESTINA_TEST_HTTP_PORT=$port FESTINA_TEST_HTTPS_PORT=$((port + 1000)) \
+        exec "$@" >"$name.stdout" 2>"$name.stderr") &
     server=$!
     status=0
     if build/http-client $port wait; then
-        build/http-client $port "tests/cases/serve/$name.requests" >"build/cases/$name.answers" 2>&1
+        FESTINA_TEST_HTTPS_PORT=$((port + 1000)) build/http-client $port \
+            "tests/cases/serve/$name.requests" >"build/cases/$name.answers" 2>&1
         kill -TERM "$server" 2>/dev/null || true
     else
         kill -KILL "$server" 2>/dev/null || true

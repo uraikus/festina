@@ -8,6 +8,7 @@
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,6 +18,7 @@
 
 #include "certs.h"
 #include "check.h"
+#include "festkit_http.h"
 #include "festkit_tls.h"
 #include "festrt.h"
 #include "mbedtls/ssl.h"
@@ -274,6 +276,276 @@ static void carries(void)
     part(descriptor);
 }
 
+/* ---- A server's side ---- */
+
+/* Waits until the descriptor can be read, or written. */
+static void wait_for(int descriptor, bool to_write)
+{
+    struct pollfd waited = {descriptor, to_write ? POLLOUT : POLLIN, 0};
+    (void)poll(&waited, 1, 20000);
+}
+
+/* One connection served with `identity` through the kit's server side,
+ * which never waits inside the kit. The client, in a process of its own,
+ * is the kit's client side: it checks the certificate against `roots`,
+ * and must be refused with `expected`, or else send 200,000 bytes and get
+ * them all back. */
+static void serves(void *identity, const char *roots, const char *expected)
+{
+    enum { TOTAL = 200000, PIECE = 7000 };
+    const FestTls *kit = festrt_tls();
+    struct sockaddr_in address;
+    socklen_t length = sizeof address;
+    int listener = socket(AF_INET, SOCK_STREAM, 0);
+    memset(&address, 0, sizeof address);
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    CHECK(listener >= 0 && bind(listener, (struct sockaddr *)&address, sizeof address) == 0 &&
+          listen(listener, 1) == 0 &&
+          getsockname(listener, (struct sockaddr *)&address, &length) == 0);
+    fflush(NULL);
+    pid_t client = fork();
+    if (client == 0) {
+        const char *problem = NULL;
+        static char sent[TOTAL], back[TOTAL];
+        int descriptor = socket(AF_INET, SOCK_STREAM, 0);
+        close(listener);
+        if (connect(descriptor, (struct sockaddr *)&address, sizeof address) != 0) {
+            _exit(2);
+        }
+        void *connection = kit->begin(descriptor, "localhost", roots, FESTRT_TLS_HOST, &problem);
+        if (expected != NULL) {
+            _exit(connection == NULL && problem != NULL &&
+                          strncmp(problem, expected, strlen(expected)) == 0
+                      ? 0
+                      : 3);
+        }
+        if (connection == NULL) {
+            fprintf(stderr, "    refused: %s\n", problem != NULL ? problem : "(nothing)");
+            _exit(4);
+        }
+        festrt_random_bytes(sent, TOTAL);
+        for (size_t done = 0; done < TOTAL; done += PIECE) {
+            size_t piece = TOTAL - done < PIECE ? TOTAL - done : PIECE, got = 0;
+            if (!kit->write(connection, sent + done, piece)) {
+                _exit(5);
+            }
+            while (got < piece) {
+                long more = kit->read(connection, back + done + got, piece - got);
+                if (more <= 0) {
+                    _exit(6);
+                }
+                got += (size_t)more;
+            }
+        }
+        kit->end(connection);
+        _exit(memcmp(sent, back, TOTAL) == 0 ? 0 : 7);
+    }
+    int descriptor = accept(listener, NULL, NULL);
+    close(listener);
+    CHECK(descriptor >= 0 && fcntl(descriptor, F_SETFL, O_NONBLOCK) == 0);
+    void *connection = kit->accept(identity, descriptor);
+    CHECK(connection != NULL);
+    size_t echoed = 0;
+    bool waited_to_read = false, ended = false;
+    while (connection != NULL && !ended) {
+        char bytes[3000]; /* less than the client sends at a time */
+        long took = kit->take(connection, bytes, sizeof bytes);
+        if (took == FESTRT_TLS_WANTS_READ || took == FESTRT_TLS_WANTS_WRITE) {
+            waited_to_read = waited_to_read || took == FESTRT_TLS_WANTS_READ;
+            wait_for(descriptor, took == FESTRT_TLS_WANTS_WRITE);
+            continue;
+        }
+        if (took <= 0) {
+            /* The client's goodbye after its bytes, or, where it refused
+             * the certificate, the end of a handshake that failed. */
+            ended = true;
+            CHECK(expected != NULL || took == 0);
+            break;
+        }
+        for (long given = 0; given < took;) {
+            long gave = kit->give(connection, bytes + given, (size_t)(took - given));
+            if (gave == FESTRT_TLS_WANTS_READ || gave == FESTRT_TLS_WANTS_WRITE) {
+                wait_for(descriptor, gave == FESTRT_TLS_WANTS_WRITE);
+            } else if (gave <= 0) {
+                ended = true;
+                CHECK(false);
+                break;
+            } else {
+                given += gave;
+            }
+        }
+        echoed += (size_t)took;
+    }
+    CHECK(expected != NULL ? echoed == 0 : echoed == TOTAL);
+    CHECK(waited_to_read); /* it came back instead of waiting inside */
+    if (connection != NULL) {
+        kit->end(connection);
+    }
+    close(descriptor);
+    int status = 0;
+    waitpid(client, &status, 0);
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        fprintf(stderr, "    the client ended with %d\n", WEXITSTATUS(status));
+    }
+}
+
+/* Puts a copy of `from` where `to` is, as a new file, the way a renewal
+ * replaces a certificate. */
+static void replace(const char *from, const char *to)
+{
+    char fresh[700], line[300];
+    snprintf(fresh, sizeof fresh, "%s.new", to);
+    FILE *source = fopen(from, "r"), *copy = fopen(fresh, "w");
+    CHECK(source != NULL && copy != NULL);
+    if (source != NULL && copy != NULL) {
+        while (fgets(line, sizeof line, source) != NULL) {
+            fputs(line, copy);
+        }
+    }
+    if (source != NULL) {
+        fclose(source);
+    }
+    if (copy != NULL) {
+        fclose(copy);
+    }
+    CHECK(rename(fresh, to) == 0);
+}
+
+/* What `identity` says of two files that are no certificate and its key. */
+static void no_identity(const char *certificate, const char *key, const char *expected)
+{
+    const char *problem = NULL;
+    void *identity = festrt_tls()->identity(certificate, key, &problem);
+    CHECK(identity == NULL);
+    CHECK_STR(problem != NULL ? problem : "", expected);
+    if (identity != NULL) {
+        festrt_tls()->identity_end(identity);
+    }
+}
+
+/* Opens an HTTPS port, which must fail with `expected`. */
+static void no_port(int64_t port, const char *certificate, size_t certificate_length,
+                    const char *key, const char *expected)
+{
+    FestText kept = {NULL, 0, 0};
+    int64_t line = -1;
+    festrt_catch(NULL, true);
+    festkit_http_open_port_secure(NULL, port, certificate, certificate_length, key, strlen(key),
+                                  0);
+    festrt_catch(NULL, false);
+    CHECK(festrt_take_failure(&kept, &line));
+    festrt_append_text(&kept, "", 1);
+    CHECK_STR(kept.data != NULL ? kept.data : "", expected);
+    festrt_text_free(&kept);
+}
+
+static void server_side(const char *ours, const char *other)
+{
+    static const char *const untrusted =
+        "its certificate isn't signed by an authority in the sslrootcert file";
+    const FestTls *kit = festrt_tls();
+    char certificate[600], key[600], renewed[600], renewed_key[600], live[600], live_key[600],
+        expected[1400];
+    snprintf(certificate, sizeof certificate, "%s/server.pem", folder);
+    snprintf(key, sizeof key, "%s/server.key", folder);
+    snprintf(renewed, sizeof renewed, "%s/renewed.pem", folder);
+    snprintf(renewed_key, sizeof renewed_key, "%s/renewed.key", folder);
+    snprintf(live, sizeof live, "%s/live.pem", folder);
+    snprintf(live_key, sizeof live_key, "%s/live.key", folder);
+
+    /* Files that aren't there, that are something else, or that don't
+     * belong together: the message names the file. */
+    snprintf(expected, sizeof expected, "can't read the certificate in %s", live);
+    no_identity(live, key, expected);
+    snprintf(expected, sizeof expected, "can't read the key in %s", live_key);
+    no_identity(certificate, live_key, expected);
+    snprintf(expected, sizeof expected, "can't read the certificate in %s", key);
+    no_identity(key, key, expected);
+    snprintf(expected, sizeof expected, "can't read the key in %s", certificate);
+    no_identity(certificate, certificate, expected);
+    snprintf(expected, sizeof expected,
+             "the key in %s doesn't belong to the certificate in %s", renewed_key, certificate);
+    no_identity(certificate, renewed_key, expected);
+    no_identity("", key, "the certificate's path is empty");
+    no_identity(certificate, "", "the key's path is empty");
+    /* A folder is no file. */
+    snprintf(expected, sizeof expected, "can't read the certificate in %s", folder);
+    no_identity(folder, key, expected);
+    snprintf(expected, sizeof expected, "can't read the key in %s", folder);
+    no_identity(certificate, folder, expected);
+
+    /* The same through `open port`, which says which port it was. */
+    snprintf(expected, sizeof expected, "can't open port 8443: can't read the certificate in %s.",
+             live);
+    no_port(8443, live, strlen(live), key, expected);
+    snprintf(expected, sizeof expected,
+             "can't open port 443: the key in %s doesn't belong to the certificate in %s.",
+             renewed_key, certificate);
+    no_port(443, certificate, strlen(certificate), renewed_key, expected);
+    no_port(0, certificate, strlen(certificate), key,
+            "a port is a number from 1 to 65535, not 0.");
+    no_port(65536, live, strlen(live), key, "a port is a number from 1 to 65535, not 65536.");
+    no_port(8443, "a\0b", 3, key, "can't open port 8443: a path can't hold a zero byte.");
+    festrt_tls_set(NULL);
+    no_port(8443, certificate, strlen(certificate), key,
+            "this needs the tls kit, which this program was built without.");
+    festkit_tls_use();
+    {
+        /* A port that is taken: the certificate was read, and is let go of. */
+        struct sockaddr_in address;
+        socklen_t length = sizeof address;
+        int taken = socket(AF_INET, SOCK_STREAM, 0);
+        memset(&address, 0, sizeof address);
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_ANY);
+        CHECK(taken >= 0 && bind(taken, (struct sockaddr *)&address, sizeof address) == 0 &&
+              listen(taken, 1) == 0 &&
+              getsockname(taken, (struct sockaddr *)&address, &length) == 0);
+        snprintf(expected, sizeof expected, "can't open port %d: it is already in use.",
+                 ntohs(address.sin_port));
+        no_port(ntohs(address.sin_port), certificate, strlen(certificate), key, expected);
+        close(taken);
+    }
+
+    replace(certificate, live);
+    replace(key, live_key);
+    const char *problem = NULL;
+    void *identity = kit->identity(live, live_key, &problem);
+    CHECK(identity != NULL && problem == NULL);
+    if (identity == NULL) {
+        return;
+    }
+    serves(identity, ours, NULL);
+    serves(identity, ours, NULL); /* and again, on a new connection */
+    serves(identity, other, untrusted);
+
+    /* A renewal, one file at a time. With only the certificate new, the
+     * two don't belong together, and the old ones stay in use. */
+    replace(renewed, live);
+    serves(identity, ours, NULL);
+    serves(identity, ours, NULL);
+    /* With the key new as well, connections from then on get the new
+     * certificate, which the other authority signed. */
+    replace(renewed_key, live_key);
+    serves(identity, other, NULL);
+    serves(identity, ours, untrusted);
+    /* Files that go missing, or turn into something unreadable, change
+     * nothing about what is in use. */
+    CHECK(unlink(live) == 0);
+    serves(identity, other, NULL);
+    replace(key, live);
+    serves(identity, other, NULL);
+    /* And back to the first pair. */
+    replace(key, live_key);
+    replace(certificate, live);
+    serves(identity, ours, NULL);
+    kit->identity_end(identity);
+    kit->identity_end(NULL);
+    CHECK(unlink(live) == 0 && unlink(live_key) == 0);
+}
+
 void test_tls(void)
 {
     static const char *const untrusted =
@@ -405,6 +677,9 @@ void test_tls(void)
         CHECK(unlink(mixed) == 0);
     }
 
+    snprintf(expected, sizeof expected, "can't read the certificates in %s", folder);
+    meets(SERVES, "server.pem", "server.key", "localhost", folder, FESTRT_TLS_HOST, expected);
+
     /* What answers is no TLS, or nothing. */
     meets(SPEAKS_PLAIN, "server.pem", "server.key", "localhost", ours, FESTRT_TLS_HOST,
           "the encrypted connection couldn't be set up (");
@@ -413,8 +688,12 @@ void test_tls(void)
     meets(HANGS_UP, "server.pem", "server.key", "localhost", ours, FESTRT_TLS_HOST,
           "the encrypted connection couldn't be set up (");
 
-    static const char *const files[] = {"ca.pem",      "other-ca.pem", "server.pem", "server.key",
-                                        "expired.pem", "expired.key",  "future.pem", "future.key"};
+    server_side(ours, other);
+
+    static const char *const files[] = {"ca.pem",      "other-ca.pem", "server.pem",
+                                        "server.key",  "expired.pem",  "expired.key",
+                                        "future.pem",  "future.key",   "renewed.pem",
+                                        "renewed.key"};
     for (size_t i = 0; i < sizeof files / sizeof files[0]; i++) {
         CHECK(unlink(in_folder(files[i])) == 0);
     }

@@ -100,8 +100,12 @@ bool certs_write(const char *folder)
     static const char *const other = "CN=Another Authority,O=Festina tests";
     static const char *const server = "CN=localhost,O=Festina tests";
     static const char *const from = "20200101000000", *const until = "20991231235959";
-    mbedtls_pk_context authority, stranger, key;
+    mbedtls_pk_context authority, stranger, key, second;
     bool made = new_key(&authority) && new_key(&stranger) && new_key(&key) &&
+                new_key(&second) &&
+                certificate(folder, "renewed.pem", server, &second, other, &stranger, false,
+                            from, until) &&
+                key_file(folder, "renewed.key", &second) &&
                 certificate(folder, "ca.pem", ours, &authority, ours, &authority, true, from,
                             until) &&
                 certificate(folder, "other-ca.pem", other, &stranger, other, &stranger, true,
@@ -118,5 +122,6 @@ bool certs_write(const char *folder)
     mbedtls_pk_free(&authority);
     mbedtls_pk_free(&stranger);
     mbedtls_pk_free(&key);
+    mbedtls_pk_free(&second);
     return made;
 }

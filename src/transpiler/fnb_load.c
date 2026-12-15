@@ -34,6 +34,8 @@ typedef enum {
     FORM_LOOP,          /* the index of a WHILE or FOR_EACH instruction */
     FORM_TEXT_VALUE,    /* text: a text slot, a constant, or a source */
     FORM_CONNECT,       /* text as FORM_TEXT_VALUE has it, then a count from 1 to 1000 */
+    FORM_SECURE_PORT,   /* a number as FORM_NUMBER has it, then two paths, each a kind
+                           and a value */
     FORM_ATTEMPT,       /* the index of an ATTEMPT instruction */
     FORM_SLOT_ATTEMPT   /* a slot, then the index of an ATTEMPT instruction */
 } OperandForm;
@@ -201,6 +203,7 @@ static const OpcodeInfo opcodes[] = {
     {OP_ON_ROUTE, "ON_ROUTE", FORM_TEXT_CONSTANT, 0, 0, 0, 0},
     {OP_USE_ROUTE, "USE_ROUTE", FORM_NONE, 0, 0, 0, 0},
     {OP_SET_STATUS, "SET_STATUS", FORM_NUMBER, 0, 0, CONSTANT | ENV, 0},
+    {OP_OPEN_PORT_SECURE, "OPEN_PORT_SECURE", FORM_SECURE_PORT, 0, 0, CONSTANT | ENV, 0},
     {OP_SET_HEADER, "SET_HEADER", FORM_NAME_VALUE, 0, 0, CONSTANT | ENV, 0},
     {OP_RESPOND_TEXT, "RESPOND_TEXT", FORM_SLOT, FNB_TEXT, 0, ENV, 0},
     {OP_RESPOND_TEXT_CONSTANT, "RESPOND_TEXT_CONSTANT", FORM_TEXT_CONSTANT, 0, 0, 0, 0},
@@ -270,7 +273,8 @@ void fnb_slot_uses(uint16_t opcode, uint16_t flags, const uint64_t *operands, si
         /* The value is a property, which reads the thing it belongs to, or
          * a random value, which reads the slots that bound it. */
         size_t at = info->form == FORM_SLOT || info->form == FORM_NUMBER ||
-                            info->form == FORM_TEXT_VALUE || info->form == FORM_CONNECT
+                            info->form == FORM_TEXT_VALUE || info->form == FORM_CONNECT ||
+                            info->form == FORM_SECURE_PORT
                         ? 0
                         : 1;
         uint32_t bounds[2];
@@ -323,8 +327,14 @@ void fnb_slot_uses(uint16_t opcode, uint16_t flags, const uint64_t *operands, si
     case FORM_NUMBER:
     case FORM_TEXT_VALUE:
     case FORM_CONNECT:
+    case FORM_SECURE_PORT:
         if (!named && !(flags & CONSTANT)) {
             visit(context, (uint32_t)operands[0], FNB_USE_READ);
+        }
+        for (size_t i = 1; info->form == FORM_SECURE_PORT && i + 1 < count; i += 2) {
+            if (operands[i] == FNB_PATH_SLOT) {
+                visit(context, (uint32_t)operands[i + 1], FNB_USE_READ);
+            }
         }
         break;
     case FORM_SLOT_ATTEMPT:
@@ -901,6 +911,27 @@ static bool random_operand(Loader *l, uint64_t operand, unsigned type)
     return true;
 }
 
+static bool source_operand(Loader *l, unsigned source, uint64_t operand);
+
+/* The certificate's path and the key's in OPEN_PORT_SECURE: each a kind,
+ * then text among the constants, a text slot, or a name in the environment. */
+static bool secure_paths(Loader *l, const FnbInstruction *instruction)
+{
+    uint32_t slot;
+    for (size_t i = 1; i <= 3; i += 2) {
+        uint64_t kind = fnb_operand(instruction, i), value = fnb_operand(instruction, i + 1);
+        if (kind > FNB_PATH_ENV) {
+            return FAIL(l, HERE "the instruction is damaged.", l->file, (unsigned long)l->index);
+        }
+        if (!(kind == FNB_PATH_CONSTANT ? text_constant(l, value)
+              : kind == FNB_PATH_SLOT   ? typed_slot(l, value, FNB_TEXT, &slot)
+                                        : source_operand(l, FNB_SOURCE_ENV, value))) {
+            return false;
+        }
+    }
+    return true;
+}
+
 /* The operand of a value that comes from `source`: a name where the
  * source has one, and nothing otherwise. */
 static bool source_operand(Loader *l, unsigned source, uint64_t operand)
@@ -1320,6 +1351,9 @@ static bool check_operands(Loader *l)
     case FORM_POSITION:
         counted = count == 3;
         break;
+    case FORM_SECURE_PORT:
+        counted = count == 5;
+        break;
     default:
         counted = count == 1;
         break;
@@ -1583,6 +1617,9 @@ static bool check_operands(Loader *l)
             l->info->form == FORM_TEXT_VALUE || l->info->form == FORM_CONNECT) {
             return source_operand(l, source, operand);
         }
+        if (l->info->form == FORM_SECURE_PORT) {
+            return source_operand(l, source, operand) && secure_paths(l, &instruction);
+        }
         if (l->info->form == FORM_NAME_VALUE) {
             return header_name(l, operand) &&
                    source_operand(l, source, fnb_operand(&instruction, 1));
@@ -1699,12 +1736,17 @@ static bool check_operands(Loader *l)
         return typed_slot(l, operand, l->info->target, &slot) &&
                text_constant(l, fnb_operand(&instruction, 1));
     case FORM_NUMBER:
+    case FORM_SECURE_PORT:
+        if (l->info->form == FORM_SECURE_PORT && !secure_paths(l, &instruction)) {
+            return false;
+        }
         if (!(flags & CONSTANT)) {
             return typed_slot(l, operand, FNB_INTEGER, &slot);
         }
         /* A port is 1 to 65535, and an http code 100 to 599. */
-        if (opcode == OP_OPEN_PORT ? (operand < 1 || operand > 65535)
-                                   : (operand < 100 || operand > 599)) {
+        if (opcode == OP_OPEN_PORT || opcode == OP_OPEN_PORT_SECURE
+                ? (operand < 1 || operand > 65535)
+                : (operand < 100 || operand > 599)) {
             return FAIL(l, HERE "its constant is damaged.", l->file, (unsigned long)l->index);
         }
         return true;

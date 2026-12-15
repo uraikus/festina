@@ -41,6 +41,12 @@ void festkit_http_parameter(const char *query, size_t query_length, const char *
 
 /* `open port`: stops the program when the port can't be opened. */
 void festkit_http_open_port(FestContext *context, int64_t port, uint32_t location);
+/* Opens a port that serves HTTPS (3.16), with the certificate and the key
+ * in the two PEM files named. Fails when the tls kit isn't in the program,
+ * or when the files can't be read or don't belong together. */
+void festkit_http_open_port_secure(FestContext *context, int64_t port, const char *certificate,
+                                   uint64_t certificate_length, const char *key,
+                                   uint64_t key_length, uint32_t location);
 /* `on request`: `handler` is the block's coroutine, and `outer` what it is
  * started with. Requests are answered from here on. */
 void festkit_http_on_request(FestContext *context, void (*handler)(FestContext *, void **),

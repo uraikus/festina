@@ -282,6 +282,7 @@ typedef struct {
     int kind;
     int descriptor;
     int port;
+    void *identity; /* a port that serves HTTPS: its certificate and key, in the tls kit */
 } Listener;
 
 typedef struct {
@@ -291,13 +292,15 @@ typedef struct {
 typedef struct Connection {
     int kind;
     int descriptor; /* -1 once the client has gone */
+    void *encrypted; /* on an HTTPS port: the tls kit's side of the connection */
     int port;
     char address[INET6_ADDRSTRLEN];
     enum {
         READS,   /* more of a request is to arrive */
         WAITS,   /* a whole request is there, and its handler hasn't started */
         HANDLED, /* the handler is running */
-        SENDS    /* the handler is done, and the response is going out */
+        SENDS,   /* the handler is done, and the response is going out */
+        LINGERS  /* the last response is out, and the client is given time to take it */
     } state;
     char *in; /* what has arrived and isn't dealt with yet */
     size_t in_length, in_capacity;
@@ -320,6 +323,7 @@ typedef struct Connection {
 #define LISTENERS_MOST 64
 #define CONNECTIONS_MOST 10000
 #define IDLE_SECONDS 60
+#define LINGER_SECONDS 5
 
 static int epoll_descriptor = -1;
 static bool wake_added = false;
@@ -364,6 +368,10 @@ static void clear_response(Connection *connection)
 /* The client is no longer there: nothing more is read or written. */
 static void hang_up(Connection *connection)
 {
+    if (connection->encrypted != NULL) {
+        festrt_tls()->end(connection->encrypted); /* with a goodbye, if it can still go */
+        connection->encrypted = NULL;
+    }
     if (connection->descriptor >= 0) {
         (void)epoll_ctl(epoll_descriptor, EPOLL_CTL_DEL, connection->descriptor, NULL);
         (void)close(connection->descriptor);
@@ -506,11 +514,55 @@ static void respond(Connection *connection, int status, const char *type, const 
 static bool read_requests(Connection *connection);
 static void read_or_close(Connection *connection);
 
+/* Closes a connection whose last response has gone out, without cutting
+ * that response short. Closing while something the client sent is still
+ * unread makes the system tell the client the connection broke, and the
+ * client may then throw away what it hadn't read yet. So the server says
+ * it is done sending, and waits a little for the client to close. */
+static void linger(Connection *connection)
+{
+    if (connection->descriptor < 0) {
+        free_connection(connection);
+        return;
+    }
+    if (connection->encrypted != NULL) {
+        festrt_tls()->end(connection->encrypted); /* the goodbye of TLS goes first */
+        connection->encrypted = NULL;
+    }
+    (void)shutdown(connection->descriptor, SHUT_WR);
+    connection->state = LINGERS;
+    connection->touched = time(NULL);
+    watch(connection, EPOLLIN);
+}
+
+/* Throws away what a client sends after the last response. */
+static void discard_input(Connection *connection)
+{
+    char unread[4096];
+    for (;;) {
+        ssize_t got = recv(connection->descriptor, unread, sizeof unread, 0);
+        if (got < 0 && errno == EINTR) {
+            continue;
+        }
+        if (got < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            return;
+        }
+        if (got <= 0) {
+            free_connection(connection); /* the client has closed, or the connection broke */
+            return;
+        }
+    }
+}
+
 /* The response is out: the connection closes, or reads its next request. */
 static void finish_response(Connection *connection)
 {
-    if (connection->close_after || stopping) {
+    if (stopping) {
         free_connection(connection);
+        return;
+    }
+    if (connection->close_after) {
+        linger(connection);
         return;
     }
     size_t rest = connection->in_length - connection->request_bytes;
@@ -528,8 +580,22 @@ static void finish_response(Connection *connection)
 static void send_out(Connection *connection)
 {
     while (connection->descriptor >= 0 && connection->out_sent < connection->out_length) {
-        ssize_t sent = send(connection->descriptor, connection->out + connection->out_sent,
-                            connection->out_length - connection->out_sent, MSG_NOSIGNAL);
+        ssize_t sent;
+        if (connection->encrypted != NULL) {
+            long gave = festrt_tls()->give(connection->encrypted,
+                                           connection->out + connection->out_sent,
+                                           connection->out_length - connection->out_sent);
+            if (gave == FESTRT_TLS_WANTS_READ || gave == FESTRT_TLS_WANTS_WRITE) {
+                /* The handshake may need to read before anything is written. */
+                watch(connection, gave == FESTRT_TLS_WANTS_READ ? EPOLLIN : EPOLLOUT);
+                return;
+            }
+            sent = gave;
+            errno = EPIPE;
+        } else {
+            sent = send(connection->descriptor, connection->out + connection->out_sent,
+                        connection->out_length - connection->out_sent, MSG_NOSIGNAL);
+        }
         if (sent < 0 && errno == EINTR) {
             continue;
         }
@@ -607,8 +673,23 @@ static void read_in(Connection *connection)
             connection->in = in;
             connection->in_capacity = capacity;
         }
-        ssize_t got = recv(connection->descriptor, connection->in + connection->in_length,
-                           connection->in_capacity - connection->in_length, 0);
+        ssize_t got;
+        if (connection->encrypted != NULL) {
+            long took = festrt_tls()->take(connection->encrypted,
+                                           connection->in + connection->in_length,
+                                           connection->in_capacity - connection->in_length);
+            if (took == FESTRT_TLS_WANTS_READ || took == FESTRT_TLS_WANTS_WRITE) {
+                /* The handshake writes as well as reads; whichever it
+                 * waits for brings the connection back here. */
+                watch(connection, took == FESTRT_TLS_WANTS_READ ? EPOLLIN : EPOLLOUT);
+                break;
+            }
+            got = took;
+            errno = EPIPE;
+        } else {
+            got = recv(connection->descriptor, connection->in + connection->in_length,
+                       connection->in_capacity - connection->in_length, 0);
+        }
         if (got < 0 && errno == EINTR) {
             continue;
         }
@@ -653,6 +734,14 @@ static void accept_from(Listener *listener)
         (void)fcntl(descriptor, F_SETFD, FD_CLOEXEC);
         connection->kind = KIND_CONNECTION;
         connection->descriptor = descriptor;
+        if (listener->identity != NULL) {
+            connection->encrypted = festrt_tls()->accept(listener->identity, descriptor);
+            if (connection->encrypted == NULL) {
+                free(connection);
+                (void)close(descriptor);
+                continue;
+            }
+        }
         connection->port = listener->port;
         connection->state = READS;
         connection->touched = time(NULL);
@@ -676,6 +765,9 @@ static void accept_from(Listener *listener)
         event.events = EPOLLIN;
         event.data.ptr = connection;
         if (epoll_ctl(epoll_descriptor, EPOLL_CTL_ADD, descriptor, &event) != 0) {
+            if (connection->encrypted != NULL) {
+                festrt_tls()->end(connection->encrypted);
+            }
             free(connection);
             (void)close(descriptor);
             continue;
@@ -721,6 +813,9 @@ static void close_listeners(void)
     for (size_t i = 0; i < listener_count; i++) {
         (void)epoll_ctl(epoll_descriptor, EPOLL_CTL_DEL, listeners[i].descriptor, NULL);
         (void)close(listeners[i].descriptor);
+        if (listeners[i].identity != NULL) {
+            festrt_tls()->identity_end(listeners[i].identity);
+        }
     }
     listener_count = 0;
 }
@@ -744,7 +839,7 @@ static bool serve(int wake, bool wait)
         close_listeners();
         for (Connection *connection = connections, *next; connection != NULL; connection = next) {
             next = connection->next;
-            if (connection->state == READS) {
+            if (connection->state == READS || connection->state == LINGERS) {
                 free_connection(connection);
             } else if (connection->state == WAITS) {
                 connection->close_after = true; /* it arrived whole, so it is answered */
@@ -775,6 +870,16 @@ static bool serve(int wake, bool wait)
         Connection *connection = events[i].data.ptr;
         if (events[i].events & (EPOLLHUP | EPOLLERR)) {
             drop(connection);
+        } else if (connection->state == LINGERS) {
+            discard_input(connection);
+        } else if (connection->encrypted != NULL) {
+            /* Encrypted, reading may wait to write and writing to read, so
+             * the connection's state says what goes on, not the event. */
+            if (connection->state == READS) {
+                read_in(connection);
+            } else if (connection->state == SENDS) {
+                send_out(connection);
+            }
         } else if ((events[i].events & EPOLLIN) && connection->state == READS) {
             read_in(connection);
         } else if (events[i].events & EPOLLOUT) {
@@ -787,8 +892,9 @@ static bool serve(int wake, bool wait)
         last_sweep = now;
         for (Connection *connection = connections, *next; connection != NULL; connection = next) {
             next = connection->next;
-            if ((connection->state == READS || connection->state == SENDS) &&
-                now - connection->touched > IDLE_SECONDS) {
+            if (((connection->state == READS || connection->state == SENDS) &&
+                 now - connection->touched > IDLE_SECONDS) ||
+                (connection->state == LINGERS && now - connection->touched > LINGER_SECONDS)) {
                 free_connection(connection);
             }
         }
@@ -810,14 +916,70 @@ static void stop_signal(int signal_number)
 
 /* ---- What compiled code calls ---- */
 
+/* A path as a string that ends, or NULL when it holds a zero byte. */
+static char *path_text(const char *text, uint64_t length)
+{
+    if (length != 0 && memchr(text, '\0', (size_t)length) != NULL) {
+        return NULL;
+    }
+    char *path = malloc((size_t)length + 1);
+    if (path == NULL) {
+        festrt_fatal(0, "out of memory.");
+    }
+    if (length != 0) {
+        memcpy(path, text, (size_t)length);
+    }
+    path[length] = '\0';
+    return path;
+}
+
+static void open_port(FestContext *context, int64_t port, void *identity, uint32_t location);
+
 void festkit_http_open_port(FestContext *context, int64_t port, uint32_t location)
+{
+    open_port(context, port, NULL, location);
+}
+
+void festkit_http_open_port_secure(FestContext *context, int64_t port, const char *certificate,
+                                   uint64_t certificate_length, const char *key,
+                                   uint64_t key_length, uint32_t location)
+{
+    char message[900];
+    const FestTls *kit = festrt_tls();
+    const char *problem = NULL;
+    if (kit == NULL) {
+        festrt_fail(location, "this needs the tls kit, which this program was built without.");
+        return;
+    }
+    if (port < 1 || port > 65535) {
+        open_port(context, port, NULL, location); /* which says what a port is */
+        return;
+    }
+    char *certificate_path = path_text(certificate, certificate_length);
+    char *key_path = path_text(key, key_length);
+    void *identity = certificate_path != NULL && key_path != NULL
+                         ? kit->identity(certificate_path, key_path, &problem)
+                         : NULL;
+    if (identity == NULL) {
+        snprintf(message, sizeof message, "can't open port %lld: %.800s.", (long long)port,
+                 problem != NULL ? problem : "a path can't hold a zero byte");
+        festrt_fail(location, message);
+    } else {
+        open_port(context, port, identity, location);
+    }
+    free(certificate_path);
+    free(key_path);
+}
+
+/* Opens `port`; with `identity`, which becomes the port's own, for HTTPS. */
+static void open_port(FestContext *context, int64_t port, void *identity, uint32_t location)
 {
     char message[160];
     if (port < 1 || port > 65535) {
         snprintf(message, sizeof message, "a port is a number from 1 to 65535, not %lld.",
                  (long long)port);
         festrt_fail(location, message);
-        return;
+        goto failed;
     }
     if (epoll_descriptor < 0) {
         epoll_descriptor = epoll_create1(EPOLL_CLOEXEC);
@@ -825,7 +987,7 @@ void festkit_http_open_port(FestContext *context, int64_t port, uint32_t locatio
             snprintf(message, sizeof message, "can't open port %lld: %s.", (long long)port,
                      strerror(errno));
             festrt_fail(location, message);
-            return;
+            goto failed;
         }
         festrt_set_poller(serve);
         wake_for_signal = festrt_wake_descriptor();
@@ -841,7 +1003,7 @@ void festkit_http_open_port(FestContext *context, int64_t port, uint32_t locatio
     }
     if (listener_count == LISTENERS_MOST) {
         festrt_fail(location, "too many ports are open.");
-        return;
+        goto failed;
     }
     /* One socket takes both kinds of address where the system allows. */
     int one = 1, zero = 0;
@@ -885,14 +1047,19 @@ void festkit_http_open_port(FestContext *context, int64_t port, uint32_t locatio
                  : error == EACCES   ? "permission was denied"
                                      : strerror(error));
         festrt_fail(location, message);
-        return;
+        goto failed;
     }
     (void)fcntl(descriptor, F_SETFD, FD_CLOEXEC);
-    listeners[listener_count++] = (Listener){KIND_LISTENER, descriptor, (int)port};
+    listeners[listener_count++] = (Listener){KIND_LISTENER, descriptor, (int)port, identity};
     if (held_root == NULL) {
         /* A program that serves goes on after its last line (3.16). */
         held_root = festrt_root(context);
         festrt_hold(held_root);
+    }
+    return;
+failed:
+    if (identity != NULL) {
+        festrt_tls()->identity_end(identity);
     }
 }
 

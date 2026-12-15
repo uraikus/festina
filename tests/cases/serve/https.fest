@@ -1,0 +1,39 @@
+comment one program, one request block, a plain port and an encrypted one
+assign $piece as text
+assign $plain as text
+assign $long as text
+assign $huge as text
+assign $n as an integer
+set $piece to 0123456789
+set $plain to get FESTINA_TEST_HTTP_PORT from env
+set $n to 0
+comment doubled 14 times: 163,840 characters
+set $long to $piece
+while $n less than 14 do start
+    set $long to block quote
+    $long$long
+    end quote
+    add 1 to $n
+end
+comment doubled 6 more times: 10,485,760 characters
+set $huge to $long
+set $n to 0
+while $n less than 6 do start
+    set $huge to block quote
+    $huge$huge
+    end quote
+    add 1 to $n
+end
+open port get FESTINA_TEST_HTTP_PORT from env
+open port get FESTINA_TEST_HTTPS_PORT from env with certificate get FESTINA_TEST_CERT from env and key get FESTINA_TEST_KEY from env
+
+on request start
+    if the path equals '/where' then start
+        if the port equals $plain then respond with plain
+        else respond with encrypted
+    end
+    else if the path equals '/echo' then respond with the body
+    else if the path equals '/long' then respond with $long
+    else if the path equals '/huge' then respond with $huge
+    else respond with status 404
+end

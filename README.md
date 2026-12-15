@@ -71,9 +71,9 @@ arithmetic, input, files, environment variables, `free`, `clear`, `if`,
 things with properties, and groups of any of them, read from JSON
 and written as JSON, SQLite and PostgreSQL databases with `connect` and `query`, random
 values with `get random`, and
-`attempt` and `on error` for what may fail. PostgreSQL connections
-are encrypted with Mbed TLS. HTTPS, for serving and for requests to
-other servers, is not built yet, and serving runs on Linux only so far. The language is defined in
+`attempt` and `on error` for what may fail. HTTPS serving and
+PostgreSQL connections are encrypted with Mbed TLS. Requests to other
+servers are not built yet, and serving runs on Linux only so far. The language is defined in
 [specification.md](specification.md), and the build order is in
 [todo.md](todo.md).
 

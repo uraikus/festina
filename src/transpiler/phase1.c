@@ -1052,22 +1052,76 @@ static bool put_number(Phase1 *p, size_t from, const char *what)
 }
 
 /* `open port <number>` (3.16). */
+/* Writes a path of `open port … with certificate` from tokens[from..to):
+ * written out, a text slot, or read from the environment. */
+static bool put_path(Phase1 *p, size_t from, size_t to)
+{
+    uint32_t slot = 0;
+    SlotType type;
+    char name[128];
+    switch (value_shape(p->registry, p->line, p->tokens, from, to, false, &slot)) {
+    case SHAPE_TEXT:
+    case SHAPE_INTEGER:
+    case SHAPE_DECIMAL:
+    case SHAPE_BOOLEAN:
+    case SHAPE_ENV:
+        return put_literal(p, from, to);
+    case SHAPE_SLOT:
+        if (!live_type(p, slot, &type)) {
+            return false;
+        }
+        if (type != TYPE_TEXT) {
+            error(p, "a path is text, but %s is %s.", slot_text(p, slot, name, sizeof name),
+                  type_name(type));
+            return false;
+        }
+        put_read(&p->buffer, slot, type);
+        return true;
+    default:
+        error(p, "a certificate's path and its key's are written out, read from a text "
+                 "slot, or read from the environment.");
+        return false;
+    }
+}
+
 static void statement_open(Phase1 *p)
 {
     if (!word_at(p, 1, "port")) {
         not_yet(p, "open");
         return;
     }
-    for (size_t i = 2; i < p->count; i++) {
-        if (word_at(p, i, "with")) {
-            not_yet(p, "open port with certificate");
-            return;
+    /* `with certificate <path> and key <path>` makes the port serve HTTPS. */
+    size_t with = 0, and = 0, count = p->count;
+    for (size_t i = 2; i + 1 < count && with == 0; i++) {
+        if (word_at(p, i, "with") && word_at(p, i + 1, "certificate")) {
+            with = i;
         }
+    }
+    for (size_t i = with + 3; with != 0 && i + 1 < count && and == 0; i++) {
+        if (word_at(p, i, "and") && word_at(p, i + 1, "key")) {
+            and = i;
+        }
+    }
+    if (with != 0 && (and == 0 || and + 2 >= count)) {
+        error(p, "a port that serves HTTPS reads \"open port 443 with certificate cert.pem and "
+                 "key key.pem\".");
+        return;
     }
     size_t mark = p->buffer.length;
     p->concurrent = true;
     put_text(&p->buffer, "open port ");
-    if (put_number(p, 2, "\"open port\"")) {
+    p->count = with != 0 ? with : count; /* the number ends where the certificate starts */
+    bool written = put_number(p, 2, "\"open port\"");
+    p->count = count;
+    if (written && with != 0) {
+        put_text(&p->buffer, " with certificate ");
+        written = put_path(p, with + 2, and);
+        if (written) {
+            put_text(&p->buffer, " and key ");
+            written = put_path(p, and + 2, count);
+        }
+    }
+    if (written) {
         put_text(&p->buffer, "\n");
     } else {
         p->buffer.length = mark;

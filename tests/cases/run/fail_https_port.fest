@@ -1,0 +1,12 @@
+comment A port that serves HTTPS needs its certificate when it opens.
+attempt open port 18990 with certificate fail_https_port.fest and key no-such-key.pem
+print message of attempt
+attempt open port 18990 with certificate get FESTINA_NO_SUCH_VARIABLE from env and key no-such-key.pem
+print message of attempt
+print before
+open port 18990 with certificate no-such-cert.pem and key no-such-key.pem
+print not reached
+
+on request start
+    respond with never
+end

@@ -170,6 +170,9 @@ typedef enum {
     OP_USE_ROUTE = 0x0D04,
     OP_SET_STATUS = 0x0D05,
     OP_SET_HEADER = 0x0D06,
+    OP_OPEN_PORT_SECURE = 0x0D07, /* a port that serves HTTPS: the port as OPEN_PORT has
+                                     it, then the certificate's path and the key's, each
+                                     as one of the kinds below and its value */
     OP_RESPOND_TEXT = 0x0D11, /* the RESPOND opcodes follow the PRINT ones */
     OP_RESPOND_TEXT_CONSTANT = 0x0D12,
     OP_RESPOND_TEXT_PARTS = 0x0D13,
@@ -252,6 +255,11 @@ void fnb_set_flags(FnbWriter *writer, size_t instruction, uint16_t flags);
 /* Builds the file into a new buffer the caller frees. Returns false when
  * the writer ran out of memory or the program is too large. */
 bool fnb_finish(FnbWriter *writer, uint8_t **bytes, size_t *length);
+
+/* How OPEN_PORT_SECURE holds a path. */
+#define FNB_PATH_CONSTANT 0 /* text among the constants */
+#define FNB_PATH_SLOT 1     /* a text slot */
+#define FNB_PATH_ENV 2      /* the name of an environment variable */
 
 /* ---- Loading (specification.md 5.5) ---- */
 

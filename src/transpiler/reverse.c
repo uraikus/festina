@@ -532,6 +532,21 @@ static void put_text_operand(Reverser *r, const FnbInstruction *instruction)
     }
 }
 
+/* A path of OPEN_PORT_SECURE. One with a space in it goes in quotes, so
+ * that no word of it is read as the line's own. */
+static void put_path(Reverser *r, uint64_t kind, uint64_t value)
+{
+    if (kind == FNB_PATH_SLOT) {
+        put_read(r, value, FNB_TEXT);
+    } else if (kind == FNB_PATH_ENV) {
+        put_env_read(r, value);
+    } else {
+        size_t length;
+        const char *text = fnb_constant_text(r->program, value, &length);
+        put_literal(r, value, memchr(text, ' ', length) == NULL);
+    }
+}
+
 /* A query: its SQL on the one line, braces doubled, and each value as a
  * read between braces. SQL that one line can't hold, or that the line's
  * ends would trim, can't be written. */
@@ -910,6 +925,15 @@ static void put_statement(Reverser *r, const FnbInstruction *instruction)
         if (opcode == OP_OPEN_PORT) {
             put_text(&r->output, "open port ");
             put_number(r, instruction);
+            return;
+        }
+        if (opcode == OP_OPEN_PORT_SECURE) {
+            put_text(&r->output, "open port ");
+            put_number(r, instruction);
+            put_text(&r->output, " with certificate ");
+            put_path(r, fnb_operand(instruction, 1), fnb_operand(instruction, 2));
+            put_text(&r->output, " and key ");
+            put_path(r, fnb_operand(instruction, 3), fnb_operand(instruction, 4));
             return;
         }
         if (opcode == OP_USE_ROUTE) {

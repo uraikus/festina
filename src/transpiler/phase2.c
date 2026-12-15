@@ -1041,20 +1041,28 @@ static void statement_set_the(Phase2 *p);
 /* A whole number in tokens[from..]: a literal within `least` to `most`, an
  * integer slot, or text from the environment or the request. Emits
  * `opcode` with it; `what` and `range` are for the errors. */
-static void emit_number(Phase2 *p, unsigned opcode, size_t from, int64_t least, int64_t most,
-                        const char *what, const char *range)
+/* Reads the whole number in tokens[from..to) that `what` takes: written
+ * out and from `least` to `most`, in an integer slot, or as text from a
+ * source. Gives the flags and the operand that stand for it. */
+static bool read_number(Phase2 *p, size_t from, size_t to, int64_t least, int64_t most,
+                        const char *what, const char *range, unsigned *flags,
+                        uint64_t *operand)
 {
-    if (from >= p->count) {
+    if (from >= to) {
         error(p, "%s needs a whole number.", what);
-        return;
+        return false;
     }
-    Value value = read_value(p, from, p->count, false);
+    Value value = read_value(p, from, to, false);
     uint64_t bits = 0;
     if (!sourced_text(p, &value)) {
     } else if (value.kind == VALUE_ENV) {
-        emit1(p, opcode, source_flags(&value), env_name(p, &value));
+        *flags = source_flags(&value);
+        *operand = env_name(p, &value);
+        return true;
     } else if (value.kind == VALUE_READ && value.type == TYPE_INTEGER) {
-        emit1(p, opcode, 0, value.slot);
+        *flags = 0;
+        *operand = value.slot;
+        return true;
     } else if (value.kind == VALUE_READ) {
         error(p, "%s needs a whole number, but memory %lu is %s.", what,
               (unsigned long)value.slot, type_name(value.type));
@@ -1063,11 +1071,61 @@ static void emit_number(Phase2 *p, unsigned opcode, size_t from, int64_t least, 
             if ((int64_t)bits < least || (int64_t)bits > most) {
                 error(p, "%s", range);
             } else {
-                emit1(p, opcode, FNB_VALUE_CONSTANT, bits);
+                *flags = FNB_VALUE_CONSTANT;
+                *operand = bits;
+                return true;
             }
         }
     } else if (value.kind != VALUE_BAD) {
         error(p, "%s needs a whole number.", what);
+    }
+    return false;
+}
+
+static void emit_number(Phase2 *p, unsigned opcode, size_t from, int64_t least, int64_t most,
+                        const char *what, const char *range)
+{
+    unsigned flags = 0;
+    uint64_t operand = 0;
+    if (read_number(p, from, p->count, least, most, what, range, &flags, &operand)) {
+        emit1(p, opcode, flags, operand);
+    }
+}
+
+/* A path of `open port … with certificate` in tokens[from..to): written
+ * out, in a text slot, or read from the environment. */
+static bool read_path(Phase2 *p, size_t from, size_t to, uint64_t *kind, uint64_t *value)
+{
+    Value path = read_value(p, from, to, false);
+    switch (path.kind) {
+    case VALUE_LITERAL:
+        *kind = FNB_PATH_CONSTANT;
+        *value = literal_text(p, &path);
+        return true;
+    case VALUE_READ:
+        if (path.type != TYPE_TEXT) {
+            error(p, "a path is text, but memory %lu is %s.", (unsigned long)path.slot,
+                  type_name(path.type));
+            return false;
+        }
+        *kind = FNB_PATH_SLOT;
+        *value = path.slot;
+        return true;
+    case VALUE_ENV:
+        if (path.source == FNB_SOURCE_ENV) {
+            *kind = FNB_PATH_ENV;
+            *value = env_name(p, &path);
+            return true;
+        }
+        error(p, "a certificate's path and its key's are written out, read from a text "
+                 "slot, or read from the environment.");
+        return false;
+    case VALUE_BAD:
+        return false;
+    default:
+        error(p, "a certificate's path and its key's are written out, read from a text "
+                 "slot, or read from the environment.");
+        return false;
     }
 }
 
@@ -1077,14 +1135,37 @@ static void statement_open(Phase2 *p)
         not_yet(p, "open");
         return;
     }
-    for (size_t i = 2; i < p->count; i++) {
-        if (word_at(p, i, "with")) {
-            not_yet(p, "open port with certificate");
-            return;
+    /* `with certificate <path> and key <path>` after the number makes the
+     * port serve HTTPS (3.16). */
+    size_t with = 0, and = 0;
+    for (size_t i = 2; i + 1 < p->count && with == 0; i++) {
+        if (word_at(p, i, "with") && word_at(p, i + 1, "certificate")) {
+            with = i;
         }
     }
-    emit_number(p, OP_OPEN_PORT, 2, 1, 65535, "\"open port\"",
-                "a port is a number from 1 to 65535.");
+    if (with == 0) {
+        emit_number(p, OP_OPEN_PORT, 2, 1, 65535, "\"open port\"",
+                    "a port is a number from 1 to 65535.");
+        return;
+    }
+    for (size_t i = with + 3; i + 1 < p->count && and == 0; i++) {
+        if (word_at(p, i, "and") && word_at(p, i + 1, "key")) {
+            and = i;
+        }
+    }
+    if (and == 0 || and + 2 >= p->count) {
+        error(p, "a port that serves HTTPS reads \"open port 443 with certificate cert.pem and key "
+          "key.pem\".");
+        return;
+    }
+    unsigned flags = 0;
+    uint64_t operands[5] = {0, 0, 0, 0, 0};
+    if (read_number(p, 2, with, 1, 65535, "\"open port\"",
+                    "a port is a number from 1 to 65535.", &flags, &operands[0]) &&
+        read_path(p, with + 2, and, &operands[1], &operands[2]) &&
+        read_path(p, and + 2, p->count, &operands[3], &operands[4])) {
+        emit(p, (uint16_t)OP_OPEN_PORT_SECURE, (uint16_t)flags, operands, 5);
+    }
 }
 
 /* Returns true when it opened a block quote. */

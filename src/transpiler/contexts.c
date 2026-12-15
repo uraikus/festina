@@ -579,6 +579,7 @@ void contexts_instruction(Contexts *c, size_t index, uint16_t opcode, uint16_t f
     }
     switch (opcode) {
     case OP_OPEN_PORT:
+    case OP_OPEN_PORT_SECURE:
         if (!c->has_port) {
             c->has_port = true;
             c->port_at = index;

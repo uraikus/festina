@@ -1790,6 +1790,32 @@ static void compile_open_port(CompilerContext *ctx, const FnbInstruction *instru
          number_operand(ctx, instruction), location(ctx));
 }
 
+/* A path of OPEN_PORT_SECURE, as text and its length. */
+static LLVMValueRef path_operand(CompilerContext *ctx, const FnbInstruction *instruction,
+                                 size_t at, LLVMValueRef *length)
+{
+    uint64_t kind = fnb_operand(instruction, at), value = fnb_operand(instruction, at + 1);
+    if (kind == FNB_PATH_SLOT) {
+        return text_data(ctx, slot_of(ctx, value), length);
+    }
+    if (kind == FNB_PATH_ENV) {
+        return source_text(ctx, FNB_SOURCE_ENV, value, length);
+    }
+    return constant_text(ctx, value, length);
+}
+
+static void compile_open_port_secure(CompilerContext *ctx, const FnbInstruction *instruction)
+{
+    LLVMValueRef certificate_length = NULL, key_length = NULL;
+    LLVMValueRef port = number_operand(ctx, instruction);
+    LLVMValueRef certificate = path_operand(ctx, instruction, 1, &certificate_length);
+    LLVMValueRef key = path_operand(ctx, instruction, 3, &key_length);
+    /* The port is encrypted, which is the tls kit's work. */
+    call(ctx, "festkit_tls_use", nothing(ctx), NULL, 0);
+    CALL(ctx, "festkit_http_open_port_secure", nothing(ctx), runtime_of(ctx), port, certificate,
+         certificate_length, key, key_length, location(ctx));
+}
+
 static void compile_set_status(CompilerContext *ctx, const FnbInstruction *instruction)
 {
     CALL(ctx, "festkit_http_set_status", nothing(ctx), runtime_of(ctx),
@@ -2600,6 +2626,7 @@ static const InstructionHandler instruction_table[TABLE_SIZE] = {
     [OP_LOCK] = compile_lock,
     [OP_UNLOCK] = compile_lock,
     [OP_OPEN_PORT] = compile_open_port,
+    [OP_OPEN_PORT_SECURE] = compile_open_port_secure,
     [OP_ON_REQUEST] = compile_on_request,
     [OP_ON_ROUTE] = compile_on_route,
     [OP_USE_ROUTE] = compile_use_route,

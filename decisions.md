@@ -1426,6 +1426,39 @@ Asked for: "Yes you can fetch it", for Mbed TLS, the dependency approved for ste
 
 **Checks.** 12,062 checks and 160 cases pass on the sanitized gcc build, plain gcc and clang. The tests run a TLS server of their own, with Mbed TLS and certificates they make themselves: an authority, a second authority, a server's certificate for `localhost` and `127.0.0.1`, an expired one and one not yet valid. The tests' PostgreSQL server is started with that certificate, so every query test now runs encrypted, and a compiled program was checked to be encrypted by asking the server. gcc's analyzer is clean on both kits. valgrind finds no error and no lost memory in the tests and in a compiled program that connects encrypted. Of 26 planted faults, 25 were caught, 4 of them after tests were added (trust in the system's list, a server's goodbye, a half-readable file of authorities, an empty `SSL_CERT_FILE`) and one only by the sanitized build; the last changes nothing in this release of Mbed TLS. FNB is unchanged, so no bytes were flipped. What no test does: connect to a real server on the internet, since the tests run without a network.
 
+436. TLS, SECOND PART: HTTPS SERVING
+
+Asked for: "And you can continue on", after the first part of step 5 (#435). The same message answered the open question of #433: the tests may use the PostgreSQL server installed on the machine.
+
+**Built.**
+
+- `open port <number> with certificate <path> and key <path>` serves HTTPS on that port, by 3.16. The number is anything `open port` takes; each path is written out, a text slot, or `get … from env`.
+- One `on request` block answers plain ports and encrypted ones alike, and `the port` tells them apart.
+- A renewed certificate is taken up without a restart.
+- The server's side of the tls kit: TLS 1.2 and 1.3, on connections that never make the program wait.
+
+**How it is built.** OPEN\_PORT\_SECURE, opcode 0x0D07, is its own opcode with five operands: the port as OPEN\_PORT has it, then the certificate's path and the key's, each as a kind (text among the constants, a text slot, or a name in the environment) and its value. The specification had said OPEN\_PORT with further operands; an opcode whose operand count is fixed is simpler to check. The tls kit's table in `libfestrt` gained five functions: one that reads a certificate and key and gives an identity, one that ends it, one that starts the server's side on an accepted connection, and `take` and `give`, which read and write without waiting and say when they need the connection to become readable or writable. The http kit keeps its one event loop; an encrypted connection differs from a plain one only in which function moves its bytes, and in that reading may have to wait for writing and the other way round during the handshake. The handshake says the server speaks `http/1.1`, so a client that also offers HTTP/2 settles on what the server has. A program with such a port always carries the tls kit (3.27).
+
+**Renewals.** Each time a connection is accepted, the two files are looked at (their size, time of change and identity on disk; not their contents). When either has changed, both are read again. If they can be read and belong together, connections from then on get them; connections already open keep what they began with. If not, as halfway through a renewal that writes one file and then the other, the ones in use stay, and the files are read again only once they change again.
+
+**A fault found on the way, in plain HTTP too.** The first long answer over TLS 1.2 came back 140 bytes short. The server closed the connection as soon as the answer was written; when something the client had sent was still unread at that moment, the system told the client the connection had broken, and the client dropped what it had not read yet. Plain connections had the same fault whenever a client sent more after a request that asked for the connection to close. The server now says it is done sending, and waits up to five seconds for the client to close, throwing away what else arrives. Over TLS it sends TLS's own goodbye first, so a client can tell a whole answer from one cut short.
+
+**Readings I took, for the owner to confirm.**
+
+- A missing file, a file that is no certificate or no key, and a key that doesn't belong to its certificate each stop the program when the port opens, and an attempt catches them: `can't open port 443: can't read the certificate in cert.pem.`, `… can't read the key in key.pem.`, `… the key in key.pem doesn't belong to the certificate in cert.pem.`
+- What arrives on an encrypted port and is no TLS gets no answer, not even a 400 in plain text, and the connection is closed.
+- A key protected by a passphrase can't be read; nothing asks for one.
+- The server asks no certificate of the client.
+- Each connection does a whole handshake; the server keeps nothing to shorten the next one.
+- The paths can't come from a request, a property or a random value: a server's certificate isn't chosen by what a client sends.
+
+**Not built.**
+
+- `request` to other servers, the last part of step 5.
+- Three paths that no test reaches: a handshake that has to wait before it can write, the server's own closing of its sending side (without it the tests pass, more slowly), and letting go of a lingering connection the moment the client closes (without it, five seconds later). They are in todo.md.
+
+**Checks.** 12,379 checks and 164 cases pass on the sanitized gcc build, plain gcc and clang. The serving case runs a program with a plain port and an encrypted one, from .fest, from .fnb and compiled, and sends it requests over TLS 1.2 and 1.3 from a client the tests build on Mbed TLS directly, not on Festina's tls kit: two requests on one connection, a body a few bytes at a time, 60 connections at once, a 10 MB answer to a client that is slow to read, a certificate checked against the wrong authority, and plain HTTP on the encrypted port. The kit's server side is tested against its client side, with a renewal one file at a time. gcc's analyzer is clean on both kits and the transpiler files touched. valgrind finds no error and no lost memory in the tests and in a compiled program serving HTTPS. Of 35 planted faults, 3 did not compile; of the other 32, 26 were caught, 6 of them after tests were added and 2 only by the sanitized build; 3 change nothing that can be observed, and 3 are the untested paths above. 2,368 single-bit flips of a program that opens HTTPS ports gave no crash, and every file the loader accepted reversed and compiled again.
+
 ## Questions settled while the specification was drafted
 
 Every question raised during drafting, by topic, with where its answer lives in specification.md.

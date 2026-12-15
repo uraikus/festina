@@ -1,0 +1,31 @@
+# one request block answers on the plain port and on the encrypted one
+GET /where HTTP/1.1\r\nConnection: close\r\n\r\n
+tls:GET /where HTTP/1.1\r\nConnection: close\r\n\r\n
+# both versions of TLS
+tls12:GET /where HTTP/1.1\r\n\r\n
+tls13:GET /where HTTP/1.1\r\n\r\n
+# two requests on one encrypted connection, and a body a few bytes at a time
+tls:GET /where HTTP/1.1\r\n\r\nPOST /echo HTTP/1.1\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello
+tls:slow:POST /echo HTTP/1.1\r\nContent-Length: 9\r\n\r\nbit\r\nby\r\n
+# an answer far longer than one record of TLS holds, in both versions
+tls12:size:GET /long HTTP/1.1\r\nConnection: close\r\n\r\n
+tls13:size:GET /long HTTP/1.1\r\nConnection: close\r\n\r\n
+size:GET /long HTTP/1.1\r\nConnection: close\r\n\r\n
+# one too long for the system to hold while the client is slow to read,
+# so the server has to wait for it, encrypted and not
+tls12:size:late:GET /huge HTTP/1.1\r\nConnection: close\r\n\r\n
+tls13:size:late:GET /huge HTTP/1.1\r\nConnection: close\r\n\r\n
+size:late:GET /huge HTTP/1.1\r\nConnection: close\r\n\r\n
+# and on a connection that stays open, where another request follows
+tls:size:late:GET /huge HTTP/1.1\r\n\r\n
+# many encrypted connections at once
+tls:many 60:GET /where HTTP/1.1\r\nConnection: close\r\n\r\n
+# refusals and other statuses go out encrypted too
+tls:NONSENSE\r\n\r\n
+tls:GET /nowhere HTTP/1.1\r\n\r\n
+tls:HEAD /where HTTP/1.1\r\n\r\n
+# the certificate is checked: another authority never signed it
+tls other:GET /where HTTP/1.1\r\n\r\n
+# what isn't TLS gets no answer on the encrypted port, and the server goes on
+plain:GET /where HTTP/1.1\r\n\r\n
+tls:GET /where HTTP/1.1\r\n\r\n
