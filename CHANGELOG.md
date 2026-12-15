@@ -107,6 +107,18 @@ round-by-round design and implementation record predating 0.1 lives in
 
 ### Changed
 
+- **PNGs are written and read by Festina, not libpng/zlib.** `save`,
+  `saveCanvas`, an `img` stored in a database column and a clip's bytes are
+  encoded by `deflate.f` and `pngenc.f` (dynamic or fixed Huffman or stored
+  blocks, all five filters, RGB when a picture is opaque and RGBA otherwise;
+  never more than 1.005x the size of zlib's level 6 on the inputs measured).
+  A PNG held as bytes -- a column, an async load, a thread message -- is
+  decoded by `png.f`, the decoder files already used, which now also checks
+  each critical chunk's CRC as libpng does (a bad CRC on `tRNS` makes the
+  picture opaque; the closing Adler-32 is not checked, as in libpng). A
+  saved file's *bytes* differ from Cairo's, its pixels do not. Handing an
+  image to a thread copies its pixels instead of encoding and decoding them.
+
 - **Text in any family, with real bold and italic, from the machine's own
   font files — and `italic` finally slants.** `changeFont` and `font`
   families are now looked up by reading the system's TrueType fonts and

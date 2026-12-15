@@ -2591,6 +2591,73 @@ static cairo_surface_t *festina_decode_jpeg(const unsigned char *data, size_t le
     return surface;
 }
 
+/* A surface from straight RGBA samples (four int64 a pixel), each clamped
+ * to 0..255 and premultiplied with rounding, so alpha 255 is exactly the
+ * component: what imageFromPixels does, and what a decoded PNG becomes
+ * (Cairo's own loader rounds the same way: (c * a + 127) / 255 is its
+ * MUL_UN8, since c * a / 255 can never be exactly a half). */
+static cairo_surface_t *festina_surface_from_rgba(const int64_t *data, int64_t w, int64_t h) {
+    cairo_surface_t *out = festina_surface_create(CAIRO_FORMAT_ARGB32, (int)w, (int)h);
+    festina_surface_prefault(out);
+    unsigned char *dst = cairo_image_surface_get_data(out);
+    int stride = cairo_image_surface_get_stride(out);
+    for (int64_t y = 0; y < h; y++) {
+        uint32_t *row = (uint32_t *)(dst + (y * stride));
+        for (int64_t x = 0; x < w; x++) {
+            int64_t at = ((y * w) + x) * 4;
+            int64_t r = data[at];
+            int64_t g = data[at + 1];
+            int64_t b = data[at + 2];
+            int64_t a = data[at + 3];
+            /* Clamped exactly as fillStyle(r, g, b) clamps. */
+            if (r < 0) r = 0; if (r > 255) r = 255;
+            if (g < 0) g = 0; if (g > 255) g = 255;
+            if (b < 0) b = 0; if (b > 255) b = 255;
+            if (a < 0) a = 0; if (a > 255) a = 255;
+            uint32_t pr = (uint32_t)(((r * a) + 127) / 255);
+            uint32_t pg = (uint32_t)(((g * a) + 127) / 255);
+            uint32_t pb = (uint32_t)(((b * a) + 127) / 255);
+            row[x] = ((uint32_t)a << 24) | (pr << 16) | (pg << 8) | pb;
+        }
+    }
+    cairo_surface_mark_dirty(out);
+    return out;
+}
+
+/* runtime.md phase 7, slice 9b: PNG bytes in memory (a blob, a database
+ * column, a clone, an async load) decoded by png.f instead of Cairo's
+ * libpng, into the same surface a decoded file becomes. NULL when png.f
+ * declined the bytes (corrupt or truncated), and also when draw.f is not
+ * linked or FESTINA_CAIRO_DRAW=1 asks for Cairo's loader, which stays until
+ * slice 9e as the pixel oracle. */
+static cairo_surface_t *festina_png_decode_surface(const unsigned char *bytes, int64_t len) {
+    if (!festina_draw_ours() || !g_draw_hooks || !g_draw_hooks->png_decode) return NULL;
+    char *raw = calloc(1, 3 * sizeof(int64_t));
+    int64_t *vals = malloc((size_t)len * sizeof(int64_t));
+    if (!raw || !vals) { free(raw); free(vals); return NULL; }
+    *(int64_t *)raw = 1;
+    int64_t *payload = (int64_t *)(raw + sizeof(int64_t));
+    payload[0] = len;
+    memcpy(&payload[1], &vals, sizeof(vals));
+    for (int64_t i = 0; i < len; i++) vals[i] = bytes[i];
+    while (atomic_flag_test_and_set_explicit(&g_draw_lock, memory_order_acquire)) { /* spin */ }
+    int64_t *res = g_draw_hooks->png_decode(payload);
+    int64_t err = g_draw_hooks->png_error();
+    int64_t w = g_draw_hooks->png_width(), h = g_draw_hooks->png_height();
+    atomic_flag_clear_explicit(&g_draw_lock, memory_order_release);
+    festina_release_array(payload);
+    cairo_surface_t *out = NULL;
+    if (res) {
+        int64_t n = res[0];
+        int64_t *d;
+        memcpy(&d, &res[1], sizeof(d));
+        if (err == 0 && w > 0 && h > 0 && w <= 32767 && h <= 32767 && n == w * h * 4)
+            out = festina_surface_from_rgba(d, w, h);
+        festina_release_array(res);
+    }
+    return out;
+}
+
 /* claude.md #171: festina_image_from_bytes's own decode step, pulled
  * out so a background worker thread (see festina_image_load_worker
  * below) can share it -- unlike festina_image_from_bytes itself, this
@@ -2612,6 +2679,9 @@ static cairo_surface_t *festina_decode_image_surface(const unsigned char *bytes,
     if (!bytes || len <= 0) return NULL;
     if (len >= 8 && memcmp(bytes, "\x89PNG\r\n\x1a\n", 8) == 0) {
         if (out_recognized_format) *out_recognized_format = 1;
+        cairo_surface_t *ours = festina_png_decode_surface(bytes, len);
+        if (ours) return ours;
+        if (festina_draw_ours() && g_draw_hooks && g_draw_hooks->png_decode) return NULL;
         FestinaByteReader reader = { bytes, (size_t)len, 0 };
         cairo_surface_t *img = cairo_image_surface_create_from_png_stream(festina_png_read, &reader);
         if (cairo_surface_status(img) != CAIRO_STATUS_SUCCESS) {
@@ -3759,33 +3829,7 @@ void *festina_image_from_pixels(void *arr, int64_t w, int64_t h) {
         return NULL;
     }
 
-    cairo_surface_t *out = festina_surface_create(CAIRO_FORMAT_ARGB32,
-                                                      (int)w, (int)h);
-    festina_surface_prefault(out);
-    unsigned char *dst = cairo_image_surface_get_data(out);
-    int stride = cairo_image_surface_get_stride(out);
-    for (int64_t y = 0; y < h; y++) {
-        uint32_t *row = (uint32_t *)(dst + (y * stride));
-        for (int64_t x = 0; x < w; x++) {
-            int64_t at = ((y * w) + x) * 4;
-            int64_t r = data[at];
-            int64_t g = data[at + 1];
-            int64_t b = data[at + 2];
-            int64_t a = data[at + 3];
-            /* Clamped exactly as fillStyle(r, g, b) clamps. */
-            if (r < 0) r = 0; if (r > 255) r = 255;
-            if (g < 0) g = 0; if (g > 255) g = 255;
-            if (b < 0) b = 0; if (b > 255) b = 255;
-            if (a < 0) a = 0; if (a > 255) a = 255;
-            /* Premultiply, rounding rather than truncating so that
-             * alpha 255 is exactly the original component. */
-            uint32_t pr = (uint32_t)(((r * a) + 127) / 255);
-            uint32_t pg = (uint32_t)(((g * a) + 127) / 255);
-            uint32_t pb = (uint32_t)(((b * a) + 127) / 255);
-            row[x] = ((uint32_t)a << 24) | (pr << 16) | (pg << 8) | pb;
-        }
-    }
-    cairo_surface_mark_dirty(out);
+    cairo_surface_t *out = festina_surface_from_rgba(data, w, h);
     return festina_image_box(out);
 }
 
@@ -4695,32 +4739,44 @@ void festina_image_free(void *img) {
 }
 
 /* claude.md #198 Phase 4: `thread`'s own deep-clone of an img message/
- * field -- deliberately NOT a Cairo surface copy (cairo_surface_t has
- * no portable "duplicate this" call, and hand-rolling one per surface
- * TYPE would be real new Cairo-API risk this project has no reason to
- * take on). Instead round-trips through the SAME encode/decode pair
- * `.save()` and a database `img` column already use and this project
- * already has real coverage of -- festina_image_bytes (PNG-encodes on
- * demand, cached) and festina_image_from_bytes (the decoder every
- * loadImage()-equivalent entry point already shares) -- lossless
- * (PNG is lossless regardless of the source format) and, since the
- * clone never touches the source surface at all, safe to call from a
- * thread OTHER than whichever one owns the source image (Cairo's own
- * documented thread-safety model permits concurrent use of DIFFERENT
- * surfaces on different threads; this never even reaches that surface
- * concurrently -- festina_image_bytes only WRITES the source's own
- * lazily-cached PNG bytes if they aren't already cached, which the
- * codegen-side clone dispatch never races against anything else that
- * could also be encoding the SAME image at the SAME time). `path` is
- * copied across afterward, same as festina_load_image's own post-decode
- * step -- festina_image_from_bytes itself never sets it. */
+ * field. It used to round-trip through PNG (festina_image_bytes, then
+ * festina_image_from_bytes) because Cairo had no portable "duplicate
+ * this surface" call; the surfaces are plain buffers now (runtime.md phase
+ * 7, slice 1), so it copies the pixels -- exactly the same result, since
+ * the PNG was lossless, without an encode and a decode in between (about
+ * 0.3 s for a full canvas) and without writing the cached bytes into the
+ * SOURCE image, which two threads cloning one image would have raced on.
+ * The source is only read: its surface, and its original bytes if it was
+ * loaded (so a clone of a JPEG saves as that JPEG, as before). `path` and
+ * the image's current transform come across too; the saveState() stack
+ * does not -- a clone starts with nothing to restore. */
 void *festina_image_clone(void *img) {
     if (!img) return NULL;
     FestinaImageBox *src = (FestinaImageBox *)img;
-    int64_t len = 0;
-    const void *data = festina_image_bytes(img, &len);
-    void *clone = festina_image_from_bytes(data, len, "<thread clone>");
-    FestinaImageBox *dst = (FestinaImageBox *)clone;
+    cairo_surface_t *s = src->surface;
+    cairo_format_t f = cairo_image_surface_get_format(s);
+    int w = cairo_image_surface_get_width(s), h = cairo_image_surface_get_height(s);
+    cairo_surface_t *out = festina_surface_create(f, w, h);
+    festina_surface_prefault(out);
+    cairo_surface_flush(s);
+    const unsigned char *from = cairo_image_surface_get_data(s);
+    unsigned char *to = cairo_image_surface_get_data(out);
+    int fstride = cairo_image_surface_get_stride(s), tstride = cairo_image_surface_get_stride(out);
+    if (from && to) {
+        for (int y = 0; y < h; y++)
+            memcpy(to + (size_t)y * (size_t)tstride, from + (size_t)y * (size_t)fstride, (size_t)w * 4);
+    }
+    cairo_surface_mark_dirty(out);
+    FestinaImageBox *dst = (FestinaImageBox *)festina_image_box(out);
+    /* What the source was loaded from travels too, so a clone of a JPEG
+     * saves as the JPEG it came from, as before. */
+    if (src->bytes && src->byte_count) {
+        dst->bytes = malloc(src->byte_count);
+        if (dst->bytes) {
+            memcpy(dst->bytes, src->bytes, src->byte_count);
+            dst->byte_count = src->byte_count;
+        }
+    }
     free(dst->path);
     dst->path = strdup(src->path ? src->path : "");
     if (!dst->path) festina_fail("out of memory cloning an image");
@@ -4730,7 +4786,7 @@ void *festina_image_clone(void *img) {
      * nothing to restore, the same as any freshly created image. */
     dst->transform = src->transform;
     dst->transform_ready = src->transform_ready;
-    return clone;
+    return dst;
 }
 
 /* claude.md #183 (see uraikus/festina#78): drawImage used to always

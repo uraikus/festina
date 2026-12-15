@@ -49,6 +49,13 @@ typedef struct {
      * for w * h pixels of `channels` 3 (RGB) or 4 (RGBA) straight samples
      * in `pixels` (an arr[int]); empty on a size that does not fit. */
     void *(*png_encode)(void *pixels, int64_t w, int64_t h, int64_t channels);
+    /* Slice 9b: the decoder for PNG bytes in memory. `bytes` an arr[int];
+     * the result an arr[int] of straight RGBA, to be released, valid when
+     * png_error() is 0, with png_width() x png_height() pixels. */
+    void *(*png_decode)(void *bytes);
+    int64_t (*png_width)(void);
+    int64_t (*png_height)(void);
+    int64_t (*png_error)(void);
 } FestinaDrawHooks;
 
 void festina_draw_register(const FestinaDrawHooks *hooks);

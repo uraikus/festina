@@ -19,16 +19,16 @@ import checksums.f
 
 // ---- the filters (PNG 1.2 section 9) --------------------------------
 
-int func pngAbs(v:int) {
+int func pngeAbs(v:int) {
     if v < 0 { return 0 - v }
     return v
 }
 
-int func pngPaeth(a:int, b:int, c:int) {
+int func pngePaeth(a:int, b:int, c:int) {
     int p = (a + b) - c
-    int pa = pngAbs(p - a)
-    int pb = pngAbs(p - b)
-    int pc = pngAbs(p - c)
+    int pa = pngeAbs(p - a)
+    int pb = pngeAbs(p - b)
+    int pc = pngeAbs(p - c)
     if pa <= pb && pa <= pc { return a }
     if pb <= pc { return b }
     return c
@@ -81,7 +81,7 @@ arr[int] func pngFilterAll(pixels:arr[int], w:int, h:int, bpp:int) {
                 if type == 1 { pred = a }
                 if type == 2 { pred = b }
                 if type == 3 { pred = (a + b) >> 1 }
-                if type == 4 { pred = pngPaeth(a, b, c) }
+                if type == 4 { pred = pngePaeth(a, b, c) }
                 int f = (x - pred) & 255
                 cand[i] = f
                 cost = cost + pngCost(f)

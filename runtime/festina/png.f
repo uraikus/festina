@@ -64,6 +64,30 @@ int func pngPaeth(a:int, b:int, c:int) {
 // four bytes), and the bytes per pixel filtering works in: a pixel of
 // fewer than eight bits still filters against "the byte before", so its
 // filter distance is one byte, never a fraction of one.
+// A chunk's CRC-32 (over its type and data, not its length), checked in
+// place so a megabyte of IDAT is not copied just to be summed. Bit at a
+// time like checksums.f; a PNG has one per chunk, not one per byte.
+bool func pngCrcOk(src:arr[int], at:int, clen:int) {
+    int crc = 4294967295
+    int i = at + 4
+    int stop = at + 8 + clen
+    while i < stop {
+        crc = crc ^ src[i]
+        int bit = 0
+        while bit < 8 {
+            if (crc & 1) == 1 {
+                crc = (crc >> 1) ^ 3988292384
+            } else {
+                crc = crc >> 1
+            }
+            bit++
+        }
+        i++
+    }
+    crc = crc ^ 4294967295
+    return crc == pngBE32(src, stop)
+}
+
 int func pngChannels(colour:int) {
     if colour == 0 { return 1 }
     if colour == 2 { return 3 }
@@ -258,7 +282,15 @@ arr[int] func pngDecode(src:arr[int]) {
         int t2 = src[pos + 6]
         int t3 = src[pos + 7]
         int body = pos + 8
-        if (body + clen) > src.length { PNG_ERR = 2 return empty }
+        if (body + clen + 4) > src.length { PNG_ERR = 2 return empty }
+
+        // libpng's default: a bad CRC on a critical chunk (IHDR, PLTE,
+        // IDAT, IEND) is fatal, and on an ancillary one the chunk is
+        // dropped -- for the one ancillary chunk this decoder reads,
+        // tRNS, that means the picture is opaque rather than refused.
+        bool crcOk = pngCrcOk(src, pos, clen)
+        bool critical = (t0 & 32) == 0
+        if crcOk == false && critical { PNG_ERR = 2 return empty }
 
         // IHDR
         if t0 == 73 && t1 == 72 && t2 == 68 && t3 == 82 {
@@ -279,7 +311,7 @@ arr[int] func pngDecode(src:arr[int]) {
         // tRNS -- for colour type 3 this is one alpha per palette entry,
         // and entries past its end are opaque; for grey and RGB it is
         // one colour, at the file's own depth, that means "transparent".
-        if t0 == 116 && t1 == 82 && t2 == 78 && t3 == 83 {
+        if crcOk && t0 == 116 && t1 == 82 && t2 == 78 && t3 == 83 {
             int k = 0
             while k < clen {
                 trns.push(src[body + k])
@@ -330,6 +362,12 @@ arr[int] func pngDecode(src:arr[int]) {
     }
 
     arr[int] raw = inflateZlib(idat)
+    // The zlib stream's closing Adler-32 is NOT checked. libpng does
+    // check it, but once every row is in hand a mismatch is only a
+    // "benign" error to it: the picture loads, which is what Cairo's
+    // reader gives for a file whose only damage is there (found by
+    // putting such a file through both). A CRC on a critical chunk is
+    // different -- that one libpng refuses -- and is checked above.
     int bits = ch * depth
 
     // The whole picture, transparent black, for the sub-images to be

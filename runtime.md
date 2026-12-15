@@ -1345,8 +1345,8 @@ present every slice compares against it, byte for byte where possible:
    functions wait for slice 5, where their sources are
 5. ◐ images as sources: integer-offset blits (exact), scaled and rotated
    draws, `resize`, `clip`, canvas snapshots — a resampler, compared with
-   a bound (done: see "Slice 5, images as sources"; left: `clone`, which
-   waits for slice 9's PNG encode)
+   a bound (done: see "Slice 5, images as sources" and, for `clone`,
+   "Slice 9b, as built")
 6. ✅ the decoder gaps (decision 3): every PNG and progressive JPEG (see "Slice 6, PNG" and "Slice 6, JPEG")
 7. ✅ presentation: `XPutImage`, and the window seam speaking a plain
    surface (the Win32 and macOS backends already did) -- see "Slice 7,
@@ -1830,8 +1830,8 @@ the pixel's square), on top of `fillAlpha`. Cairo's clip is a mask of the
 same kind from its scan converter, so interior and exterior agree exactly
 and the edge pixels within 13 levels (about 5% of a pixel's coverage, the
 usual difference between an exact and a sampled slanted edge; decision 4).
-**`clone` (a PNG round trip, waiting for slice 9's encoder) is what is
-left of Cairo as a source.**
+**`clone` was what was left of Cairo as a source; slice 9b copies the
+pixels (see "Slice 9b, as built").**
 
 *Tests.* `tests/test_image_sources.py` draws the same scene both ways from
 sources built identically by `imageFromPixels` (random RGBA, with
@@ -2183,6 +2183,42 @@ alpha 0 -- and into RGB when no pixel is transparent; `festina_image_bytes`
   amortized local, both of which it compiled as a plain array's. A global
   `amor arr` is still the known gap. `bootstrap/cases/amor_parameters.f`
   holds both.
+
+**Slice 9b, as built.** A PNG held as bytes -- a database column, an
+async load, a `thread` message, `img` bound to a blob -- is decoded by
+png.f through the draw component's hooks (`festinaPngDecode`,
+`festinaPngWidth`, `festinaPngHeight`, `festinaPngError`), the same
+decoder `img x = 'file.png'` has used since slice 6. `FESTINA_CAIRO_DRAW=1`
+keeps Cairo's loader until 9e as the test oracle.
+
+- *`clone` copies pixels* (same format, the original file bytes if the
+  image came from a JPEG, its path, its current transform): no encode and no
+  decode, so what a worker receives is what the sender had, to the last
+  premultiplied bit. A picture the runtime cannot decode through png.f is
+  an error ("the image data is corrupt"); there is no second decoder to fall
+  back to once ours is the active one.
+- *Strictness found by comparing with libpng, one damage at a time.*
+  png.f did not check CRCs, so a flipped bit was loaded where libpng
+  refuses it. Now a bad CRC on a critical chunk (IHDR, PLTE, IDAT, IEND) is
+  an error, and on tRNS -- the one ancillary chunk png.f reads -- the chunk is
+  dropped, as libpng does. The zlib stream's closing Adler-32 is
+  deliberately NOT checked: libpng treats a mismatch, once every row has
+  been read, as a benign error and returns the picture, and so does png.f.
+  A first version checked it and was refused by the comparison. Eight
+  kinds of damage are in `tests/test_png_memory.py`, each run through both
+  loaders, and agree.
+- *Cairo's 16-bit defect* (1.17.2 and later return float samples through
+  this loader) is why 16-bit pictures are checked against the file-literal
+  path, not Cairo's loader.
+- *Tests:* `tests/test_png_memory.py`: 22 layouts through a column against
+  Cairo's loader, the 16-bit ones against the file path, damaged input
+  against libpng, a round trip through `sqlite`, and clone (thread message
+  pixels, a clip, a JPEG's original bytes, the transform). Put-back checks:
+  CRC ignored, critical flag, tRNS kept despite a bad CRC, CRC always true,
+  clone returning nothing, JPEG bytes not copied, the transform not copied,
+  one column short -- all caught (the first version of the clone tests sent
+  `img?`, which is shared and never cloned; the gross mutant passing is what
+  showed it).
 
 **What removing Cairo buys, and what it does not.** `libcairo2-dev`
 leaves `setup.md`'s graphics tier, along with MSYS2's cairo (and the

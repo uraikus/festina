@@ -15,6 +15,7 @@
 
 import raster.f
 import pngenc.f
+import png.f
 
 // Fill the USER-space outline with the fill source `src` (see
 // runtime/festina_draw_hooks.h) under the matrix m.
@@ -348,3 +349,17 @@ arr[int] func festinaCircleMask(r:int) {
 arr[int] func festinaPngEncode(pixels:arr[int], w:int, h:int, channels:int) {
     return pngEncode(pixels, w, h, channels)
 }
+
+// Slice 9b: the PNG decoder, for bytes the runtime holds in memory (a
+// blob, a database column, a clone's source, an async load). The pixels
+// are straight RGBA, four ints a pixel; the width, height and error
+// (0 = decoded; png.f's PNG_E_* otherwise) are read back separately, so
+// the pixel array is handed over as it was made and not copied to put two
+// numbers in front of it.
+arr[int] func festinaPngDecode(bytes:arr[int]) {
+    return pngDecode(bytes)
+}
+
+int func festinaPngWidth() { return PNG_W }
+int func festinaPngHeight() { return PNG_H }
+int func festinaPngError() { return PNG_ERR }
