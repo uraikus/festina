@@ -9774,6 +9774,9 @@ void func cgAssign(e:Node) {
         }
     }
 
+    // claude.md #174: `x = []` on an amortized array builds an amortized
+    // header, which only the target's declared type can say.
+    if fty == 'arr' { CG_EXPECT_AMOR = cgAmorOf(name) }
     Val v = cgExprExpecting(value, fty, cgRelKeyOf(name))
     if CG_STUCK { return }
     if fty == 'text' {
@@ -14268,6 +14271,9 @@ void func cgFuncBody(d:Node) {
     arr[text] pltys = []
     arr[text] psnames = []
     arr[text] petys = []
+    // claude.md #174: which parameters are amortized arrays, so a push
+    // through one uses the wider header.
+    arr[bool] pamors = []
     // claude.md #202: which parameters carry a trailing `?`. The
     // binding emitted for one is byte for byte an ordinary parameter's
     // MINUS the bookkeeping -- no owning copy, no retain, no tracking.
@@ -14325,6 +14331,12 @@ void func cgFuncBody(d:Node) {
                 }
             }
         }
+        bool pamor = false
+        if pf == 'arr' {
+            Ty apt = resolveTypeField(params[i], 'type_expr')
+            if apt.amortized { pamor = true }
+        }
+        pamors.push(pamor)
         sig.push(`${plty} %arg.${pn}`)
         pnames.push(pn)
         pftys.push(pf)
@@ -14348,6 +14360,8 @@ void func cgFuncBody(d:Node) {
     map[text] freshFty = {}
     L_SLOT = freshSlot
     L_FTY = freshFty
+    map[int] freshAmor = {}
+    L_AMOR = freshAmor
 
     // claude.md #74: the whole body's escaping-name set, computed
     // BEFORE any parameter is bound, because binding is the first thing
@@ -14415,6 +14429,7 @@ void func cgFuncBody(d:Node) {
         if pmanual[q] { CG_MANUAL[slot] = 1 }
         L_SLOT[pnames[q]] = slot
         L_FTY[pnames[q]] = pftys[q]
+        if pamors[q] { L_AMOR[pnames[q]] = 1 }
         if psnames[q] != '' { L_SNAME[pnames[q]] = psnames[q] }
         if petys[q] != '' { L_ETY[pnames[q]] = petys[q] }
         text arg = `%arg.${pnames[q]}`

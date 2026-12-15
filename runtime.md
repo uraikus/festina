@@ -2135,6 +2135,55 @@ start:** nothing. The three things a user could notice are written above
 transform being outline-filled and so unhinted) and none contradicts an
 answered decision.
 
+**Slice 9a, as built.** `runtime/festina/deflate.f` and `pngenc.f`, reached
+from C through the draw component's hook table (`png_encode`; the component
+every program with an image already links, so no new object and no new
+link site). `festina_png_encode_surface` turns the surface into straight
+samples the way Cairo's writer does -- `(c * 255 + a / 2) / a`, all zero for
+alpha 0 -- and into RGB when no pixel is transparent; `festina_image_bytes`
+(which `save`, a database column and a clip's bytes go through) and
+`saveCanvas` call it, and Cairo's writer stays as the fallback until 9e.
+
+- *deflate.f* is zlib's default strategy at the size of a screenful of code:
+  LZ77 over a 32 KB window with hash chains of up to 48 candidates and one
+  step of lazy matching; blocks of up to 32,768 symbols, each as the
+  smallest of dynamic Huffman (lengths by the two-queue method, limited to 15
+  bits by zlib's own adjustment, headers run-length coded), fixed Huffman,
+  or stored. It does not produce zlib's bytes. Measured against Python's
+  zlib at level 6 over fourteen inputs, from empty to a real font: never
+  larger than 1.005x, and 0.94x on a short string.
+- *pngenc.f* tries every row under all five filters and keeps the one whose
+  bytes, read as signed, sum smallest (libpng's own heuristic); one IDAT.
+  Its output is read back by an independent inflater and unfilterer (the
+  tests' own, `_png_raw`) over twelve sizes and both channel counts,
+  and every chunk's CRC is checked with Python's.
+- *What the runtime's save does is compared with Cairo's, on the same
+  surface* (a picture built with `imageFromPixels`, so neither writer sees
+  a different drawing): the decoded pixels are identical -- the
+  unpremultiplying is Cairo's, rounding and all -- and the file is no
+  bigger than 1.25x Cairo's (in practice smaller: 1,194 bytes against 1,333
+  for one test picture). An opaque picture is RGB and a picture with any
+  transparency RGBA, as before.
+- *Speed:* an 800x600 picture saves in about 0.09 s through the component
+  (1.9 MB of samples), a 1600x1200 one in a few seconds; a million bytes
+  of text and noise deflate in under a second. The first harness for this
+  reported 4 s for 300 KB, and the time was the harness building its output
+  as one ever-longer text; the encoder was 0.05 s.
+- *Tests:* `tests/test_png_encode.py`, 51 of them. Twenty-one bugs were put
+  back one at a time (overflow repair, the repeat codes, the window limit,
+  stored-block lengths, bit reversal, Adler-32, the lazy-match literal,
+  the extra bits, the Paeth tie-break, the average filter, the cost's
+  sign, the CRC's span, the colour type, unpremultiplying, opaque
+  detection, an empty hash, an unfollowed chain); the three that survive
+  are equivalents (a header field that may always be 19, a colour already
+  zero where alpha is, a size heuristic for short far matches).
+- *The bootstrap compiler needed two ports to compile these files:* `push`
+  on an `amor arr[T]` PARAMETER (the first parameter-passed amortized array
+  in the repository -- the bit writer's output buffer) and `x = []` on an
+  amortized local, both of which it compiled as a plain array's. A global
+  `amor arr` is still the known gap. `bootstrap/cases/amor_parameters.f`
+  holds both.
+
 **What removing Cairo buys, and what it does not.** `libcairo2-dev`
 leaves `setup.md`'s graphics tier, along with MSYS2's cairo (and the
 crash class of decisions.md #348) and Homebrew's; libjpeg stays unless

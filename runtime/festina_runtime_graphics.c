@@ -1957,9 +1957,20 @@ void festina_hide_cursor(void) {
  * truth for everything drawn (see festina_graphics_present), so the
  * result is what the program drew rather than whatever happened to be
  * unobscured on screen. */
+static unsigned char *festina_png_encode_surface(cairo_surface_t *s, size_t *out_len);
+
 int8_t festina_save_canvas(const char *path) {
     if (!path) return 0;
     festina_backing_require();
+    size_t n = 0;
+    unsigned char *ours = festina_png_encode_surface(g_backing_surface, &n);
+    if (ours) {
+        FILE *f = fopen(path, "wb");
+        int ok = f && fwrite(ours, 1, n, f) == n;
+        if (f && fclose(f) != 0) ok = 0;
+        free(ours);
+        return ok ? 1 : 0;
+    }
     cairo_status_t st = cairo_surface_write_to_png(g_backing_surface, path);
     return st == CAIRO_STATUS_SUCCESS ? 1 : 0;
 }
@@ -2752,6 +2763,75 @@ void *festina_image_load_dispatch(const char *path, void (*callback)(void *)) {
     return box;
 }
 
+
+/* runtime.md phase 7, slice 9a: a surface as the bytes of a PNG file,
+ * written by pngenc.f instead of Cairo's libpng and zlib. The surface is
+ * premultiplied; PNG is not, so each pixel is unpremultiplied the way
+ * Cairo does it (cairo-png.c: (c * 255 + a / 2) / a, and all four bytes
+ * zero when the alpha is). A surface with no transparent pixel at all is
+ * written as RGB, as Cairo writes it. Returns malloc'd bytes and their
+ * count, or NULL -- also when draw.f is not linked or FESTINA_CAIRO_DRAW=1
+ * asks for Cairo's writer, which stays until slice 9e as the size oracle. */
+static unsigned char *festina_png_encode_surface(cairo_surface_t *s, size_t *out_len) {
+    if (!festina_draw_ours() || !g_draw_hooks || !g_draw_hooks->png_encode) return NULL;
+    if (!s || cairo_surface_get_type(s) != CAIRO_SURFACE_TYPE_IMAGE) return NULL;
+    cairo_format_t f = cairo_image_surface_get_format(s);
+    if (f != CAIRO_FORMAT_ARGB32 && f != CAIRO_FORMAT_RGB24) return NULL;
+    int w = cairo_image_surface_get_width(s), h = cairo_image_surface_get_height(s);
+    if (w <= 0 || h <= 0) return NULL;
+    cairo_surface_flush(s);
+    const unsigned char *data = cairo_image_surface_get_data(s);
+    int stride = cairo_image_surface_get_stride(s);
+    if (!data) return NULL;
+    int channels = 3;
+    if (f == CAIRO_FORMAT_ARGB32) {
+        for (int y = 0; y < h && channels == 3; y++) {
+            const uint32_t *row = (const uint32_t *)(data + (size_t)y * (size_t)stride);
+            for (int x = 0; x < w; x++)
+                if ((row[x] >> 24) != 0xFFu) { channels = 4; break; }
+        }
+    }
+    int64_t n = (int64_t)w * (int64_t)h * channels;
+    char *raw = calloc(1, 3 * sizeof(int64_t));
+    int64_t *vals = malloc((size_t)n * sizeof(int64_t));
+    if (!raw || !vals) { free(raw); free(vals); return NULL; }
+    *(int64_t *)raw = 1;
+    int64_t *payload = (int64_t *)(raw + sizeof(int64_t));
+    payload[0] = n;
+    memcpy(&payload[1], &vals, sizeof(vals));
+    int64_t k = 0;
+    for (int y = 0; y < h; y++) {
+        const uint32_t *row = (const uint32_t *)(data + (size_t)y * (size_t)stride);
+        for (int x = 0; x < w; x++) {
+            uint32_t p = row[x];
+            uint32_t a = p >> 24, r = (p >> 16) & 0xFF, g = (p >> 8) & 0xFF, b = p & 0xFF;
+            if (channels == 4) {
+                if (a == 0) { r = g = b = 0; }
+                else if (a != 255) {
+                    r = (r * 255 + a / 2) / a; g = (g * 255 + a / 2) / a; b = (b * 255 + a / 2) / a;
+                }
+            }
+            vals[k++] = r; vals[k++] = g; vals[k++] = b;
+            if (channels == 4) vals[k++] = a;
+        }
+    }
+    while (atomic_flag_test_and_set_explicit(&g_draw_lock, memory_order_acquire)) { /* spin */ }
+    int64_t *res = g_draw_hooks->png_encode(payload, w, h, channels);
+    atomic_flag_clear_explicit(&g_draw_lock, memory_order_release);
+    festina_release_array(payload);
+    if (!res) return NULL;
+    int64_t len = res[0];
+    int64_t *d;
+    memcpy(&d, &res[1], sizeof(d));
+    unsigned char *bytes = len > 0 ? malloc((size_t)len) : NULL;
+    if (bytes) {
+        for (int64_t i = 0; i < len; i++) bytes[i] = (unsigned char)d[i];
+        *out_len = (size_t)len;
+    }
+    festina_release_array(res);
+    return bytes;
+}
+
 /* claude.md #101: the bytes to store when an `img` is bound as a sqlite
  * BLOB. For an image loaded from a file or a blob these are exactly the
  * bytes it came from, so a round trip through a table is byte-identical
@@ -2775,7 +2855,12 @@ const void *festina_image_bytes(void *img, int64_t *out_len) {
     if (!box) return NULL;
     if (!box->bytes) {
         box->byte_count = 0;
-        if (cairo_surface_write_to_png_stream(box->surface, festina_png_write, box)
+        size_t n = 0;
+        unsigned char *ours = festina_png_encode_surface(box->surface, &n);
+        if (ours) {
+            box->bytes = ours;
+            box->byte_count = n;
+        } else if (cairo_surface_write_to_png_stream(box->surface, festina_png_write, box)
                 != CAIRO_STATUS_SUCCESS) {
             free(box->bytes);
             box->bytes = NULL;

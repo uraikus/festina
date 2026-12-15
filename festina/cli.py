@@ -958,11 +958,12 @@ def draw_glue_source():
         "void festinaDrawPixel(void *, double, double, int8_t, void *, double, void *);\n"
         "void festinaClear(void *, int64_t, double, double, double, double, void *);\n"
         "void *festinaCircleMask(int64_t);\n"
+        "void *festinaPngEncode(void *, int64_t, int64_t, int64_t);\n"
         "void festinaDrawPath(void *, void *, void *, int8_t, void *,\n"
         "                     int8_t, int64_t, int64_t, int64_t, double, double, void *);\n"
         "static const FestinaDrawHooks festina_default_draw = {\n"
         "    festinaDrawRect, festinaDrawCircle, festinaDrawPixel, festinaClear, festinaDrawPath,\n"
-        "    festinaCircleMask };\n"
+        "    festinaCircleMask, festinaPngEncode };\n"
         "__attribute__((constructor)) static void festina_default_draw_register(void) {\n"
         "    festina_draw_register(&festina_default_draw);\n"
         "}\n")
@@ -981,7 +982,7 @@ _COMPONENT_EXPORTS = {
     "imageload": ("festinaDecodeImage",),
     "text": ("festinaTextMask", "festinaTextWidth", "festinaTextHeight"),
     "draw": ("festinaDrawRect", "festinaDrawCircle", "festinaDrawPixel", "festinaClear",
-             "festinaDrawPath", "festinaCircleMask"),
+             "festinaDrawPath", "festinaCircleMask", "festinaPngEncode"),
 }
 
 #: Globals every module emits because every module is normally a

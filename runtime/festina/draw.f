@@ -14,6 +14,7 @@
 // runtime wraps its backing surface in a box for the length of the call.
 
 import raster.f
+import pngenc.f
 
 // Fill the USER-space outline with the fill source `src` (see
 // runtime/festina_draw_hooks.h) under the matrix m.
@@ -337,4 +338,13 @@ arr[int] func festinaCircleMask(r:int) {
         row = row + 1
     }
     return out
+}
+
+// runtime.md phase 7, slice 9a: the PNG the runtime writes for a saved
+// image or canvas, an image stored in a database column, a clip. Here
+// because this is the component every program that has an image already
+// links; `pixels` are straight 8-bit samples, `channels` 3 or 4 (see
+// pngenc.f). An empty array answers a request it could not carry out.
+arr[int] func festinaPngEncode(pixels:arr[int], w:int, h:int, channels:int) {
+    return pngEncode(pixels, w, h, channels)
 }

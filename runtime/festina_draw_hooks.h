@@ -45,6 +45,10 @@ typedef struct {
     /* The coverage of a circle of integer radius r in a (2r+2)-square, one
      * int (0..255) per pixel, row by row: an arr[int], to be released. */
     void *(*circle_mask)(int64_t r);
+    /* Phase 7, slice 9a: a PNG file's bytes (an arr[int], to be released)
+     * for w * h pixels of `channels` 3 (RGB) or 4 (RGBA) straight samples
+     * in `pixels` (an arr[int]); empty on a size that does not fit. */
+    void *(*png_encode)(void *pixels, int64_t w, int64_t h, int64_t channels);
 } FestinaDrawHooks;
 
 void festina_draw_register(const FestinaDrawHooks *hooks);

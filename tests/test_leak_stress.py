@@ -457,6 +457,8 @@ class TestLeakStress:
             # runtime.md phase 7 slice 5: every way an image is a source,
             # and the resampler's scratch tables.
             "image_sources_churn.f",
+            # runtime.md phase 7 slice 9a: PNG encode through pngenc.f.
+            "png_encode_churn.f",
             "regex_and_files_churn.f",  # regex compilation, file and time text
             "structs_and_rows_churn.f", # structs, query rows, scope exits
             "text_churn.f",             # text, the copy-managed one
