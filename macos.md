@@ -1,7 +1,7 @@
 # macOS support
 
 Native builds work today: toolchain, compiler, audio, graphics, and
-packaging are all built and CI-verified on Apple Silicon (`macos-14`
+packaging are all built and CI-verified on Apple Silicon (`macos-15`
 GitHub Actions, on every push). What's gated on real-hardware
 confirmation, and what's a genuine, permanent limitation, are covered
 below.
@@ -144,7 +144,7 @@ and ad-hoc codesigns it (`codesign -s -`, guarded on `uname -s` and on
 prompt — a self-signature, not an identity; it doesn't make the binary
 trusted on anyone else's machine. Full Developer-ID signing and
 notarization is a distribution decision deliberately out of scope until
-there's an actual distribution channel. The `macos-14` CI job runs this
+there's an actual distribution channel. The `macos-15` CI job runs this
 script for real on every push (Apple Silicon runners, so that step *is*
 the arm64 build) and smoke-tests the result (compiles and runs
 `examples/hello.f`). Universal binaries are a non-goal — arm64 ships;

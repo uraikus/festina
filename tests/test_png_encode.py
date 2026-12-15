@@ -317,7 +317,9 @@ while i < {w} * {h} {{
     i = i + 1
 }}
 img a = imageFromPixels(px, {w}, {h})
+int started = now()
 log(a.save('o.png'))
+int saveMs = now() - started
 arr[int] back = a.toPixels()
 amor arr[text] parts = []
 i = 0
@@ -327,8 +329,12 @@ while i < back.length {{
 }}
 arr[text] plain = parts.splice(0, parts.length)
 log(plain.join(' '))
+log(saveMs)
 """
     return _compile(tmp_path, cli_mod, src, name=f"p_{mode}_{w}x{h}")
+
+
+_LAST_SAVE_MS = [0]
 
 
 def _run_saving(tmp_path, prog, cairo=False):
@@ -342,6 +348,7 @@ def _run_saving(tmp_path, prog, cairo=False):
     assert r.returncode == 0, r.stdout + r.stderr
     lines = r.stdout.splitlines()
     assert lines[0] == "true"
+    _LAST_SAVE_MS[0] = int(lines[2]) if len(lines) > 2 else -1
     return d / "o.png", [int(t) for t in lines[1].split()]
 
 
@@ -424,7 +431,13 @@ def test_a_large_picture_saves_in_reasonable_time(tmp_path, cli_mod):
     prog = _runtime_program(tmp_path, cli_mod, 1600, 1200, "alpha")
     t = time.time()
     path, truth = _run_saving(tmp_path, prog)
-    assert time.time() - t < 60
+    whole = time.time() - t
+    # What is timed is the save itself, from inside the program: the rest
+    # of the program builds and prints 7.7 million numbers, which says
+    # nothing about the encoder (and took 3 minutes on a Windows runner,
+    # where the save was not the slow part -- see the numbers in a failure).
+    saved_ms = _LAST_SAVE_MS[0]
+    assert saved_ms < 30000, f"save took {saved_ms} ms (whole program {whole:.0f} s)"
     assert _decode(path)[3] == truth
 
 

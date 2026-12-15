@@ -130,7 +130,14 @@ jobs:
     # they do not: no Node or Playwright (the browser and WASI tests),
     # no wasi-libc, no X server or its tools. FESTINA_STRICT_DEPS=1 so a
     # missing library fails here instead of skipping.
-    runs-on: ubuntu-latest
+    # Pinned, not ubuntu-latest: that label moved to Ubuntu 26.04 on
+    # 2026-12-15 (run 238), whose mbedTLS 3.6 changed
+    # mbedtls_pk_parse_key's signature (festina_runtime_https.c:145 no
+    # longer compiles), whose wasi-libc is packaged differently, and
+    # whose Cairo gave different matrices. Those are compatibility work of
+    # their own (todo.md), not something a change to PNG should wait on or
+    # hide; the pin keeps this job comparing like with like.
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
       FESTINA_STRICT_DEPS: "1"
@@ -156,7 +163,10 @@ jobs:
     # CommandLineTools consumes the generated .ll directly, so brew's
     # (very large) llvm bottle is deliberately not installed here --
     # the libLLVM fast path is exercised by the Linux job.
-    runs-on: macos-14
+    # macos-14 is no longer offered: run 238's job was cancelled in the
+    # first second with the annotation "The configuration
+    # 'macos-14-arm64-us-default' is not supported", before any step ran.
+    runs-on: macos-15
     # 45 for the reason the linux job's comment gives: run 195's took 25 of
     # its 30 minutes.
     timeout-minutes: 45
