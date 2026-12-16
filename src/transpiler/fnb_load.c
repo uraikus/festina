@@ -36,6 +36,7 @@ typedef enum {
     FORM_CONNECT,       /* text as FORM_TEXT_VALUE has it, then a count from 1 to 1000 */
     FORM_SECURE_PORT,   /* a number as FORM_NUMBER has it, then two paths, each a kind
                            and a value */
+    FORM_REQUEST,       /* a request to another server (see FNB_REQUEST_METHOD) */
     FORM_ATTEMPT,       /* the index of an ATTEMPT instruction */
     FORM_SLOT_ATTEMPT   /* a slot, then the index of an ATTEMPT instruction */
 } OperandForm;
@@ -217,6 +218,8 @@ static const OpcodeInfo opcodes[] = {
     {OP_CONNECT_SQLITE, "CONNECT_SQLITE", FORM_TEXT_VALUE, 0, 0, CONSTANT | ENV, 0},
     {OP_CONNECT_POSTGRES, "CONNECT_POSTGRES", FORM_CONNECT, 0, 0, CONSTANT | ENV, 0},
     {OP_DISCONNECT, "DISCONNECT", FORM_NONE, 0, 0, 0, 0},
+    {OP_REQUEST, "REQUEST", FORM_REQUEST, 0, 0, 0, 0},
+    {OP_REQUEST_INTO, "REQUEST_INTO", FORM_REQUEST, FNB_THING, 0, 0, 0},
     {OP_QUERY, "QUERY", FORM_PARTS, 0, 0, 0, 0},
     {OP_QUERY_ROWS, "QUERY_ROWS", FORM_SLOT_PARTS, FNB_GROUP, 0, 0, 0},
     {OP_UNSAFE_QUERY, "UNSAFE_QUERY", FORM_PARTS, 0, 0, 0, 0},
@@ -342,6 +345,30 @@ void fnb_slot_uses(uint16_t opcode, uint16_t flags, const uint64_t *operands, si
             visit(context, (uint32_t)operands[0], FNB_USE_WRITE);
         }
         break;
+    case FORM_REQUEST: {
+        size_t at = opcode == OP_REQUEST_INTO ? 1 : 0;
+        if (count < at + FNB_REQUEST_OPERANDS) {
+            break;
+        }
+        if (at == 1) {
+            visit(context, (uint32_t)operands[0], FNB_USE_WRITE);
+        }
+        if (operands[at + FNB_REQUEST_BODY] != 0) {
+            visit(context, (uint32_t)operands[at + FNB_REQUEST_BODY + 1], FNB_USE_READ);
+        }
+        if (operands[at + FNB_REQUEST_HEADERS] != 0) {
+            visit(context, (uint32_t)operands[at + FNB_REQUEST_HEADERS + 1], FNB_USE_READ);
+        }
+        if (operands[at + FNB_REQUEST_TIMEOUT] == FNB_TIMEOUT_SLOT) {
+            visit(context, (uint32_t)operands[at + FNB_REQUEST_TIMEOUT + 1], FNB_USE_READ);
+        }
+        if (operands[at + FNB_REQUEST_ADDRESS] == FNB_ADDRESS_SLOT) {
+            visit(context, (uint32_t)operands[at + FNB_REQUEST_ADDRESS + 1], FNB_USE_READ);
+        } else if (operands[at + FNB_REQUEST_ADDRESS] == FNB_ADDRESS_PARTS) {
+            parts = at + FNB_REQUEST_ADDRESS + 1;
+        }
+        break;
+    }
     case FORM_ATTEMPT:
         break;
     case FORM_SLOT_PROPERTY:
@@ -1003,6 +1030,81 @@ static bool check_parts(Loader *l, const FnbInstruction *instruction, size_t fir
     return true;
 }
 
+/* A request to another server (3.21): REQUEST's operands, which
+ * REQUEST_INTO has after the slot of the thing that takes the reply. */
+static bool check_request(Loader *l, const FnbInstruction *instruction)
+{
+    size_t at = instruction->opcode == OP_REQUEST_INTO ? 1 : 0;
+    uint32_t slot;
+    if (at == 1 && !typed_slot(l, fnb_operand(instruction, 0), FNB_THING, &slot)) {
+        return false;
+    }
+    uint64_t method = fnb_operand(instruction, at + FNB_REQUEST_METHOD);
+    uint64_t body = fnb_operand(instruction, at + FNB_REQUEST_BODY);
+    uint64_t headers = fnb_operand(instruction, at + FNB_REQUEST_HEADERS);
+    uint64_t timeout = fnb_operand(instruction, at + FNB_REQUEST_TIMEOUT);
+    uint64_t seconds = fnb_operand(instruction, at + FNB_REQUEST_TIMEOUT + 1);
+    uint64_t address = fnb_operand(instruction, at + FNB_REQUEST_ADDRESS);
+    uint64_t first = fnb_operand(instruction, at + FNB_REQUEST_ADDRESS + 1);
+    size_t count = instruction->operand_count - at;
+    if (method < FNB_METHOD_GET || method > FNB_METHOD_OPTIONS ||
+        (body != 0 && body != FNB_TEXT && body != FNB_THING && body != FNB_GROUP) ||
+        headers > 1 || timeout > FNB_TIMEOUT_SLOT || address > FNB_ADDRESS_ENV ||
+        (body == 0 && fnb_operand(instruction, at + FNB_REQUEST_BODY + 1) != 0) ||
+        (headers == 0 && fnb_operand(instruction, at + FNB_REQUEST_HEADERS + 1) != 0) ||
+        (timeout == FNB_TIMEOUT_DEFAULT && seconds != 0) ||
+        (address == FNB_ADDRESS_PARTS ? count % 2 != 0 : count != FNB_REQUEST_OPERANDS)) {
+        return FAIL(l, HERE "the instruction is damaged.", l->file, (unsigned long)l->index);
+    }
+    if (body != 0 && !typed_slot(l, fnb_operand(instruction, at + FNB_REQUEST_BODY + 1),
+                                 (unsigned)body, &slot)) {
+        return false;
+    }
+    if (headers != 0 && !typed_slot(l, fnb_operand(instruction, at + FNB_REQUEST_HEADERS + 1),
+                                    FNB_THING, &slot)) {
+        return false;
+    }
+    if (timeout == FNB_TIMEOUT_CONSTANT && (seconds < 1 || seconds > FNB_TIMEOUT_MOST)) {
+        return FAIL(l, HERE "a request waits from 1 to 86400 seconds.", l->file,
+                    (unsigned long)l->index);
+    }
+    if (timeout == FNB_TIMEOUT_SLOT && !typed_slot(l, seconds, FNB_INTEGER, &slot)) {
+        return false;
+    }
+    if (address == FNB_ADDRESS_SLOT) {
+        return typed_slot(l, first, FNB_TEXT, &slot);
+    }
+    if (address == FNB_ADDRESS_ENV) {
+        return source_operand(l, FNB_SOURCE_ENV, first);
+    }
+    /* A written address: it starts with a constant that says where the
+     * request goes, so that no value can; and no constant holds a space,
+     * which no source can write there. */
+    if (!check_parts(l, instruction, at + FNB_REQUEST_ADDRESS + 1)) {
+        return false;
+    }
+    for (size_t i = at + FNB_REQUEST_ADDRESS + 1; i + 1 < instruction->operand_count; i += 2) {
+        size_t length = 0;
+        const char *text = fnb_operand(instruction, i) == FNB_PART_CONSTANT
+                               ? fnb_constant_text(l->program, fnb_operand(instruction, i + 1),
+                                                   &length)
+                               : NULL;
+        bool starts = i > at + FNB_REQUEST_ADDRESS + 1;
+        if (!starts && text != NULL) {
+            starts = (length >= 7 && fnb_address_scheme(text, length) != 0);
+        }
+        for (size_t c = 0; text != NULL && c < length; c++) {
+            if ((unsigned char)text[c] <= ' ' || text[c] == 0x7F) {
+                starts = false;
+            }
+        }
+        if (!starts) {
+            return FAIL(l, HERE "its address is damaged.", l->file, (unsigned long)l->index);
+        }
+    }
+    return true;
+}
+
 /* The context an instruction sits in: the index of the NONBLOCKING,
  * ON_REQUEST or ON_ROUTE that opens it, or SIZE_MAX for the main program. */
 static size_t context_now(const Loader *l)
@@ -1353,6 +1455,9 @@ static bool check_operands(Loader *l)
         break;
     case FORM_SECURE_PORT:
         counted = count == 5;
+        break;
+    case FORM_REQUEST:
+        counted = count >= FNB_REQUEST_OPERANDS + (opcode == OP_REQUEST_INTO ? 1u : 0u);
         break;
     default:
         counted = count == 1;
@@ -1756,6 +1861,8 @@ static bool check_operands(Loader *l)
         }
         return (flags & CONSTANT) ? text_constant(l, fnb_operand(&instruction, 1))
                                   : typed_slot(l, fnb_operand(&instruction, 1), FNB_TEXT, &slot);
+    case FORM_REQUEST:
+        return check_request(l, &instruction);
     default:
         break;
     }

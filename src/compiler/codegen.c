@@ -1959,6 +1959,107 @@ static void compile_query(CompilerContext *ctx, const FnbInstruction *instructio
     CALL(ctx, "festrt_query_run", nothing(ctx), runtime_of(ctx), group, location(ctx));
 }
 
+/* A request to another server (3.21). The http kit is given it a piece
+ * at a time and then sends it: where the program stands, or, in a
+ * context, by the pool while the context is paused. */
+static void compile_request(CompilerContext *ctx, const FnbInstruction *instruction)
+{
+    size_t at = instruction->opcode == OP_REQUEST_INTO ? 1 : 0;
+    uint64_t body = fnb_operand(instruction, at + FNB_REQUEST_BODY);
+    uint64_t body_slot = fnb_operand(instruction, at + FNB_REQUEST_BODY + 1);
+    uint64_t timeout = fnb_operand(instruction, at + FNB_REQUEST_TIMEOUT);
+    uint64_t seconds = fnb_operand(instruction, at + FNB_REQUEST_TIMEOUT + 1);
+    uint64_t address = fnb_operand(instruction, at + FNB_REQUEST_ADDRESS);
+    uint64_t first = fnb_operand(instruction, at + FNB_REQUEST_ADDRESS + 1);
+    LLVMValueRef no = LLVMConstInt(ctx->i1, 0, 0), yes = LLVMConstInt(ctx->i1, 1, 0);
+    LLVMValueRef length = NULL, data = NULL;
+    if (address == FNB_ADDRESS_ENV) {
+        data = source_text(ctx, FNB_SOURCE_ENV, first, &length);
+        leave_if_failed(ctx); /* before a request is begun */
+    }
+    /* Where a request ends up is known only while running, so every one
+     * can be encrypted, which is the tls kit's work. */
+    call(ctx, "festkit_tls_use", nothing(ctx), NULL, 0);
+    CALL(ctx, "festkit_request_begin", nothing(ctx),
+         LLVMConstInt(LLVMInt32TypeInContext(ctx->context),
+                      fnb_operand(instruction, at + FNB_REQUEST_METHOD), 0));
+    if (address == FNB_ADDRESS_ENV) {
+        CALL(ctx, "festkit_request_address", nothing(ctx), data, length, no);
+    } else if (address == FNB_ADDRESS_SLOT) {
+        data = text_data(ctx, slot_of(ctx, first), &length);
+        CALL(ctx, "festkit_request_address", nothing(ctx), data, length, no);
+    } else {
+        for (size_t i = at + FNB_REQUEST_ADDRESS + 1; i + 1 < instruction->operand_count;
+             i += 2) {
+            uint64_t kind = fnb_operand(instruction, i);
+            uint64_t value = fnb_operand(instruction, i + 1);
+            if (kind == FNB_PART_CONSTANT) {
+                data = constant_text(ctx, value, &length);
+                CALL(ctx, "festkit_request_address", nothing(ctx), data, length, no);
+            } else if (kind == FNB_TEXT) {
+                data = text_data(ctx, slot_of(ctx, value), &length);
+                CALL(ctx, "festkit_request_address", nothing(ctx), data, length, yes);
+            } else {
+                /* A number or a boolean goes in as `print` would show it. */
+                LLVMValueRef shown = temporary_text(ctx);
+                append(ctx, shown, (unsigned)kind, load(ctx, slot_of(ctx, value), (unsigned)kind),
+                       NULL);
+                CALL(ctx, "festkit_request_address", nothing(ctx),
+                     LLVMBuildLoad2(ctx->builder, ctx->ptr,
+                                    LLVMBuildStructGEP2(ctx->builder, ctx->text, shown, 0, ""),
+                                    ""),
+                     LLVMBuildLoad2(ctx->builder, ctx->i64,
+                                    LLVMBuildStructGEP2(ctx->builder, ctx->text, shown, 1, ""),
+                                    ""),
+                     yes);
+                CALL(ctx, "festrt_text_free", nothing(ctx), shown);
+            }
+        }
+    }
+    if (body == FNB_TEXT) {
+        data = text_data(ctx, slot_of(ctx, body_slot), &length);
+        CALL(ctx, "festkit_request_body", nothing(ctx), data, length, no);
+    } else if (body != 0) {
+        /* A thing or a group goes out as JSON. */
+        LLVMValueRef made = temporary_text(ctx);
+        if (body == FNB_THING) {
+            CALL(ctx, "festkit_json_from_thing", nothing(ctx), thing_of(ctx, body_slot << 32),
+                 made);
+        } else {
+            CALL(ctx, "festkit_json_from_group", nothing(ctx),
+                 storage_of(ctx, slot_of(ctx, body_slot), FNB_GROUP), made);
+        }
+        CALL(ctx, "festkit_request_body", nothing(ctx),
+             LLVMBuildLoad2(ctx->builder, ctx->ptr,
+                            LLVMBuildStructGEP2(ctx->builder, ctx->text, made, 0, ""), ""),
+             LLVMBuildLoad2(ctx->builder, ctx->i64,
+                            LLVMBuildStructGEP2(ctx->builder, ctx->text, made, 1, ""), ""),
+             yes);
+        CALL(ctx, "festrt_text_free", nothing(ctx), made);
+    }
+    if (fnb_operand(instruction, at + FNB_REQUEST_HEADERS) != 0) {
+        CALL(ctx, "festkit_request_headers", nothing(ctx),
+             thing_of(ctx, fnb_operand(instruction, at + FNB_REQUEST_HEADERS + 1) << 32));
+    }
+    if (timeout == FNB_TIMEOUT_CONSTANT) {
+        CALL(ctx, "festkit_request_timeout", nothing(ctx), integer(ctx, seconds));
+    } else if (timeout == FNB_TIMEOUT_SLOT) {
+        CALL(ctx, "festkit_request_timeout", nothing(ctx),
+             load(ctx, slot_of(ctx, seconds), FNB_INTEGER));
+    }
+    LLVMValueRef reply = at == 1 ? storage_of(ctx, slot_of(ctx, fnb_operand(instruction, 0)),
+                                              FNB_THING)
+                                 : LLVMConstNull(ctx->ptr);
+    if (ctx->function_count > 1) {
+        LLVMValueRef runtime = current(ctx)->runtime;
+        CALL(ctx, "festkit_request_start", nothing(ctx), runtime);
+        pause_when(ctx, yes);
+        CALL(ctx, "festkit_request_finish", nothing(ctx), runtime, reply, location(ctx));
+        return;
+    }
+    CALL(ctx, "festkit_request_send", nothing(ctx), reply, location(ctx));
+}
+
 static void compile_changed_rows(CompilerContext *ctx, const FnbInstruction *instruction)
 {
     Slot *slot = slot_of(ctx, fnb_operand(instruction, 0));
@@ -2534,7 +2635,7 @@ static void compile_end(CompilerContext *ctx, const FnbInstruction *instruction)
 }
 
 /* The dispatch table: indexed by opcode, as specification.md 6.1 asks. */
-#define TABLE_SIZE 0x1025
+#define TABLE_SIZE 0x1103
 
 static const InstructionHandler instruction_table[TABLE_SIZE] = {
     [OP_MEMORY_ASSIGN + FNB_TEXT] = compile_assign,
@@ -2643,6 +2744,8 @@ static const InstructionHandler instruction_table[TABLE_SIZE] = {
     [OP_CONNECT_SQLITE] = compile_connect_sqlite,
     [OP_CONNECT_POSTGRES] = compile_connect_sqlite,
     [OP_DISCONNECT] = compile_disconnect,
+    [OP_REQUEST] = compile_request,
+    [OP_REQUEST_INTO] = compile_request,
     [OP_QUERY] = compile_query,
     [OP_QUERY_ROWS] = compile_query,
     [OP_UNSAFE_QUERY] = compile_query,

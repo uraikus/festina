@@ -1,0 +1,16 @@
+outgoing_waits.fest, line 15: a request's timeout is in seconds, as in "with timeout 5 seconds".
+outgoing_waits.fest, line 16: a request's timeout is in seconds, as in "with timeout 5 seconds".
+outgoing_waits.fest, line 17: a request waits from 1 to 86400 seconds, as in "with timeout 5 seconds".
+outgoing_waits.fest, line 18: a request waits from 1 to 86400 seconds, as in "with timeout 5 seconds".
+outgoing_waits.fest, line 19: a request waits from 1 to 86400 seconds, as in "with timeout 5 seconds".
+outgoing_waits.fest, line 20: a request waits from 1 to 86400 seconds, as in "with timeout 5 seconds".
+outgoing_waits.fest, line 21: a request's timeout is a whole number of seconds, but $text is text.
+outgoing_waits.fest, line 22: a request's timeout is a whole number of seconds, but $price is a decimal.
+outgoing_waits.fest, line 23: a request's timeout is in seconds, as in "with timeout 5 seconds".
+outgoing_waits.fest, line 24: after its address a request takes "with" and a body, "headers" and a thing, or "timeout" and a number of seconds, joined with "and".
+outgoing_waits.fest, line 25: after its address a request takes "with" and a body, "headers" and a thing, or "timeout" and a number of seconds, joined with "and".
+outgoing_waits.fest, line 26: after its address a request takes "with" and a body, "headers" and a thing, or "timeout" and a number of seconds, joined with "and".
+outgoing_waits.fest, line 27: after its address a request takes "with" and a body, "headers" and a thing, or "timeout" and a number of seconds, joined with "and".
+outgoing_waits.fest, line 28: a request's reply is a thing, but $text is text.
+outgoing_waits.fest, line 29: a request's reply is a thing, but $number is an integer.
+outgoing_waits.fest, line 30: a request's reply is a thing, but $group is a group.

@@ -200,7 +200,10 @@ typedef enum {
     OP_ATTEMPT_MESSAGE = 0x1021, /* a text slot, then the attempt */
     OP_ATTEMPT_LINE = 0x1022,    /* an integer slot, then the attempt */
     OP_PRINT_ATTEMPT_MESSAGE = 0x1023, /* the attempt */
-    OP_PRINT_ATTEMPT_LINE = 0x1024
+    OP_PRINT_ATTEMPT_LINE = 0x1024,
+    /* Requests to other servers (3.21); their operands are set out below. */
+    OP_REQUEST = 0x1101,
+    OP_REQUEST_INTO = 0x1102 /* a thing's slot, which takes the reply, then the same */
 } Opcode;
 
 /* What turns a PRINT opcode into the RESPOND opcode for the same value. */
@@ -255,6 +258,42 @@ void fnb_set_flags(FnbWriter *writer, size_t instruction, uint16_t flags);
 /* Builds the file into a new buffer the caller frees. Returns false when
  * the writer ran out of memory or the program is too large. */
 bool fnb_finish(FnbWriter *writer, uint8_t **bytes, size_t *length);
+
+/* What REQUEST holds, in this order; REQUEST_INTO has the reply's slot
+ * before it. */
+#define FNB_REQUEST_METHOD 0  /* one of the methods below */
+#define FNB_REQUEST_BODY 1    /* 0 for none, or the type code of the slot that follows:
+                                 text, a thing or a group */
+#define FNB_REQUEST_HEADERS 3 /* 0 for none, or 1 and a thing's slot */
+#define FNB_REQUEST_TIMEOUT 5 /* one of the kinds below, and its value */
+#define FNB_REQUEST_ADDRESS 7 /* one of the kinds below, and the address */
+#define FNB_REQUEST_OPERANDS 9 /* the fewest a request has */
+
+#define FNB_METHOD_GET 1
+#define FNB_METHOD_POST 2
+#define FNB_METHOD_PUT 3
+#define FNB_METHOD_PATCH 4
+#define FNB_METHOD_DELETE 5
+#define FNB_METHOD_HEAD 6
+#define FNB_METHOD_OPTIONS 7
+
+#define FNB_TIMEOUT_DEFAULT 0  /* 30 seconds; its value is 0 */
+#define FNB_TIMEOUT_CONSTANT 1 /* seconds, from 1 to 86400 */
+#define FNB_TIMEOUT_SLOT 2     /* an integer slot */
+#define FNB_TIMEOUT_MOST 86400
+
+#define FNB_ADDRESS_PARTS 0 /* text parts follow, as PRINT_TEXT_PARTS has them: the first
+                               is a constant that starts with http:// or https://, and a
+                               slot's value is percent-encoded where it stands */
+#define FNB_ADDRESS_SLOT 1  /* a text slot, used as it is */
+#define FNB_ADDRESS_ENV 2   /* the name of an environment variable */
+
+/* How many bytes of `text` are `http://` or `https://`, ignoring case: 7,
+ * 8, or 0 when it starts with neither. */
+size_t fnb_address_scheme(const char *text, size_t length);
+/* The method a word names, ignoring case, or 0; and a method's word. */
+unsigned fnb_method(const char *word, size_t length);
+const char *fnb_method_word(unsigned method);
 
 /* How OPEN_PORT_SECURE holds a path. */
 #define FNB_PATH_CONSTANT 0 /* text among the constants */

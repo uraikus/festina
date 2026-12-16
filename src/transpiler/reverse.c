@@ -547,6 +547,75 @@ static void put_path(Reverser *r, uint64_t kind, uint64_t value)
     }
 }
 
+/* A request to another server (3.21): its method, its address, and after
+ * `with` its body, headers and timeout. */
+static void put_request(Reverser *r, const FnbInstruction *instruction)
+{
+    size_t at = instruction->opcode == OP_REQUEST_INTO ? 1 : 0;
+    uint64_t body = fnb_operand(instruction, at + FNB_REQUEST_BODY);
+    uint64_t headers = fnb_operand(instruction, at + FNB_REQUEST_HEADERS);
+    uint64_t timeout = fnb_operand(instruction, at + FNB_REQUEST_TIMEOUT);
+    uint64_t address = fnb_operand(instruction, at + FNB_REQUEST_ADDRESS);
+    uint64_t first = fnb_operand(instruction, at + FNB_REQUEST_ADDRESS + 1);
+    const char *joiner = " with ";
+    if (at == 1) {
+        put_text(&r->output, "set ");
+        put_slot(r, fnb_operand(instruction, 0));
+        put_text(&r->output, " from ");
+    }
+    put_text(&r->output, "request ");
+    put_text(&r->output,
+             fnb_method_word((unsigned)fnb_operand(instruction, at + FNB_REQUEST_METHOD)));
+    put_text(&r->output, " ");
+    if (address == FNB_ADDRESS_SLOT) {
+        put_read(r, first, FNB_TEXT);
+    } else if (address == FNB_ADDRESS_ENV) {
+        put_env_read(r, first);
+    } else {
+        for (size_t i = at + FNB_REQUEST_ADDRESS + 1; i + 1 < instruction->operand_count;
+             i += 2) {
+            uint64_t kind = fnb_operand(instruction, i);
+            uint64_t value = fnb_operand(instruction, i + 1);
+            if (kind == FNB_PART_CONSTANT) {
+                size_t length;
+                const char *text = fnb_constant_text(r->program, value, &length);
+                for (size_t c = 0; c < length; c++) {
+                    put(&r->output, text + c, 1);
+                    if (text[c] == '{' || text[c] == '}') {
+                        put(&r->output, text + c, 1);
+                    }
+                }
+            } else {
+                put_text(&r->output, "{");
+                put_read(r, value, (unsigned)kind);
+                put_text(&r->output, "}");
+            }
+        }
+    }
+    if (body != 0) {
+        put_text(&r->output, joiner);
+        put_read(r, fnb_operand(instruction, at + FNB_REQUEST_BODY + 1), (unsigned)body);
+        joiner = " and ";
+    }
+    if (headers != 0) {
+        put_text(&r->output, joiner);
+        put_text(&r->output, "headers ");
+        put_read(r, fnb_operand(instruction, at + FNB_REQUEST_HEADERS + 1), FNB_THING);
+        joiner = " and ";
+    }
+    if (timeout != FNB_TIMEOUT_DEFAULT) {
+        uint64_t seconds = fnb_operand(instruction, at + FNB_REQUEST_TIMEOUT + 1);
+        put_text(&r->output, joiner);
+        put_text(&r->output, "timeout ");
+        if (timeout == FNB_TIMEOUT_SLOT) {
+            put_read(r, seconds, FNB_INTEGER);
+        } else {
+            put_integer(r, seconds);
+        }
+        put_text(&r->output, " seconds");
+    }
+}
+
 /* A query: its SQL on the one line, braces doubled, and each value as a
  * read between braces. SQL that one line can't hold, or that the line's
  * ends would trim, can't be written. */
@@ -884,6 +953,9 @@ static void put_statement(Reverser *r, const FnbInstruction *instruction)
                                                                  : "print message of attempt");
             put_attempt_label(r, first);
         }
+        return;
+    case OP_REQUEST >> 8:
+        put_request(r, instruction);
         return;
     case OP_CONNECT_SQLITE >> 8:
         if (opcode == OP_CONNECT_SQLITE) {

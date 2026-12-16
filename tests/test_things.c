@@ -2019,6 +2019,156 @@ static void secure_ports(void)
 #undef REQUEST
 }
 
+/* Requests to other servers (3.21): what the loader takes and refuses, and
+ * the slots a request reads and writes. */
+static void requests(void)
+{
+    /* A reply's header is read as a property of its `header` thing. */
+    gives("assign $r as a thing\nprint content-type header of $r\n"
+          "if x-count header of $r equals 3 then print three\n"
+          "print name of x-inner header of $r\n",
+          "assign memory 1 as a thing\nprint get content-type of header of memory 1 as text\n"
+          "if get x-count of header of memory 1 as an integer equals 3 then print three\n"
+          "print get name of x-inner of header of memory 1 as text\n");
+    /* What a request reads, a block that changes it must lock; and the
+     * reply's slot is written. */
+    static const char *const shared[] = {
+        "request get $a",
+        "request get https://example.com/$a",
+        "request get https://example.com with $a",
+        "request get https://example.com with headers $h",
+        "request get https://example.com with timeout $n seconds",
+        "set $h from request get https://example.com",
+    };
+    for (size_t i = 0; i < sizeof shared / sizeof shared[0]; i++) {
+        char program[600], expected[120];
+        snprintf(program, sizeof program,
+                 "assign $a as text\nassign $h as a thing\nassign $n as an integer\n"
+                 "set $a to https://example.com\nset $n to 1\nwithout blocking start\n"
+                 "    lock $a and $h and $n\n    set $a to b\n    set x of $h to 1\n"
+                 "    set $n to 2\n    unlock $a and $h and $n\nend\n%s\n",
+                 shared[i]);
+        snprintf(expected, sizeof expected,
+                 "%s can be used by another context at the same time, so lock it first.",
+                 i == 3 || i == 5 ? "$h" : i == 4 ? "$n" : "$a");
+        source_fails(program, 13, expected);
+    }
+
+    /* Files built by hand. Slots: 1 a thing, 2 an integer, 3 text. */
+    uint64_t address, name, piece;
+    begin();
+    address = fnb_text(&writer, "https://example.com/", 20);
+    piece = fnb_text(&writer, "?a=", 3);
+    name = fnb_text(&writer, "API", 3);
+    EMIT(OP_REQUEST, 0, FNB_METHOD_GET, 0, 0, 0, 0, 0, 0, FNB_ADDRESS_PARTS, FNB_PART_CONSTANT,
+         address);
+    EMIT(OP_REQUEST, 0, FNB_METHOD_OPTIONS, FNB_TEXT, 3, 1, 1, FNB_TIMEOUT_CONSTANT, 86400,
+         FNB_ADDRESS_PARTS, FNB_PART_CONSTANT, address, FNB_INTEGER, 2, FNB_PART_CONSTANT, piece,
+         FNB_TEXT, 3);
+    EMIT(OP_REQUEST, 0, FNB_METHOD_POST, FNB_THING, 1, 0, 0, FNB_TIMEOUT_SLOT, 2,
+         FNB_ADDRESS_SLOT, 3);
+    EMIT(OP_REQUEST_INTO, 0, 1, FNB_METHOD_PUT, 0, 0, 1, 1, FNB_TIMEOUT_CONSTANT, 1,
+         FNB_ADDRESS_ENV, name);
+    CHECK(load());
+#define WRONG "app.fnb, instruction 3: the instruction is damaged."
+#define ADDRESS "app.fnb, instruction 3: its address is damaged."
+    static const struct {
+        size_t count;
+        uint64_t operands[12];
+        const char *message;
+    } broken[] = {
+        /* method, body, headers, timeout, address */
+        {9, {0, 0, 0, 0, 0, 0, 0, 1, 3}, WRONG},
+        {9, {8, 0, 0, 0, 0, 0, 0, 1, 3}, WRONG},
+        {9, {1, 2, 2, 0, 0, 0, 0, 1, 3}, WRONG},
+        {9, {1, 4, 2, 0, 0, 0, 0, 1, 3}, WRONG},
+        {9, {1, 5, 2, 0, 0, 0, 0, 1, 3}, WRONG},
+        {9, {1, 8, 2, 0, 0, 0, 0, 1, 3}, WRONG},
+        {9, {1, 0, 3, 0, 0, 0, 0, 1, 3}, WRONG},
+        {9, {1, 0, 0, 2, 1, 0, 0, 1, 3}, WRONG},
+        {9, {1, 0, 0, 0, 1, 0, 0, 1, 3}, WRONG},
+        {9, {1, 0, 0, 0, 0, 3, 1, 1, 3}, WRONG},
+        {9, {1, 0, 0, 0, 0, 0, 30, 1, 3}, WRONG},
+        {9, {1, 0, 0, 0, 0, 0, 0, 3, 3}, WRONG},
+        {9, {1, 0, 0, 0, 0, 0, 0, 0, 3}, WRONG}, /* parts come in pairs */
+        {10, {1, 0, 0, 0, 0, 0, 0, 1, 3, 3}, WRONG},
+        {10, {1, 0, 0, 0, 0, 0, 0, 2, 0, 0}, WRONG},
+        {9, {1, FNB_TEXT, 2, 0, 0, 0, 0, 1, 3},
+         "app.fnb, instruction 3: memory 2 is an integer, but REQUEST needs text."},
+        {9, {1, FNB_THING, 3, 0, 0, 0, 0, 1, 3},
+         "app.fnb, instruction 3: memory 3 is text, but REQUEST needs a thing."},
+        {9, {1, FNB_GROUP, 1, 0, 0, 0, 0, 1, 3},
+         "app.fnb, instruction 3: memory 1 is a thing, but REQUEST needs a group."},
+        {9, {1, FNB_TEXT, 9, 0, 0, 0, 0, 1, 3},
+         "app.fnb, instruction 3: memory 9 is no slot of this file."},
+        {9, {1, 0, 0, 1, 3, 0, 0, 1, 3},
+         "app.fnb, instruction 3: memory 3 is text, but REQUEST needs a thing."},
+        {9, {1, 0, 0, 0, 0, FNB_TIMEOUT_CONSTANT, 0, 1, 3},
+         "app.fnb, instruction 3: a request waits from 1 to 86400 seconds."},
+        {9, {1, 0, 0, 0, 0, FNB_TIMEOUT_CONSTANT, 86401, 1, 3},
+         "app.fnb, instruction 3: a request waits from 1 to 86400 seconds."},
+        {9, {1, 0, 0, 0, 0, FNB_TIMEOUT_CONSTANT, UINT64_MAX, 1, 3},
+         "app.fnb, instruction 3: a request waits from 1 to 86400 seconds."},
+        {9, {1, 0, 0, 0, 0, FNB_TIMEOUT_SLOT, 3, 1, 3},
+         "app.fnb, instruction 3: memory 3 is text, but REQUEST needs an integer."},
+        {9, {1, 0, 0, 0, 0, 0, 0, FNB_ADDRESS_SLOT, 2},
+         "app.fnb, instruction 3: memory 2 is an integer, but REQUEST needs text."},
+        {9, {1, 0, 0, 0, 0, 0, 0, FNB_ADDRESS_SLOT, 9},
+         "app.fnb, instruction 3: memory 9 is no slot of this file."},
+        {9, {1, 0, 0, 0, 0, 0, 0, FNB_ADDRESS_ENV, (uint64_t)9 << 32},
+         "app.fnb, instruction 3: its text lies outside the file."},
+        /* An address in parts starts with a constant, which says where it goes. */
+        {10, {1, 0, 0, 0, 0, 0, 0, 0, FNB_TEXT, 3}, ADDRESS},
+        {10, {1, 0, 0, 0, 0, 0, 0, 0, FNB_PART_CONSTANT, (uint64_t)9 << 32},
+         "app.fnb, instruction 3: its text lies outside the file."},
+        {10, {1, 0, 0, 0, 0, 0, 0, 0, FNB_THING, 1},
+         "app.fnb, instruction 3: its constant is damaged."},
+        {10, {1, 0, 0, 0, 0, 0, 0, 0, FNB_INTEGER, 3},
+         "app.fnb, instruction 3: memory 3 is text, but REQUEST needs an integer."},
+    };
+    for (size_t i = 0; i < sizeof broken / sizeof broken[0]; i++) {
+        begin();
+        fnb_emit(&writer, OP_REQUEST, 0, broken[i].operands, broken[i].count);
+        rejected(broken[i].message);
+    }
+    /* Constants an address can't start with or hold. */
+    static const char *const starts[] = {"example.com/", "ftp://example.com", "http:/x", "",
+                                         "https://exa mple.com/", "https://example.com/\n"};
+    for (size_t i = 0; i < sizeof starts / sizeof starts[0]; i++) {
+        begin();
+        address = fnb_text(&writer, starts[i], strlen(starts[i]));
+        EMIT(OP_REQUEST, 0, 1, 0, 0, 0, 0, 0, 0, FNB_ADDRESS_PARTS, FNB_PART_CONSTANT, address);
+        rejected(ADDRESS);
+    }
+    begin();
+    address = fnb_text(&writer, "https://example.com/", 20);
+    piece = fnb_text(&writer, "a b", 3);
+    EMIT(OP_REQUEST, 0, 1, 0, 0, 0, 0, 0, 0, FNB_ADDRESS_PARTS, FNB_PART_CONSTANT, address,
+         FNB_PART_CONSTANT, piece);
+    rejected(ADDRESS);
+    /* The reply goes into a thing. */
+    begin();
+    EMIT(OP_REQUEST_INTO, 0, 3, 1, 0, 0, 0, 0, 0, 0, FNB_ADDRESS_SLOT, 3);
+    rejected("app.fnb, instruction 3: memory 3 is text, but REQUEST_INTO needs a thing.");
+    begin();
+    EMIT(OP_REQUEST_INTO, 0, 1, 0, 0, 0, 0, 0, 0, 0, FNB_ADDRESS_SLOT, 3);
+    rejected(WRONG);
+    /* Too few operands for either. */
+    for (size_t count = 0; count < 10; count++) {
+        static const uint64_t operands[10] = {1, 1, 0, 0, 0, 0, 0, 0, FNB_ADDRESS_SLOT, 3};
+        begin();
+        fnb_emit(&writer, OP_REQUEST_INTO, 0, operands, count);
+        rejected("app.fnb, instruction 3: REQUEST_INTO has the wrong number of operands.");
+        if (count < 9) {
+            begin();
+            fnb_emit(&writer, OP_REQUEST, 0, operands + 1, count);
+            rejected("app.fnb, instruction 3: REQUEST has the wrong number of operands.");
+        }
+    }
+#undef WRONG
+#undef ADDRESS
+}
+
 void test_things(void)
 {
     diagnostics_init(&diagnostics);
@@ -2035,6 +2185,7 @@ void test_things(void)
     on_error();
     randoms();
     secure_ports();
+    requests();
     fnb_writer_free(&writer);
     diagnostics_free(&diagnostics);
     free(bytes);

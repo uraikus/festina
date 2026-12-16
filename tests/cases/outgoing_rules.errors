@@ -1,0 +1,14 @@
+outgoing_rules.fest, line 15: "request" needs a method after it: get, post, put, patch, delete, head or options.
+outgoing_rules.fest, line 16: "request" needs a method after it: get, post, put, patch, delete, head or options.
+outgoing_rules.fest, line 17: a request needs an address after its method, as in "request get https://example.com/users".
+outgoing_rules.fest, line 18: a request's address starts with http:// or https://, or is a text slot or read from the environment.
+outgoing_rules.fest, line 19: a request's address starts with http:// or https://, or is a text slot or read from the environment.
+outgoing_rules.fest, line 20: a request's address starts with http:// or https://, or is a text slot or read from the environment.
+outgoing_rules.fest, line 21: $missing isn't assigned.
+outgoing_rules.fest, line 22: a request's address starts with http:// or https://, or is a text slot or read from the environment.
+outgoing_rules.fest, line 23: a request's address starts with http:// or https://, or is a text slot or read from the environment.
+outgoing_rules.fest, line 24: $file is a file, and a request takes text, things, groups and numbers.
+outgoing_rules.fest, line 25: "request" needs a method after it: get, post, put, patch, delete, head or options.
+outgoing_rules.fest, line 26: "request" starts a kind of value that can't be transpiled yet. If it is meant as text, put the text in single quotes.
+outgoing_rules.fest, line 27: $thing is a thing and can't be put into text. Set a text slot from it first, which gives its JSON.
+outgoing_rules.fest, line 28: $group is a group and can't be put into text. Set a text slot from it first, which gives its JSON.

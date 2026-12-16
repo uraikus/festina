@@ -7,6 +7,8 @@
 #include "festkit_tls.h"
 
 #include <errno.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -36,12 +38,21 @@ typedef struct {
     mbedtls_x509_crt roots; /* the authorities of a file the caller named */
     Version *version;       /* a server's side: what it shows the client */
     int descriptor;
+    bool waits; /* a client's side: its descriptor blocks, so one that has
+                   nothing to give has waited as long as its owner lets it */
 } Connection;
 
+/* A client's side may run on several threads at once, as requests to
+ * other servers do (3.21); a server's side runs on the program's own.
+ * What clients share is guarded here, and Mbed TLS guards its own. */
+static pthread_mutex_t shared = PTHREAD_MUTEX_INITIALIZER;
 /* The system's authorities, read when first needed and kept. */
 static mbedtls_x509_crt system_roots;
 static bool system_read = false;
-static char said[400]; /* what went wrong the last time, for the caller */
+/* How many clients are being set up or are open, on any thread. */
+static atomic_int clients;
+/* What went wrong the last time on this thread, for the caller. */
+static _Thread_local char said[400];
 
 const char *festkit_tls_system_roots(void)
 {
@@ -70,10 +81,12 @@ const char *festkit_tls_system_roots(void)
 
 void festkit_tls_forget_roots(void)
 {
+    pthread_mutex_lock(&shared);
     if (system_read) {
         mbedtls_x509_crt_free(&system_roots);
         system_read = false;
     }
+    pthread_mutex_unlock(&shared);
 }
 
 /* Whether `path` is a file, and not a folder or something else that Mbed
@@ -86,8 +99,12 @@ static bool is_file(const char *path)
 
 static void at_exit(void)
 {
-    festkit_tls_forget_roots();
-    mbedtls_psa_crypto_free();
+    /* A program that stops while a request is still out leaves what that
+     * request's thread is using where it is. */
+    if (atomic_load(&clients) == 0) {
+        festkit_tls_forget_roots();
+        mbedtls_psa_crypto_free();
+    }
 }
 
 /* Mbed TLS takes its random bytes from the runtime's secure source. */
@@ -108,8 +125,9 @@ static int send_some(void *context, const unsigned char *data, size_t length)
             return (int)sent;
         }
         if (errno != EINTR) {
-            return errno == EAGAIN || errno == EWOULDBLOCK ? MBEDTLS_ERR_SSL_WANT_WRITE
-                                                           : MBEDTLS_ERR_SSL_INTERNAL_ERROR;
+            return errno != EAGAIN && errno != EWOULDBLOCK ? MBEDTLS_ERR_SSL_INTERNAL_ERROR
+                   : connection->waits                     ? MBEDTLS_ERR_SSL_TIMEOUT
+                                                           : MBEDTLS_ERR_SSL_WANT_WRITE;
         }
     }
 }
@@ -123,8 +141,9 @@ static int receive_some(void *context, unsigned char *into, size_t size)
             return (int)got; /* 0: the other end closed */
         }
         if (errno != EINTR) {
-            return errno == EAGAIN || errno == EWOULDBLOCK ? MBEDTLS_ERR_SSL_WANT_READ
-                                                           : MBEDTLS_ERR_SSL_INTERNAL_ERROR;
+            return errno != EAGAIN && errno != EWOULDBLOCK ? MBEDTLS_ERR_SSL_INTERNAL_ERROR
+                   : connection->waits                     ? MBEDTLS_ERR_SSL_TIMEOUT
+                                                           : MBEDTLS_ERR_SSL_WANT_READ;
         }
     }
 }
@@ -149,6 +168,9 @@ static void end(void *handle)
     release(connection->version);
     mbedtls_ssl_config_free(&connection->config);
     mbedtls_x509_crt_free(&connection->roots);
+    if (connection->waits) {
+        atomic_fetch_sub(&clients, 1);
+    }
     free(connection);
 }
 
@@ -175,15 +197,40 @@ static const char *refusal(uint32_t flags, bool named)
 static bool start(const char **problem)
 {
     static bool started = false;
+    pthread_mutex_lock(&shared);
     if (!started) {
         if (psa_crypto_init() != PSA_SUCCESS) {
+            pthread_mutex_unlock(&shared);
             *problem = "the encryption library couldn't start";
             return false;
         }
         started = true;
         atexit(at_exit);
     }
+    pthread_mutex_unlock(&shared);
     return true;
+}
+
+/* The system's authorities, read the first time; NULL when the machine
+ * has no list of them that can be read. */
+static mbedtls_x509_crt *trusted_by_system(void)
+{
+    pthread_mutex_lock(&shared);
+    if (!system_read) {
+        const char *list = festkit_tls_system_roots();
+        mbedtls_x509_crt_init(&system_roots);
+        /* A list with a certificate Mbed TLS can't read still gives the
+         * rest, which is a count above 0. */
+        if (list == NULL || !is_file(list) ||
+            mbedtls_x509_crt_parse_file(&system_roots, list) < 0) {
+            mbedtls_x509_crt_free(&system_roots);
+        } else {
+            system_read = true;
+        }
+    }
+    bool read = system_read;
+    pthread_mutex_unlock(&shared);
+    return read ? &system_roots : NULL;
 }
 
 static void *begin(int descriptor, const char *host, const char *roots, int check,
@@ -198,6 +245,8 @@ static void *begin(int descriptor, const char *host, const char *roots, int chec
         festrt_fatal(0, "out of memory.");
     }
     connection->descriptor = descriptor;
+    connection->waits = true;
+    atomic_fetch_add(&clients, 1);
     mbedtls_ssl_init(&connection->ssl);
     mbedtls_ssl_config_init(&connection->config);
     mbedtls_x509_crt_init(&connection->roots);
@@ -224,21 +273,12 @@ static void *begin(int descriptor, const char *host, const char *roots, int chec
                 return NULL;
             }
         } else {
-            if (!system_read) {
-                const char *list = festkit_tls_system_roots();
-                mbedtls_x509_crt_init(&system_roots);
-                /* A list with a certificate Mbed TLS can't read still
-                 * gives the rest, which is a count above 0. */
-                if (list == NULL || !is_file(list) ||
-                    mbedtls_x509_crt_parse_file(&system_roots, list) < 0) {
-                    mbedtls_x509_crt_free(&system_roots);
-                    *problem = "this machine has no list of certificate authorities to trust";
-                    end(connection);
-                    return NULL;
-                }
-                system_read = true;
+            trusted = trusted_by_system();
+            if (trusted == NULL) {
+                *problem = "this machine has no list of certificate authorities to trust";
+                end(connection);
+                return NULL;
             }
-            trusted = &system_roots;
         }
         mbedtls_ssl_conf_ca_chain(&connection->config, trusted, NULL);
     }
@@ -255,6 +295,11 @@ static void *begin(int descriptor, const char *host, const char *roots, int chec
     do {
         result = mbedtls_ssl_handshake(&connection->ssl);
     } while (result == MBEDTLS_ERR_SSL_WANT_READ || result == MBEDTLS_ERR_SSL_WANT_WRITE);
+    if (result == MBEDTLS_ERR_SSL_TIMEOUT) {
+        *problem = "it took too long to set up the encrypted connection";
+        end(connection);
+        return NULL;
+    }
     if (result != 0) {
         char why[160];
         mbedtls_strerror(result, why, sizeof why);
@@ -521,5 +566,9 @@ void festkit_tls_use(void)
 {
     static const FestTls kit = {begin,       read_some, write_all, finish, identity_of,
                                 identity_end, accept_as, take,      give};
-    festrt_tls_set(&kit);
+    /* Set once: the threads that carry requests out read it, and they
+     * start only after a first call has set it. */
+    if (festrt_tls() != &kit) {
+        festrt_tls_set(&kit);
+    }
 }

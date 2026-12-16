@@ -82,6 +82,10 @@ ConditionResult next_condition(const char *line, const Token *tokens, size_t *at
  * one word that is no slot, `of`, and then at least one token. The names
  * may go on, as in `city of address of $user`, which reads a property of
  * a property. `*slot_from` is where the slot starts. */
+/* How many tokens the property name at tokens[at] takes with what follows
+ * it: 2 for `<name> of`, and 3 for `<name> header of`, which reads the
+ * header of that name from the reply to a request (3.21). */
+size_t property_name_width(const char *line, const Token *tokens, size_t at, size_t to);
 bool is_property_read(const char *line, const Token *tokens, size_t from, size_t to,
                       size_t *slot_from);
 

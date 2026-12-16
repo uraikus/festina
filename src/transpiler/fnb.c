@@ -70,6 +70,46 @@ uint64_t fnb_text(FnbWriter *writer, const char *text, size_t length)
     return packed;
 }
 
+static const char *const method_words[] = {"",      "get",    "post", "put",
+                                           "patch", "delete", "head", "options"};
+
+size_t fnb_address_scheme(const char *text, size_t length)
+{
+    static const char *const schemes[] = {"http://", "https://"};
+    for (size_t s = 0; s < 2; s++) {
+        size_t i = 0, size = strlen(schemes[s]);
+        while (i < size && i < length &&
+               (text[i] == schemes[s][i] || text[i] == schemes[s][i] - 'a' + 'A')) {
+            i++;
+        }
+        if (i == size) {
+            return size;
+        }
+    }
+    return 0;
+}
+
+unsigned fnb_method(const char *word, size_t length)
+{
+    for (unsigned method = FNB_METHOD_GET; method <= FNB_METHOD_OPTIONS; method++) {
+        const char *name = method_words[method];
+        size_t i = 0;
+        while (i < length && name[i] != '\0' &&
+               (word[i] == name[i] || word[i] == name[i] - 'a' + 'A')) {
+            i++;
+        }
+        if (i == length && name[i] == '\0') {
+            return method;
+        }
+    }
+    return 0;
+}
+
+const char *fnb_method_word(unsigned method)
+{
+    return method >= FNB_METHOD_GET && method <= FNB_METHOD_OPTIONS ? method_words[method] : "";
+}
+
 uint64_t fnb_number(FnbWriter *writer, uint64_t bits)
 {
     uint8_t bytes[8];

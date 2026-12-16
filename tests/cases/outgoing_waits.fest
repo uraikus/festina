@@ -1,0 +1,30 @@
+comment what a request's timeout and its reply can't be
+assign $reply as a thing
+assign $text as text
+assign $number as an integer
+assign $price as a decimal
+assign $on as a boolean
+assign $thing as a thing
+assign $group as a group of text
+assign $file as a file
+assign $unset as text
+set $text to https://example.com
+set $number to 5
+set $price to 2.5
+set $on to true
+request get https://example.com with timeout
+request get https://example.com with timeout 5
+request get https://example.com with timeout 0 seconds
+request get https://example.com with timeout 86401 seconds
+request get https://example.com with timeout 2.5 seconds
+request get https://example.com with timeout -1 seconds
+request get https://example.com with timeout $text seconds
+request get https://example.com with timeout $price seconds
+request get https://example.com with timeout 5 minutes
+request get https://example.com with timeout 5 seconds and timeout 6 seconds
+request get https://example.com with body $text
+request get https://example.com with $text $thing
+request get https://example.com/a b
+set $text from request get https://example.com
+set $number from request get https://example.com
+set $group from request get https://example.com

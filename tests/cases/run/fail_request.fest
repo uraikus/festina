@@ -1,0 +1,25 @@
+comment A request that gets no reply fails, unless its reply is kept.
+assign $reply as a thing
+assign $wait as an integer
+set $reply from request get http://127.0.0.1:1/x with timeout 5 seconds
+print status of $reply
+print error of $reply
+print x-any header of $reply
+set $reply from request get get FESTINA_TEST_NAME from env
+print error of $reply
+set $wait to 0
+set $reply from request get http://127.0.0.1:1/x with timeout $wait seconds
+print error of $reply
+attempt request get http://127.0.0.1:1/x
+print message of attempt
+attempt request get get FESTINA_NO_SUCH_VARIABLE from env
+print message of attempt
+without blocking start late
+    attempt request delete http://127.0.0.1:1/x
+    print message of attempt
+end late
+print the program goes on
+wait for late
+print before
+request post http://127.0.0.1:1/x with $reply
+print not reached

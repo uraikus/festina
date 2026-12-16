@@ -10,13 +10,13 @@ Each step is written specification first, tests second and implementation last.
 2. Error handling. Built: `attempt`, `if attempt failed`, `message of attempt` and `line of attempt`; `on error`, with `the message` and `the line`, and what follows an uncaught failure in a request, a block and the main program.
 3. PostgreSQL. Built: `connect to postgres` with a connection string, signing in with a password, and queries on one connection. Open: the pool, with queries that wait on the event loop instead of holding the program.
 4. Random values. Built: `get random text`, `uuid`, `uuid7`, `number` and `decimal`, wherever a value is read. Open: a random number straight into a number property, a group of numbers or arithmetic.
-5. TLS with Mbed TLS. Built: the tls kit, with Mbed TLS 3.6 in `third_party/mbedtls`, and encrypted PostgreSQL. HTTPS serving with `open port … with certificate` is built too. Open: `request` to other servers.
+5. TLS with Mbed TLS. Built: the tls kit, with Mbed TLS 3.6 in `third_party/mbedtls`, and encrypted PostgreSQL. HTTPS serving with `open port … with certificate` is built too, and so is `request` to other servers, which waits on the runtime's pool.
 6. Tasks with `define task` and `run`.
 7. Patterns with `define pattern` and `search for`.
 8. Splitting and joining text with `split … by` and `join … by`.
 9. Programs of several files with .fuse: `include`, `share memory`, `share tasks`, `use kit` and `auto kit`.
 
-Kits (specification.md 3.27) come with what they hold: the http kit is built, the json kit reads and writes things and groups, the sqlite kit connects and queries, the postgres kit does the same, and the tls kit encrypts the postgres kit's connections and the http kit's HTTPS ports. `use kit` and `auto kit` come with step 9, and until then every program gets the kits its statements need.
+Kits (specification.md 3.27) come with what they hold: the http kit is built, the json kit reads and writes things and groups, the sqlite kit connects and queries, the postgres kit does the same, and the tls kit encrypts the postgres kit's connections, the http kit's HTTPS ports and its requests to `https://` addresses. `use kit` and `auto kit` come with step 9, and until then every program gets the kits its statements need.
 
 Milestone 1 covers text, numbers, assign, set and print. Milestone 2 adds comparisons, conditionals, loops, arithmetic and input. Milestone 3 runs both JIT and AOT, ahead of the benchmarks. Milestone 4 adds environment variables, non-blocking blocks and request handling. Milestone 5 adds SQLite and PostgreSQL databases, and random values. Milestone 6 adds Mbed TLS, for HTTP requests, HTTPS serving and encrypted PostgreSQL. Milestone 7 adds error handling with attempt and on error.
 
@@ -27,9 +27,14 @@ Open work in `src/compiler/` and `src/runtime/`:
 - **HTTPS serving without tests.** A handshake that has to wait before it can write; the server closing its sending side after a last response (without it the tests pass, more slowly); and a lingering connection let go of as soon as the client closes (without it, five seconds later).
 - **HTTPS serving, later.** Keys protected by a passphrase; sessions resumed, so that a returning client skips most of the handshake; an answer in plain text to plain HTTP on an encrypted port; certificates fetched and renewed by Festina itself.
 - **The tests' ports.** `scripts/test.sh` gives each serving case a fixed port. A server left over from a run that was killed keeps its port, and the next run talks to it. Pick free ports, or stop what is left over first.
+- **Requests on the event loop.** A request to another server is blocking code on one of the pool's threads, at most 64 at a time; more wait their turn. On the event loop none would hold a thread. Until then a server whose handlers call the server itself can fill every thread with requests that wait on further requests of its own, and none moves before a timeout; and a request that waits its turn hasn't started its time limit yet. The same move would let PostgreSQL's pool share the work.
+- **Requests keep no connection.** Each request, and each redirect, connects anew and sets TLS up from the start. Connections kept open between requests to the same host, and TLS sessions resumed, would make the second request faster.
+- **Requests, later.** A body written on the line (`with` takes a slot); a reply's body as a file, or read a piece at a time; replies compressed with gzip; a proxy; a certificate of the program's own to show a server; a way to trust one more authority for one request; cookies kept between requests; hosts with letters outside ASCII; HTTP/2.
+- **A host's name is looked up without a limit.** The lookup is the system's, which can take longer than the request's timeout when no name server answers.
+- **Requests without tests.** Trying a host's next address when its first doesn't answer; a host whose name isn't known (`could not find …`), which needs a name server the tests don't have; a reply near 1 GB; running out of memory partway through a reply; and a program that ends while a request is still out, which was tried by hand.
 - **Trusted roots on macOS and Windows.** The tls kit reads the PEM file Linux systems keep, or `SSL_CERT_FILE`. The Keychain and the certificate store are not read.
 - **Time limits on connections.** A PostgreSQL server that stops answering, during the TLS handshake or a query, holds the program. Limits come with the pool on the event loop.
-- **A smaller Mbed TLS.** The kit is built with the library's default configuration, about a megabyte in a compiled program. A configuration of Festina's own would leave out what the kit never uses.
+- **A smaller Mbed TLS.** The kit is built with the library's default configuration but for its thread guards, which are on, and its self-tests, which are out: about a megabyte in a compiled program. A configuration of Festina's own would leave out what the kit never uses.
 - **SCRAM with channel binding** (`SCRAM-SHA-256-PLUS`), which ties a PostgreSQL sign-in to its encrypted connection.
 - **A real server.** No test connects over the internet, so no certificate signed by a public authority has been checked by a test; the tests use an authority of their own.
 - **Typed values from a source.** SET\_PROPERTY, GROUP\_ADD and the arithmetic opcodes take a slot or a constant of their type and no value source, so a random number can't go straight into them, and neither can a property. Give them the source bits, with the loader and the compiler reading a number from the source.
@@ -103,7 +108,6 @@ Open work in `src/compiler/` and `src/runtime/`:
 - **Linux only.** The kit watches its sockets with epoll. macOS needs kqueue and Windows its own, and until then `festina` itself doesn't build there.
 - **A body sent in chunks** is refused with 501.
 - **`the path` is not decoded.** A program that compares it with text holding a space must write `%20`. Decide whether it should be decoded, with `%2F` left alone.
-- **Things and groups as responses**, and `request` to other servers, come with the json and tls kits.
 - **`respond with file`** takes a path written out; a slot or the environment as its path is not built.
 - **`the` and `get … from env` inside a block quote** are not offered, so a response that mixes text and a property goes through a slot.
 - **The limits are fixed**: 64 KB of headers, 16 MB of body, a minute of silence, 10,000 connections.
@@ -139,7 +143,7 @@ Open work in `src/compiler/` and `src/runtime/`:
 
 Open work in `src/transpiler/types.c`:
 
-- **Values from later features.** `query`, `request`, `index … of`, `<name> of …`, `the …`, `this …` and `count of` are left untyped. Each needs its type rule when its feature is built.
+- **Values from later features.** `query`, `index … of`, `<name> of …`, `the …`, `this …` and `count of` are left untyped. Each needs its type rule when its feature is built.
 - **Group item types.** `a group of <type>` is accepted without checking or recording the item type.
 - **Lookups.** Names and live slots are found by linear search. Measure on a real program before replacing them with a hash table.
 

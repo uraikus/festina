@@ -1,0 +1,26 @@
+comment what phase 2 finds wrong with a request
+assign $reply as a thing
+assign $text as text
+assign $number as an integer
+assign $price as a decimal
+assign $on as a boolean
+assign $thing as a thing
+assign $group as a group of text
+assign $file as a file
+assign $unset as text
+set $text to https://example.com
+set $number to 5
+set $price to 2.5
+set $on to true
+request get $number
+request get $thing
+request get https://example.com and $text
+request get https://example.com with
+request get https://example.com with $number
+request get https://example.com with $on
+request get https://example.com with $text and
+request get https://example.com with $text and $thing
+request get https://example.com with headers
+request get https://example.com with headers $text
+request get https://example.com with headers $group
+request get https://example.com with headers $thing and headers $thing

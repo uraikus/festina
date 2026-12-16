@@ -352,7 +352,8 @@ static bool property_word(Phase2 *p, size_t at)
 static bool property_names(Phase2 *p, size_t from, size_t slot_from)
 {
     char path[256];
-    for (size_t at = from; at < slot_from; at += 2) {
+    for (size_t at = from; at < slot_from;
+         at += property_name_width(p->line, p->tokens, at, slot_from)) {
         if (!property_word(p, at)) {
             return false;
         }
@@ -902,6 +903,17 @@ static bool read_block_quote(Phase2 *p, LineReader *reader, TokenList *scratch, 
         }
         ok = read_parts_text(p, line, i, length, scratch, &text, parts, "a block quote");
     }
+    /* Only what has one way to be written as text goes into text. */
+    for (size_t i = 0; ok && i + 1 < parts->count; i += 2) {
+        uint64_t kind = parts->items[i];
+        if (kind != FNB_PART_CONSTANT && (kind < FNB_TEXT || kind > FNB_BOOLEAN)) {
+            char name[128];
+            error(p, "a value in a block quote is text, a number or a boolean, and %s is %s.",
+                  slot_text(p, (uint32_t)parts->items[i + 1], name, sizeof name),
+                  kind == FNB_FILE ? "a file" : kind == FNB_THING ? "a thing" : "a group");
+            ok = false;
+        }
+    }
     if (ok) {
         flush_text(p, &text, parts);
     }
@@ -1327,6 +1339,239 @@ static void emit_query(Phase2 *p, size_t at, bool unsafe, uint32_t rows)
     free(parts.items);
 }
 
+/* What follows a request's address: `with`, then a body, `headers` and a
+ * thing, and `timeout` and a number of seconds, in any order, with `and`
+ * between them. Each value is a read, as .festl has them. Fills the six
+ * operands they make. */
+static bool request_options(Phase2 *p, size_t at, uint64_t made[6])
+{
+    static const char *const shape =
+        "after its address a request takes \"with\" and a body, \"headers\" and a thing, or "
+        "\"timeout\" and a number of seconds, joined with \"and\".";
+    bool timed = false;
+    char name[128];
+    if (at >= p->count) {
+        return true;
+    }
+    if (!word_at(p, at, "with")) {
+        error(p, "%s", shape);
+        return false;
+    }
+    while (at < p->count) {
+        /* One option: from after `with` or `and` to the next `and`. */
+        size_t from = at + 1, to = from;
+        while (to < p->count && !word_at(p, to, "and")) {
+            to++;
+        }
+        at = to;
+        uint32_t slot = 0;
+        SlotType type = TYPE_NONE;
+        if (from == to) {
+            error(p, "%s", shape);
+            return false;
+        }
+        if (word_at(p, from, "headers")) {
+            int got = made[2] == 0 ? read_get(p, p->line, p->tokens, from + 1, to, &slot, &type)
+                                   : 0;
+            if (got == 0) {
+                error(p, "%s", shape);
+            } else if (got > 0 && type != TYPE_THING) {
+                error(p, "a request's headers are a thing, but %s is %s.",
+                      slot_text(p, slot, name, sizeof name), type_name(type));
+                got = -1;
+            }
+            if (got <= 0) {
+                return false;
+            }
+            made[2] = 1;
+            made[3] = slot;
+        } else if (word_at(p, from, "timeout")) {
+            if (timed || to - from < 3 ||
+                (!word_at(p, to - 1, "seconds") && !word_at(p, to - 1, "second"))) {
+                error(p, timed ? shape
+                               : "a request's timeout is in seconds, as in \"with timeout 5 "
+                                 "seconds\".");
+                return false;
+            }
+            const Token *number = &p->tokens[from + 1];
+            if (to - from == 3 && number->kind == TOKEN_NUMBER) {
+                uint64_t seconds = 0;
+                bool whole = number->length <= 5;
+                for (size_t i = 0; whole && i < number->length; i++) {
+                    char c = p->line[number->start + i];
+                    whole = c >= '0' && c <= '9';
+                    seconds = seconds * 10 + (uint64_t)(c - '0');
+                }
+                if (!whole || seconds < 1 || seconds > FNB_TIMEOUT_MOST) {
+                    error(p, "a request waits from 1 to 86400 seconds, as in \"with timeout 5 "
+                             "seconds\".");
+                    return false;
+                }
+                made[4] = FNB_TIMEOUT_CONSTANT;
+                made[5] = seconds;
+            } else {
+                int got = read_get(p, p->line, p->tokens, from + 1, to - 1, &slot, &type);
+                if (got == 0) {
+                    error(p, "a request waits from 1 to 86400 seconds, as in \"with timeout 5 "
+                             "seconds\".");
+                } else if (got > 0 && type != TYPE_INTEGER) {
+                    error(p, "a request's timeout is a whole number of seconds, but %s is "
+                             "%s.",
+                          slot_text(p, slot, name, sizeof name), type_name(type));
+                    got = -1;
+                }
+                if (got <= 0) {
+                    return false;
+                }
+                made[4] = FNB_TIMEOUT_SLOT;
+                made[5] = slot;
+            }
+            timed = true;
+        } else {
+            int got = made[0] == 0 ? read_get(p, p->line, p->tokens, from, to, &slot, &type) : 0;
+            if (got == 0) {
+                error(p, "%s", shape);
+            } else if (got > 0 && type != TYPE_TEXT && type != TYPE_THING &&
+                       type != TYPE_GROUP) {
+                error(p, "a request's body is text, a thing or a group, but %s is %s.",
+                      slot_text(p, slot, name, sizeof name), type_name(type));
+                got = -1;
+            }
+            if (got <= 0) {
+                return false;
+            }
+            made[0] = code_of(type);
+            made[1] = slot;
+        }
+    }
+    return true;
+}
+
+/* A request to another server (3.21), whose word `request` is tokens[at]:
+ * the method, the address, and what follows `with`. `reply` is the thing
+ * the reply goes into, or 0. */
+static void emit_request(Phase2 *p, size_t at, uint32_t reply)
+{
+    unsigned method = at + 1 < p->count && p->tokens[at + 1].kind == TOKEN_WORD
+                          ? fnb_method(p->line + p->tokens[at + 1].start,
+                                       p->tokens[at + 1].length)
+                          : 0;
+    if (method == 0) {
+        error(p, "\"request\" needs a method after it: get, post, put, patch, delete, head or "
+                 "options.");
+        return;
+    }
+    if (at + 2 >= p->count) {
+        error(p, "a request needs an address after its method, as in \"request get "
+                 "https://example.com/users\".");
+        return;
+    }
+    size_t next = at + 2; /* the token after the address */
+    uint64_t kind = FNB_ADDRESS_PARTS, made[6] = {0, 0, 0, 0, FNB_TIMEOUT_DEFAULT, 0};
+    uint32_t slot = 0;
+    Text text = {NULL, 0, 0};
+    Operands address = {NULL, 0, 0};
+    bool ok = true;
+    char name[128];
+    if (word_at(p, at + 2, "get") && word_at(p, at + 3, "memory")) {
+        /* get memory N as text: a slot holds the whole address */
+        SlotType type = TYPE_NONE;
+        while (next < p->count && !word_at(p, next, "with")) {
+            next++;
+        }
+        int got = read_get(p, p->line, p->tokens, at + 2, next, &slot, &type);
+        if (got == 0) {
+            error(p, "a request's address is written out, read from a text slot, or read from "
+                     "the environment.");
+        } else if (got > 0 && type != TYPE_TEXT) {
+            error(p, "a request's address is text, but %s is %s.",
+                  slot_text(p, slot, name, sizeof name), type_name(type));
+            got = -1;
+        }
+        ok = got > 0;
+        kind = FNB_ADDRESS_SLOT;
+        push(p, &address, slot);
+    } else if (word_at(p, at + 2, "get")) {
+        /* get <name> from env */
+        next = at + 6 <= p->count ? at + 6 : p->count;
+        Value value = read_value(p, at + 2, next, false);
+        if (value.kind == VALUE_ENV && value.source == FNB_SOURCE_ENV) {
+            kind = FNB_ADDRESS_ENV;
+            push(p, &address, env_name(p, &value));
+        } else {
+            if (value.kind != VALUE_BAD) {
+                error(p, "a request's address is written out, read from a text slot, or read "
+                         "from the environment.");
+            }
+            ok = false;
+        }
+    } else {
+        /* Written out: it runs to the next space, and holds no space but
+         * inside the braces around a value. */
+        size_t from = p->tokens[at + 2].start, end = from;
+        size_t scheme = fnb_address_scheme(p->line + from, p->line_length - from);
+        while (end < p->line_length && p->line[end] != ' ' && p->line[end] != '\t' &&
+               p->line[end] != '\r') {
+            if (p->line[end] == '{' && (end + 1 >= p->line_length || p->line[end + 1] != '{')) {
+                const char *close = memchr(p->line + end, '}', p->line_length - end);
+                if (close != NULL) {
+                    end = (size_t)(close - p->line);
+                }
+            } else if (p->line[end] == '{') {
+                end++;
+            }
+            end++;
+        }
+        if (scheme == 0 || memchr(p->line + from, '{', scheme) != NULL) {
+            error(p, "a request's address starts with http:// or https://, or is a text slot or "
+                     "read from the environment.");
+            ok = false;
+        }
+        while (next < p->count && p->tokens[next].start < end) {
+            next++;
+        }
+        ok = ok && read_parts_text(p, p->line, from, end, p->scratch, &text, &address,
+                                   "an address");
+        if (ok) {
+            flush_text(p, &text, &address);
+        }
+        for (size_t i = 0; ok && i + 1 < address.count; i += 2) {
+            if (address.items[i] != FNB_PART_CONSTANT &&
+                (address.items[i] < FNB_TEXT || address.items[i] > FNB_BOOLEAN)) {
+                error(p, "a value in an address is text, a number or a boolean, and %s "
+                         "is none of them.",
+                      slot_text(p, (uint32_t)address.items[i + 1], name, sizeof name));
+                ok = false;
+            }
+        }
+        if (ok && (address.count < 2 || address.items[0] != FNB_PART_CONSTANT)) {
+            error(p, "a request's address starts with http:// or https://, or is a text slot or "
+                     "read from the environment.");
+            ok = false;
+        }
+    }
+    /* The line's tokens are read again: reading the address's values used
+     * the scratch list, not them. */
+    if (ok && request_options(p, next, made)) {
+        Operands all = {NULL, 0, 0};
+        if (reply != 0) {
+            push(p, &all, reply);
+        }
+        push(p, &all, method);
+        for (size_t i = 0; i < 6; i++) {
+            push(p, &all, made[i]);
+        }
+        push(p, &all, kind);
+        for (size_t i = 0; i < address.count; i++) {
+            push(p, &all, address.items[i]);
+        }
+        emit(p, (uint16_t)(reply != 0 ? OP_REQUEST_INTO : OP_REQUEST), 0, all.items, all.count);
+        free(all.items);
+    }
+    free(text.data);
+    free(address.items);
+}
+
 static void statement_set_the(Phase2 *p)
 {
     if (word_at(p, 2, "http") && word_at(p, 3, "code") && word_at(p, 4, "to")) {
@@ -1596,6 +1841,17 @@ static bool statement_set(Phase2 *p, uint32_t *target)
         /* set memory N from query <sql>: the rows, as a group of things */
         if (group_of_things(p, slot) && not_looped_over(p, slot)) {
             emit_query(p, unsafe ? 5 : 4, unsafe, slot);
+        }
+        return false;
+    }
+    if (from && word_at(p, 4, "request")) {
+        /* set memory N from request <method> <address> …: the reply */
+        if (type != TYPE_THING) {
+            char name[128];
+            error(p, "a request's reply is a thing, but %s is %s.",
+                  slot_text(p, slot, name, sizeof name), type_name(type));
+        } else {
+            emit_request(p, 4, slot);
         }
         return false;
     }
@@ -2954,6 +3210,9 @@ static void compile_statement(Phase2 *p, LineReader *reader, TokenList *scratch)
         break;
     case KW_UNSAFE_QUERY:
         emit_query(p, 1, true, 0);
+        break;
+    case KW_REQUEST:
+        emit_request(p, 0, 0);
         break;
     case KW_ASSIGN:
         statement_assign(p);

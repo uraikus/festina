@@ -1,0 +1,28 @@
+comment what a request can't be
+assign $reply as a thing
+assign $text as text
+assign $number as an integer
+assign $price as a decimal
+assign $on as a boolean
+assign $thing as a thing
+assign $group as a group of text
+assign $file as a file
+assign $unset as text
+set $text to https://example.com
+set $number to 5
+set $price to 2.5
+set $on to true
+request
+request fetch https://example.com
+request get
+request get example.com
+request get ftp://example.com
+request get $text/users
+request get https://example.com/$missing
+request get $$text
+request get get the path
+request get https://example.com with $file
+set $reply from request
+set $reply to request get https://example.com
+request get https://example.com/$thing
+request get https://example.com/$group

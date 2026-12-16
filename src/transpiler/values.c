@@ -160,13 +160,28 @@ const char *item_type_word(SlotType type)
                                   : "text";
 }
 
+size_t property_name_width(const char *line, const Token *tokens, size_t at, size_t to)
+{
+    return at + 2 < to && token_is(line, &tokens[at + 1], "header") &&
+                   token_is(line, &tokens[at + 2], "of")
+               ? 3
+               : 2;
+}
+
 bool is_property_read(const char *line, const Token *tokens, size_t from, size_t to,
                       size_t *slot_from)
 {
     size_t at = from;
     while (at + 2 < to && tokens[at].kind == TOKEN_WORD &&
-           !token_is(line, &tokens[at], "memory") && token_is(line, &tokens[at + 1], "of")) {
-        at += 2;
+           !token_is(line, &tokens[at], "memory")) {
+        size_t width = property_name_width(line, tokens, at, to);
+        if (width == 2 && !token_is(line, &tokens[at + 1], "of")) {
+            break;
+        }
+        if (at + width >= to) {
+            break; /* nothing is left to be the thing */
+        }
+        at += width;
     }
     if (at == from) {
         return false;
@@ -178,19 +193,35 @@ bool is_property_read(const char *line, const Token *tokens, size_t from, size_t
 size_t property_path(const char *line, const Token *tokens, size_t from, size_t slot_from,
                      char path[256])
 {
-    size_t length = 0;
-    for (size_t at = slot_from; at >= from + 2; at -= 2) {
-        const Token *name = &tokens[at - 2];
-        if (!fnb_property_word(line + name->start, name->length) ||
-            memchr(line + name->start, '.', name->length) != NULL ||
-            length + name->length + 1 > 255) {
+    /* The names as written run from the innermost outward, and a path
+     * from the outermost in; `<name> header` is the name inside `header`. */
+    const char *names[128];
+    size_t lengths[128], count = 0, length = 0;
+    for (size_t at = from; at < slot_from;) {
+        size_t width = property_name_width(line, tokens, at, slot_from);
+        const Token *name = &tokens[at];
+        if (count + 2 > sizeof names / sizeof names[0] ||
+            !fnb_property_word(line + name->start, name->length) ||
+            memchr(line + name->start, '.', name->length) != NULL) {
+            return 0;
+        }
+        names[count] = line + name->start;
+        lengths[count++] = name->length;
+        if (width == 3) {
+            names[count] = "header";
+            lengths[count++] = 6;
+        }
+        at += width;
+    }
+    for (size_t i = count; i > 0; i--) {
+        if (length + lengths[i - 1] + 1 > 255) {
             return 0;
         }
         if (length > 0) {
             path[length++] = '.';
         }
-        memcpy(path + length, line + name->start, name->length);
-        length += name->length;
+        memcpy(path + length, names[i - 1], lengths[i - 1]);
+        length += lengths[i - 1];
     }
     return length;
 }

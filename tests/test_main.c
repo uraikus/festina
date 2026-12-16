@@ -41,6 +41,7 @@ int main(int argc, char **argv)
     test_postgres();
     test_random();
     test_tls();
+    test_request();
     printf("%d checks, %d failed\n", check_count, check_failures);
     return check_failures == 0 ? 0 : 1;
 }

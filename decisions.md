@@ -1459,6 +1459,56 @@ Asked for: "And you can continue on", after the first part of step 5 (#435). The
 
 **Checks.** 12,379 checks and 164 cases pass on the sanitized gcc build, plain gcc and clang. The serving case runs a program with a plain port and an encrypted one, from .fest, from .fnb and compiled, and sends it requests over TLS 1.2 and 1.3 from a client the tests build on Mbed TLS directly, not on Festina's tls kit: two requests on one connection, a body a few bytes at a time, 60 connections at once, a 10 MB answer to a client that is slow to read, a certificate checked against the wrong authority, and plain HTTP on the encrypted port. The kit's server side is tested against its client side, with a renewal one file at a time. gcc's analyzer is clean on both kits and the transpiler files touched. valgrind finds no error and no lost memory in the tests and in a compiled program serving HTTPS. Of 35 planted faults, 3 did not compile; of the other 32, 26 were caught, 6 of them after tests were added and 2 only by the sanitized build; 3 change nothing that can be observed, and 3 are the untested paths above. 2,368 single-bit flips of a program that opens HTTPS ports gave no crash, and every file the loader accepted reversed and compiled again.
 
+437. TLS, THIRD PART: REQUESTS TO OTHER SERVERS
+
+Asked for: "Go ahead", after HTTPS serving (#436). This finishes step 5 of the build order.
+
+**Built.**
+
+- `request <method> <address>` sends an HTTP or HTTPS request, by 3.21: get, post, put, patch, delete, head and options; an address written out, held in one text slot, or read from the environment.
+- `set $reply from request …` keeps the reply as a thing: `status`, `body`, `error`, and `header`, a thing with a property for each header. `<name> header of $reply` reads one.
+- `with` gives a body (text, or a thing or group as JSON), `headers` and a thing, and `timeout` and a number of seconds, in any order, joined with `and`.
+- A `$name` in a written address is percent-encoded where it stands.
+- An `https://` address is encrypted through the tls kit, and its certificate is always checked against the machine's authorities and the host's name.
+- Redirects are followed, up to 10. The whole request has 30 seconds unless it is given its own limit.
+- In a request handler, a route, a non-blocking block or `on error`, the context waits for the reply while the rest of the program goes on.
+
+**How it is built.** Two opcodes in a family of their own, REQUEST 0x1101 and REQUEST\_INTO 0x1102, whose operands are the method, the body, the headers, the timeout and the address (5.6). The http kit's new file, `festkit_request.c`, is given a request a piece at a time by compiled code and then carries it out as plain blocking code: look up, connect, TLS, write, read, redirects, each step bound by the one deadline. The main program runs that where it stands. A context hands it to the runtime's pool through two new functions, `festrt_work_start` and `festrt_work_finish`, and pauses; work of this kind gets a thread beside the ones file work uses, up to 64 in all. The work never fails the program from its thread: it writes down what went wrong, and the program's thread turns that into `error of` or a failure. The reply's headers are an ordinary thing in the property `header`, so `<name> header of $reply` needed no opcode: it is read as `<name> of header of $reply`, and .festl writes it that way.
+
+**Mbed TLS on several threads.** Requests are the first use of the tls kit off the program's own thread. Mbed TLS is now built with its thread guards on (`MBEDTLS_THREADING_C` with POSIX threads) and without its self-tests, whose counters every thread would write to unguarded; `src/runtime/festkit_tls_config.h` holds both changes, and the library's source stays untouched. In the kit, what clients share is guarded, and what went wrong is kept for each thread. A run under a race detector found two things, both fixed before this entry: the self-test counters, and the kit registering itself again on every request while other threads read the registration.
+
+**A hole closed on the way.** A thing or a group named inside a block quote was written into the FNB file, which the loader then refused as damaged. It is now an error on its own line: `$user is a thing and can't be put into text. Set a text slot from it first, which gives its JSON.` The same holds for a value in an address.
+
+**Changed in the specification.**
+
+- The tls kit comes with every `request`, not only with those whose address isn't written as `http://`: a redirect can lead to `https://`.
+- REPLY\_HEADER and the "non-blocking form" of REQUEST are gone from the opcode list; neither is needed.
+- The sample message `certificate for api.example.com is not trusted` became the kit's own words with the host in front: `api.example.com's certificate isn't signed by an authority this machine trusts`.
+
+**Readings I took, for the owner to confirm.**
+
+- No option turns the certificate check off, and none adds an authority; `SSL_CERT_FILE` names another list for the whole program, as for PostgreSQL.
+- A redirect from `https` to `http` is not followed and is not a failure: the redirect itself is the reply, with status 302 and its `location` header.
+- More than 10 redirects is a failure (`… redirected more than 10 times`), as is a redirect to an address a request can't go to.
+- A 303 makes the request a `get` without its body; so do 301 and 302 for a `post`. Other methods keep their method and body, as browsers do.
+- A different port on the same host counts as a different host: the program's headers are dropped.
+- Whatever keeps a request from getting a reply goes the same way: into `error of` when the reply is kept, and a failure when it isn't. That includes mistakes in the program, such as a timeout of 0 from a slot, a header whose value has a line break, or an address that doesn't start with `http://`.
+- The body after `with` is a slot. Text written on the line is not taken there.
+- Header names are the property names as they are; `_` is not turned into `-`. `set content-type of $headers to text/csv` works, since a property's name may hold `-`.
+- `content-length`, `transfer-encoding` and `connection` among the program's headers are left out without a word; `host`, `user-agent`, `accept` and `content-type` replace the kit's own.
+- A header that arrives twice is joined with `, `, `set-cookie` included.
+- A reply may be up to 1 GB, and is refused beyond.
+- A reply whose body runs to the close of an encrypted connection must end with TLS's goodbye, or it is taken as cut short.
+- An address with a name and password in it, or with letters outside ASCII in its host, is refused.
+- A host that can't be found says `could not find <host>`; the specification named only `could not connect to`.
+- An unset environment variable as the address reads as empty text, as `get … from env` does elsewhere, so the request gets no reply: `"" isn't an address a request can go to`.
+- `print total header of $x` now reads a property; before, `header of` after another word was plain text.
+- Each request has a connection of its own, closed after the reply.
+
+**Not built.** Requests on the event loop in place of pool threads; connections kept open between requests; a limit on the name lookup; a body written on the line; compressed replies; proxies; client certificates; cookies. All are in todo.md.
+
+**Checks.** 12,959 checks and 174 cases pass on the sanitized gcc build, plain gcc and clang, run repeatedly. The unit tests send requests to a plain server and an encrypted one that the test runs itself and that answer by the path asked for: bodies by length, in chunks and up to the close, replies in the 100s, every redirect with every method, headers sent and received, certificates refused, and limits of time. A serving case has a program make requests to its own ports from inside its request handlers, two deep, plain and encrypted, with 40 handlers waiting at once, from .fest, from .fnb and compiled. Both static analyzers are clean on the new file, and gcc's on every changed one. Valgrind is clean on the unit tests and on the compiled serving program, and so is its race detector on that program. Of 55 planted faults, 52 were caught: 2 after a test was added (the reverser had none for requests), 1 only on the sanitized build, 4 by the run hanging. 2 made no difference a test could see, and 1 is an untested path, trying a host's next address when the first doesn't answer, which this machine has no host for. 2,952 flipped bits in a compiled file full of requests crashed nothing.
+
 ## Questions settled while the specification was drafted
 
 Every question raised during drafting, by topic, with where its answer lives in specification.md.

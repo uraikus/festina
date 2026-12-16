@@ -338,6 +338,13 @@ void festrt_path_write_start(FestContext *context, const char *path, uint64_t pa
                              uint32_t location);
 void festrt_path_write_finish(FestContext *context, const char *path, uint64_t path_length,
                               uint32_t location);
+/* A kit's work that waits, as a request to another server does, without
+ * holding up the other contexts: `start` hands `work(data)` to the pool
+ * and the caller pauses; once resumed it calls `finish`. The work runs on
+ * another thread, so it touches nothing but what `data` holds, and never
+ * fails the program: what went wrong goes into `data` for the caller. */
+void festrt_work_start(FestContext *context, void (*work)(void *data), void *data);
+void festrt_work_finish(FestContext *context);
 
 /* ---- What kits build on (specification.md 3.27). libfestrt calls into a
  * kit only through the functions a kit hands it here, so a program that

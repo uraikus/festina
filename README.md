@@ -67,13 +67,15 @@ compiles it through LLVM and runs it, for `assign`, `set`, `print`,
 arithmetic, input, files, environment variables, `free`, `clear`, `if`,
 `else`, `while`, `for each` and `stop loop`, non-blocking blocks with
 `wait for`, `lock` and `unlock`, and HTTP serving with `open port`,
-`on request`, `respond` and routes, on text, numbers, booleans,
+`on request`, `respond` and routes, requests to other servers with
+`request`, on text, numbers, booleans,
 things with properties, and groups of any of them, read from JSON
 and written as JSON, SQLite and PostgreSQL databases with `connect` and `query`, random
 values with `get random`, and
 `attempt` and `on error` for what may fail. HTTPS serving and
-PostgreSQL connections are encrypted with Mbed TLS. Requests to other
-servers are not built yet, and serving runs on Linux only so far. The language is defined in
+PostgreSQL connections are encrypted with Mbed TLS, and so are
+requests to other servers at `https://` addresses. Serving runs on
+Linux only so far. The language is defined in
 [specification.md](specification.md), and the build order is in
 [todo.md](todo.md).
 

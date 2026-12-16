@@ -54,5 +54,6 @@ void test_attempts(void);
 void test_postgres(void);
 void test_random(void);
 void test_tls(void);
+void test_request(void);
 
 #endif

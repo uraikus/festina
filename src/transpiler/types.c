@@ -724,6 +724,15 @@ static void statement_set(State *s, size_t at)
         }
         return;
     }
+    if (from && word_at(s, connector + 1, "request")) {
+        /* A request's reply is a thing, and a slot with no type yet
+         * becomes one (3.21). */
+        size_t reply;
+        if (live_definition(s, slot, &reply) && s->definitions[reply].kind == TYPE_NONE) {
+            s->definitions[reply].kind = TYPE_THING;
+        }
+        return;
+    }
     Value value = classify(s, connector + 1, s->count, from);
     if (!from && connector + 3 == s->count && word_at(s, connector + 1, "changed") &&
         word_at(s, connector + 2, "rows")) {

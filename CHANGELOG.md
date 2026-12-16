@@ -32,6 +32,18 @@ All notable changes to Festina are tracked here. Dates are in
 
 ### Added
 
+- **Requests to other servers** (decisions.md #437). `request get
+  https://api.example.com/users/$id` sends an HTTP or HTTPS request,
+  and `set $reply from request …` keeps the reply as a thing with
+  `status`, `body`, `error` and each header, read as
+  `content-type header of $reply`. `with` gives a body, `headers` and
+  a `timeout`. A `$name` in a written address is percent-encoded.
+  Certificates are always checked, redirects are followed, and inside
+  a request handler or a non-blocking block the rest of the program
+  goes on while the reply is awaited.
+- A thing or a group inside a block quote is now an error that says
+  what to do (decisions.md #437); it used to give a file that could
+  not be loaded.
 - **HTTPS serving** (decisions.md #436). `open port 443 with
   certificate cert.pem and key key.pem` serves HTTPS, with TLS 1.2 and
   1.3. The same `on request` block answers plain and encrypted ports,

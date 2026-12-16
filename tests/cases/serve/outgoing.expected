@@ -1,0 +1,104 @@
+HTTP/1.1 200 OK
+connection: close
+content-length: 5
+content-type: text/plain; charset=utf-8
+
+hello
+--
+HTTP/1.1 200 OK
+connection: close
+content-length: 14
+content-type: text/plain; charset=utf-8
+
+chained: hello
+--
+HTTP/1.1 200 OK
+connection: close
+content-length: 9
+content-type: text/plain; charset=utf-8
+
+200 hello
+--
+HTTP/1.1 200 OK
+connection: close
+content-length: 17
+content-type: text/plain; charset=utf-8
+
+a b&c=d/e?f#g%h-7
+--
+HTTP/1.1 200 OK
+connection: close
+content-length: 52
+content-type: text/plain; charset=utf-8
+
+POST, abc, application/json, {"name":"Bob","age":42}
+--
+HTTP/1.1 200 OK
+connection: close
+content-length: 9
+content-type: text/plain; charset=utf-8
+
+yes, 5, .
+--
+HTTP/1.1 200 OK
+connection: close
+content-length: 15
+content-type: text/plain; charset=utf-8
+
+not found there
+--
+HTTP/1.1 200 OK
+connection: close
+content-length: 33
+content-type: text/plain; charset=utf-8
+
+0: could not connect to 127.0.0.1
+--
+HTTP/1.1 200 OK
+connection: close
+content-length: 43
+content-type: text/plain; charset=utf-8
+
+127.0.0.2's certificate is for another host
+--
+HTTP/1.1 200 OK
+connection: close
+content-length: 47
+content-type: text/plain; charset=utf-8
+
+request failed: could not connect to 127.0.0.1.
+--
+HTTP/1.1 200 OK
+connection: close
+content-length: 4
+content-type: text/plain; charset=utf-8
+
+sent
+--
+HTTP/1.1 200 OK
+connection: close
+content-length: 14
+content-type: text/plain; charset=utf-8
+
+chained: hello
+--
+40 of 40 connections got that answer
+--
+HTTP/1.1 200 OK
+connection: close
+content-length: 9
+content-type: text/plain; charset=utf-8
+
+200 hello
+--
+20 of 20 connections got that answer
+--
+HTTP/1.1 200 OK
+connection: close
+content-length: 5
+content-type: text/plain; charset=utf-8
+
+hello
+--
+20 of 20 connections got that answer
+--

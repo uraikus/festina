@@ -246,7 +246,7 @@ static bool property_word(Phase1 *p, size_t at)
 static bool property_names(Phase1 *p, size_t from, size_t end)
 {
     char path[256];
-    for (size_t at = from; at < end; at += 2) {
+    for (size_t at = from; at < end; at += property_name_width(p->line, p->tokens, at, end)) {
         if (!property_word(p, at)) {
             return false;
         }
@@ -261,9 +261,11 @@ static bool property_names(Phase1 *p, size_t from, size_t end)
 /* Writes those names as .festl has them: `city of address of `. */
 static void put_names(Phase1 *p, size_t from, size_t end)
 {
-    for (size_t at = from; at < end; at += 2) {
+    for (size_t at = from; at < end;) {
+        size_t width = property_name_width(p->line, p->tokens, at, end);
         put(&p->buffer, p->line + p->tokens[at].start, p->tokens[at].length);
-        put_text(&p->buffer, " of ");
+        put_text(&p->buffer, width == 3 ? " of header of " : " of ");
+        at += width;
     }
 }
 
@@ -465,6 +467,15 @@ static bool put_quoted_line(Phase1 *p, const char *text, size_t i, size_t length
                 ok = false;
                 continue;
             }
+            if (!is_plain(type)) {
+                /* A thing or a group has no one way to stand in text. */
+                error(p,
+                      "%s is %s and can't be put into text. Set a text slot from it first, "
+                      "which gives its JSON.",
+                      slot_text(p, variable->id, name, sizeof name), type_name(type));
+                ok = false;
+                continue;
+            }
             put_text(&p->buffer, "{");
             put_read(&p->buffer, variable->id, type);
             put_text(&p->buffer, "}");
@@ -597,6 +608,8 @@ static void put_lower(Buffer *buffer, const char *text, size_t length)
     }
 }
 static bool put_place(Phase1 *p, size_t from, size_t to, const char *what, uint32_t *group);
+
+static bool put_request(Phase1 *p, size_t at);
 
 /* set <name> of <thing> to <value>, or from <value>: the property takes
  * the value's own type (3.19). .festl names that type:
@@ -792,6 +805,19 @@ static bool statement_set(Phase1 *p)
         put_slot(&p->buffer, slot);
         put_text(&p->buffer, " from ");
         if (put_query(p, connector + (unsafe ? 2 : 1), unsafe)) {
+            put_text(&p->buffer, "\n");
+        } else {
+            p->buffer.length = mark;
+        }
+        return false;
+    }
+    if (from && word_at(p, connector + 1, "request")) {
+        /* set <thing> from request <method> <address> …: the reply */
+        size_t mark = p->buffer.length;
+        put_text(&p->buffer, "set ");
+        put_slot(&p->buffer, slot);
+        put_text(&p->buffer, " from ");
+        if (put_request(p, connector + 1)) {
             put_text(&p->buffer, "\n");
         } else {
             p->buffer.length = mark;
@@ -1245,6 +1271,103 @@ static bool put_query(Phase1 *p, size_t at, bool unsafe)
     }
     put_text(&p->buffer, unsafe ? "unsafe query " : "query ");
     return put_quoted_line(p, p->line, from, end, true);
+}
+
+/* Writes a request whose word `request` is tokens[at] (3.21): the method,
+ * the address, and what follows `with`. Phase 2 reads what is written and
+ * checks the types. Returns false after reporting an error. */
+static bool put_request(Phase1 *p, size_t at)
+{
+    static const char *const address_shape =
+        "a request's address starts with http:// or https://, or is a text slot or read from "
+        "the environment.";
+    unsigned method = at + 1 < p->count && p->tokens[at + 1].kind == TOKEN_WORD
+                          ? fnb_method(p->line + p->tokens[at + 1].start,
+                                       p->tokens[at + 1].length)
+                          : 0;
+    p->concurrent = true; /* phase 2 checks what the request is given */
+    if (method == 0) {
+        error(p, "\"request\" needs a method after it: get, post, put, patch, delete, head or "
+                 "options.");
+        return false;
+    }
+    if (at + 2 >= p->count) {
+        error(p, "a request needs an address after its method, as in \"request get "
+                 "https://example.com/users\".");
+        return false;
+    }
+    put_text(&p->buffer, "request ");
+    put_text(&p->buffer, fnb_method_word(method));
+    put_text(&p->buffer, " ");
+    const Token *first = &p->tokens[at + 2];
+    size_t next = at + 3;
+    uint32_t slot = 0;
+    size_t used = 0;
+    SlotType type;
+    char shown[128];
+    if (slot_at(p, at + 2, &slot, &used)) {
+        /* One slot is the whole address. A name with more after it and no
+         * space between is neither that nor a written address. */
+        next = at + 2 + used;
+        if (next < p->count &&
+            p->tokens[next].start == p->tokens[next - 1].start + p->tokens[next - 1].length) {
+            error(p, "%s", address_shape);
+            return false;
+        }
+        if (!live_type(p, slot, &type)) {
+            return false;
+        }
+        put_read(&p->buffer, slot, type);
+    } else if (word_at(p, at + 2, "get")) {
+        next = at + 6 <= p->count ? at + 6 : p->count;
+        if (value_shape(p->registry, p->line, p->tokens, at + 2, next, false, &slot) !=
+            SHAPE_ENV) {
+            error(p, "%s", address_shape);
+            return false;
+        }
+        if (!put_literal(p, at + 2, next)) {
+            return false;
+        }
+    } else {
+        size_t scheme = fnb_address_scheme(p->line + first->start, first->length);
+        if (first->kind != TOKEN_WORD || scheme == 0 ||
+            memchr(p->line + first->start, '$', scheme) != NULL) {
+            error(p, "%s", address_shape);
+            return false;
+        }
+        if (!put_quoted_line(p, p->line, first->start, first->start + first->length, false)) {
+            return false;
+        }
+    }
+    /* What follows: `with`, and the options with `and` between them. */
+    for (size_t i = next; i < p->count; i++) {
+        put_text(&p->buffer, " ");
+        if (slot_at(p, i, &slot, &used)) {
+            if (!live_type(p, slot, &type)) {
+                return false;
+            }
+            if (type == TYPE_FILE) {
+                error(p, "%s is a file, and a request takes text, things, groups and numbers.",
+                      slot_text(p, slot, shown, sizeof shown));
+                return false;
+            }
+            put_read(&p->buffer, slot, type);
+            i += used - 1;
+        } else {
+            put_lower(&p->buffer, p->line + p->tokens[i].start, p->tokens[i].length);
+        }
+    }
+    return true;
+}
+
+static void statement_request(Phase1 *p)
+{
+    size_t mark = p->buffer.length;
+    if (put_request(p, 0)) {
+        put_text(&p->buffer, "\n");
+    } else {
+        p->buffer.length = mark;
+    }
 }
 
 static void statement_query(Phase1 *p, bool unsafe)
@@ -2180,6 +2303,9 @@ static bool write_line(Phase1 *p)
         return false;
     case KW_UNSAFE_QUERY:
         statement_query(p, true);
+        return false;
+    case KW_REQUEST:
+        statement_request(p);
         return false;
     case KW_RESPOND:
         return statement_respond(p);

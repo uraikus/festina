@@ -70,13 +70,17 @@ mkdir -p build
 # in third_party/mbedtls: built once for each compiler and kept, as users
 # get it, optimized and without the sanitizers.
 mbed=third_party/mbedtls
-mbed_flags="-I$mbed/include"
-mbed_stamp="$($CC --version | head -n 1) $(cat $mbed/VERSION)"
+# src/runtime/festkit_tls_config.h holds what the kit changes in the
+# library's configuration, for the library and for whatever reads its
+# headers.
+mbed_flags="-I$mbed/include -Isrc/runtime -DMBEDTLS_USER_CONFIG_FILE=<festkit_tls_config.h>"
+mbed_stamp="$($CC --version | head -n 1) $(cat $mbed/VERSION) $(cksum <src/runtime/festkit_tls_config.h)"
 if [ "$(cat build/mbedtls/stamp 2>/dev/null)" != "$mbed_stamp" ]; then
     rm -rf build/mbedtls
     mkdir -p build/mbedtls
     for source in "$mbed"/library/*.c; do
-        $CC -std=c99 -O2 -I"$mbed/include" -I"$mbed/library" -c "$source" \
+        # shellcheck disable=SC2086
+        $CC -std=c99 -O2 $mbed_flags -I"$mbed/library" -c "$source" \
             -o "build/mbedtls/$(basename "$source" .c).o"
     done
     ar rcs build/mbedtls/libmbedtls.a build/mbedtls/*.o
@@ -98,7 +102,9 @@ ar rcs build/libfestrt.a build/festrt.o
 # Each kit is a static library of its own (specification.md 3.27).
 $CC -std=c11 -Wall -Wextra -Wpedantic -Werror -O2 -Isrc/runtime -c src/runtime/festkit_http.c \
     -o build/festkit_http.o
-ar rcs build/libfestkit_http.a build/festkit_http.o
+$CC -std=c11 -Wall -Wextra -Wpedantic -Werror -O2 -Isrc/runtime -c \
+    src/runtime/festkit_request.c -o build/festkit_request.o
+ar rcs build/libfestkit_http.a build/festkit_http.o build/festkit_request.o
 $CC -std=c11 -Wall -Wextra -Wpedantic -Werror -O2 -Isrc/runtime -c src/runtime/festkit_json.c \
     -o build/festkit_json.o
 ar rcs build/libfestkit_json.a build/festkit_json.o
@@ -430,7 +436,10 @@ serve_case() {
     label="$1"
     shift
     count=$((count + 1))
+    # A server that makes requests of its own checks certificates against
+    # the tests' authority, as the tests' client does.
     (cd build/cases && FESTINA_TEST_HTTP_PORT=$port FESTINA_TEST_HTTPS_PORT=$((port + 1000)) \
+        SSL_CERT_FILE="$FESTINA_TEST_CERTS/ca.pem" \
         exec "$@" >"$name.stdout" 2>"$name.stderr") &
     server=$!
     status=0

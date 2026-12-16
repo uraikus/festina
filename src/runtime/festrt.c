@@ -1919,10 +1919,13 @@ void festrt_path_write(const char *path, uint64_t path_length, const char *data,
 
 /* ---- Contexts (specification.md 3.15 and 6.6) ---- */
 
-/* File work handed to the pool. Everything in it is the job's own, so no
- * thread but the one doing the work touches it until it is done. */
+/* Work handed to the pool: a file to read or write, or work of a kit's
+ * own. Everything in it is the job's own, so no thread but the one doing
+ * the work touches it until it is done. */
 typedef struct FestJob {
     FestContext *context;
+    void (*work)(void *data); /* a kit's work, or NULL for a file */
+    void *data;
     char *resolved; /* the path, ready to open */
     bool writing, append;
     FestText text; /* what to write, or what was read */
@@ -2077,6 +2080,7 @@ static void **held = NULL; /* every slot some context has locked */
 static FestContext **held_by = NULL; /* and, beside each, the context that has */
 static size_t held_count = 0, held_capacity = 0;
 static uint64_t jobs_out = 0; /* handed to the pool and not yet taken back */
+static uint64_t waits_out = 0; /* those of them that are a kit's work */
 static pthread_mutex_t pool_mutex; /* defined with the file pool, below */
 static void *starting_data = NULL; /* see festrt_set_starting */
 static void (*starting_ended)(void *data) = NULL;
@@ -2543,6 +2547,10 @@ static unsigned pool_count = 0;
  * could be started. */
 static void do_job(FestJob *job)
 {
+    if (job->work != NULL) {
+        job->work(job->data);
+        return;
+    }
     uint32_t uses = !job->writing ? FESTRT_FILE_READ
                     : job->append ? FESTRT_FILE_APPEND
                                   : FESTRT_FILE_WRITE;
@@ -2595,11 +2603,20 @@ static void *pool_thread(void *unused)
 }
 
 /* Hands a job to the pool, which grows by a thread while there is more
- * work out than threads, up to the processor's cores. */
+ * work out than threads. File work uses the processor's cores and no
+ * more. A kit's work mostly waits, for another machine, so each piece of
+ * it out gets a thread beside those, up to FESTRT_POOL_MOST in all. */
 static void submit(FestJob *job)
 {
     long cores = sysconf(_SC_NPROCESSORS_ONLN);
-    unsigned most = cores < 1 ? 1 : cores > FESTRT_POOL_MOST ? FESTRT_POOL_MOST : (unsigned)cores;
+    uint64_t most = cores < 1 ? 1 : (uint64_t)cores;
+    if (job->work != NULL) {
+        waits_out++;
+    }
+    most += waits_out;
+    if (most > FESTRT_POOL_MOST) {
+        most = FESTRT_POOL_MOST;
+    }
     if (pool_count < most && jobs_out >= pool_count &&
         pthread_create(&pool_threads[pool_count], NULL, pool_thread, NULL) == 0) {
         pool_count++;
@@ -2651,6 +2668,9 @@ static bool collect_job(bool wait)
     }
     pthread_mutex_unlock(&pool_mutex);
     jobs_out--;
+    if (job->work != NULL) {
+        waits_out--;
+    }
     job->context->job = job;
     make_ready(job->context);
     return true;
@@ -2785,6 +2805,28 @@ void festrt_path_write_finish(FestContext *context, const char *path, uint64_t p
     if (error != 0) {
         fail_file(location, true, path, path_length, error);
     }
+}
+
+void festrt_work_start(FestContext *context, void (*work)(void *data), void *data)
+{
+    FestJob *job = calloc(1, sizeof *job);
+    if (job == NULL) {
+        fatal(0, "out of memory.");
+    }
+    job->context = context;
+    job->work = work;
+    job->data = data;
+    submit(job);
+}
+
+void festrt_work_finish(FestContext *context)
+{
+    FestJob *job = context->job;
+    context->job = NULL;
+    if (job == NULL) {
+        fatal(0, "work was never done."); /* a fault in festina itself */
+    }
+    free(job);
 }
 
 bool festrt_file_start(FestContext *context, const char *path, uint64_t path_length)

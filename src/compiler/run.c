@@ -73,6 +73,9 @@
     F(festrt_changed_rows) F(festkit_sqlite_connect) F(festrt_disconnect)                \
     F(festrt_query_begin) F(festrt_query_sql) F(festrt_query_text)                       \
     F(festrt_query_integer) F(festrt_query_decimal) F(festrt_query_boolean)              \
+    F(festkit_request_begin) F(festkit_request_address) F(festkit_request_body)          \
+    F(festkit_request_headers) F(festkit_request_timeout) F(festkit_request_send)        \
+    F(festkit_request_start) F(festkit_request_finish)                                   \
     F(festrt_query_run) F(festkit_postgres_connect) F(festkit_tls_use) F(festrt_catch) F(festrt_failing) F(festrt_take_failure)       \
     F(festrt_unlock_own) F(festrt_on_error) F(festrt_uncaught) F(festrt_error_text)      \
     F(festrt_wait_failed)
@@ -475,7 +478,18 @@ bool compile_executable(const FnbProgram *program, const size_t *lines, const ch
     bool needed[KIT_COUNT] = {false, false, false, false, false};
     for (size_t i = 0; i < program->instruction_count; i++) {
         unsigned opcode = fnb_instruction(program, i).opcode;
-        needed[0] = needed[0] || (opcode >> 8) == (OP_OPEN_PORT >> 8);
+        /* Requests to other servers are the http kit's too, and any of
+         * them may end up at an encrypted address (3.21). */
+        bool request = opcode == OP_REQUEST || opcode == OP_REQUEST_INTO;
+        needed[0] = needed[0] || (opcode >> 8) == (OP_OPEN_PORT >> 8) || request;
+        needed[4] = needed[4] || request;
+        if (request) {
+            /* A thing or a group goes out as JSON. */
+            FnbInstruction instruction = fnb_instruction(program, i);
+            uint64_t body = fnb_operand(&instruction, (opcode == OP_REQUEST_INTO ? 1u : 0u) +
+                                                          FNB_REQUEST_BODY);
+            needed[1] = needed[1] || body == FNB_THING || body == FNB_GROUP;
+        }
         needed[2] = needed[2] || opcode == OP_CONNECT_SQLITE;
         needed[3] = needed[3] || opcode == OP_CONNECT_POSTGRES;
         /* Whether a PostgreSQL connection is encrypted is known only while

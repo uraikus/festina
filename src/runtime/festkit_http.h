@@ -73,4 +73,44 @@ void festkit_http_respond_status(FestContext *context, int64_t status);
 bool festkit_http_file_start(FestContext *context, const char *path, uint64_t path_length);
 void festkit_http_file_finish(FestContext *context, const char *path, uint64_t path_length);
 
+/* ---- Requests to other servers (specification.md 3.21) ---- */
+
+/* The methods, numbered as FNB numbers them (5.6). */
+#define FESTKIT_REQUEST_GET 1
+#define FESTKIT_REQUEST_POST 2
+#define FESTKIT_REQUEST_PUT 3
+#define FESTKIT_REQUEST_PATCH 4
+#define FESTKIT_REQUEST_DELETE 5
+#define FESTKIT_REQUEST_HEAD 6
+#define FESTKIT_REQUEST_OPTIONS 7
+
+#define FESTKIT_REQUEST_SECONDS 30         /* how long a request waits when it isn't told */
+#define FESTKIT_REQUEST_SECONDS_MOST 86400 /* the longest it can be told to */
+#define FESTKIT_REQUEST_REDIRECTS 10       /* how many redirects it follows */
+#define FESTKIT_REQUEST_BODY_MOST (UINT64_C(1) << 30) /* the largest reply it takes */
+
+typedef struct FestRequest FestRequest;
+
+/* A request is built a piece at a time, then sent. `begin` starts one. */
+void festkit_request_begin(uint32_t method);
+/* The next piece of the address: as it is, or, when it is a `value`,
+ * percent-encoded so that it stays one piece of the address. */
+void festkit_request_address(const char *data, uint64_t length, bool value);
+/* The body, and whether it is JSON, which decides the content-type sent
+ * when the program's headers name none. */
+void festkit_request_body(const char *data, uint64_t length, bool json);
+/* One header for each property: text, a number or a boolean. */
+void festkit_request_headers(const FestThing *thing);
+void festkit_request_timeout(int64_t seconds);
+/* Sends the request and waits for its reply, which becomes the thing in
+ * `reply`: `status`, `body`, `error`, and `header`, a thing with one
+ * property for each header. With no reply at all the status is 0 and
+ * `error` says why. When `reply` is NULL that fails the program instead,
+ * with `request failed: ` before the reason. */
+void festkit_request_send(FestThing **reply, uint32_t location);
+/* The same from a context, which pauses between the two while the
+ * runtime's pool carries the request out. */
+void festkit_request_start(FestContext *context);
+void festkit_request_finish(FestContext *context, FestThing **reply, uint32_t location);
+
 #endif

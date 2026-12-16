@@ -778,7 +778,7 @@ print get random number between 1 and 6
 
 ### 3.21 HTTP requests
 
-Programs can send HTTP and HTTPS requests to other servers. HTTPS uses the Mbed TLS library in the TLS kit (3.27).
+Programs can send HTTP and HTTPS requests to other servers. Requests belong to the http kit, and HTTPS uses the Mbed TLS library in the tls kit (3.27).
 
 `request <method> <address>` sends one request. Like `query`, it can stand alone, or give its reply to `set … from`:
 
@@ -791,13 +791,16 @@ set $reply from request put https://api.example.com/users/$id with $body and hea
 ```
 
 - **Method.** The word after `request` is the method: get, post, put, patch, delete, head or options. Like other Festina words, it ignores case.
-- **Address.** It starts with `http://` or `https://`, which decides whether the request is encrypted, and runs to `with` or the end of the line. It can also be a slot or `get … from env`, as in `request get $url`.
-- **Values in the address.** A `$name` inside a written address is filled in and percent-encoded, so a value holding spaces, `&`, `?` or `/` can't change the address. This is the same protection `query` gets from bound parameters. When the whole address is one slot, it is used as it is.
-- **Body.** `with $body` sends text as the body, or a thing or group as JSON (see JSON below).
-- **Headers.** `with headers $headers` takes a thing: each property is one header, named by the property. For both, write `with $body and headers $headers`.
-- **Non-blocking.** `request` works inside `without blocking`, so a request handler can call another server without holding up other requests.
+- **Address.** It starts with `http://` or `https://`, which decides whether the request is encrypted, and runs to the next space, so it holds none. It can also be one text slot or `get … from env`, as in `request get $url`. An address has a host, which is a name or an IP address (an IPv6 address in brackets), then optionally a port, a path and a query. What follows a `#` is not sent. An address with a name and password before the host (`user:secret@host`) is refused, and so is a host with letters outside ASCII.
+- **Values in the address.** A `$name` inside a written address is filled in and percent-encoded, so a value holding spaces, `&`, `?` or `/` can't change the address. This is the same protection `query` gets from bound parameters. Only letters, digits, `-`, `.`, `_` and `~` stay as they are. The value is text, a number or a boolean. When the whole address is one slot or comes from the environment, it is used as it is. A written address starts with `http://` or `https://` itself, so no value decides where the request goes.
+- **Body.** `with $body` sends a text slot as the body, or a thing or group as JSON (see JSON below).
+- **Headers.** `with headers $headers` takes a thing: each property is one header, named by the property, and its value is text, a number or a boolean.
+- **Options.** What follows `with` is a body, `headers` and a thing, and `timeout` and a number of seconds, each at most once, in any order, joined with `and`: `with $body and headers $headers and timeout 5 seconds`.
+- **Non-blocking.** Inside `without blocking`, a request handler, a route or an `on error` block, the context waits for the reply while the other contexts go on, so a request handler can call another server without holding up other requests. The main program itself waits where it stands.
 
-**Replies.** The reply is a thing. `status of $reply` is the status code as an integer, and `body of $reply` is the body as text. `<name> header of $reply` reads one header, such as `content-type header of $reply`; header names ignore case, and a missing header reads as empty text.
+**What is sent.** Each request goes on a connection of its own, as HTTP/1.1, with these headers unless the program's headers name them: `host`, `user-agent: festina`, `accept: */*`, and with a body `content-type`, which is `application/json` for a thing or group and `text/plain; charset=utf-8` for text. `content-length` and `connection: close` are the request's own: a property with either name, or `transfer-encoding`, is not sent. Post, put and patch say `content-length: 0` when they have no body.
+
+**Replies.** The reply is a thing with four properties. `status of $reply` is the status code as an integer, `body of $reply` is the body as text, and `error of $reply` is empty text. `header of $reply` is a thing with one text property for each header, named in small letters; a header that arrives more than once has its values joined with a comma and a space. `<name> header of $reply` reads one header, such as `content-type header of $reply`, and is the same read as `<name> of header of $reply`; header names ignore case, and a missing header reads as empty text. Setting a slot from a request replaces the thing the slot held. A slot with no type yet becomes a thing.
 
 ```
 assign $reply as a thing
@@ -806,9 +809,32 @@ if status of $reply equals 200 then print body of $reply
 else print error of $reply
 ```
 
-**Failures.** A reply with an error status, such as 404 or 500, is still a reply, and the program checks `status of` itself. When no reply arrives at all, because the server can't be reached, its certificate isn't trusted or time runs out, the status is 0 and `error of $reply` says why, such as `certificate for api.example.com is not trusted`. Otherwise `error of` is empty. A request whose reply isn't stored has nothing to check, so that kind of failure stops the program, as a failed `query` does: `app.fest, line 4: request failed: could not connect to api.example.com.`
+A reply to `head`, and one with status 204 or 304, has no body. Replies in the 100s other than 101 are passed over, and the reply is the one that follows. A body may be up to 1 GB.
 
-**Timeouts and redirects.** A request waits up to 30 seconds by default. `with timeout N seconds` sets its own limit and joins the other options with `and`, as in `with $body and headers $headers and timeout 5 seconds`. Redirects are followed automatically, up to 10, but never from `https` to `http`, and headers from `with headers` are dropped when a redirect leads to a different host, so credentials aren't sent somewhere new.
+**Failures.** A reply with an error status, such as 404 or 500, is still a reply, and the program checks `status of` itself. When there is no reply at all, the status is 0, the body is empty, `header of` has no properties, and `error of $reply` says why:
+
+| Why | `error of $reply` |
+|---|---|
+| The address is none a request can go to | `"ftp://example.com" isn't an address a request can go to` |
+| The host's name isn't known | `could not find api.example.com` |
+| Nothing answers there | `could not connect to api.example.com` |
+| Its certificate is refused | `api.example.com's certificate isn't signed by an authority this machine trusts`, `… is for another host`, `… has expired`, `… isn't valid yet` |
+| TLS can't be set up for another reason | `could not connect to api.example.com: ` and the reason |
+| The time runs out | `no reply from api.example.com within 30 seconds` |
+| The connection ends early, or what arrives isn't HTTP | `api.example.com didn't send a whole reply` |
+| The body is larger than 1 GB | `api.example.com's reply is larger than 1 GB` |
+| More than 10 redirects | `api.example.com redirected more than 10 times` |
+| A redirect leads nowhere | `api.example.com redirected to an address a request can't go to` |
+| A header can't be sent | `a header can't be named "two words"`, `the x-note header's value has a line break in it`, `a header is text, a number or a boolean, and the x-note header is a thing` |
+| The timeout is out of range | `a request waits from 1 to 86400 seconds, and this one was given 0` |
+
+A request whose reply isn't stored has nothing to check, so that kind of failure fails the program, as a failed `query` does, and `attempt` and `on error` see it: `app.fest, line 4: request failed: could not connect to api.example.com.` A reply with any status is not a failure.
+
+**Certificates.** An `https` address is always checked in full: the certificate must be signed by an authority the machine trusts (3.27) and be for the host in the address. No option turns the check off.
+
+**Timeouts and redirects.** A request waits up to 30 seconds by default, counted from when it starts to when its whole reply has arrived, redirects included. `with timeout N seconds` sets its own limit, from 1 to 86400; N is a whole number or an integer slot, and `second` may be written for `seconds`. Looking up the host's name is not cut short by the limit. Redirects (301, 302, 303, 307 and 308 with a `location` header) are followed automatically, up to 10. A 303 turns the request into a `get` with no body, unless it was a `head`; so do 301 and 302 when the request was a `post`; otherwise the method and body stay. A redirect from `https` to `http` is never followed: the redirect itself is the reply, with its status and `location header of`. Headers from `with headers` are dropped when a redirect leads to a different host or port, so credentials aren't sent somewhere new.
+
+**In .festl** a request keeps its address in place, with each value as a read between braces and a literal brace doubled, as a query has them (3.18), and reads its other values as .festl reads any: `set memory 1 from request post https://api.example.com/users/{get memory 2 as an integer} with get memory 3 as a thing and headers get memory 4 as a thing and timeout 5 seconds`. A header of a reply is read as the property it is: `get content-type of header of memory 1 as text`.
 
 **JSON.** `from` converts between text and things or groups as JSON, so a reply body becomes data in one line, and data becomes a body:
 
@@ -1143,7 +1169,7 @@ use kit postgres
 
 `use kit <name>` takes one kit by line. A statement that needs a kit the .fuse file doesn't use is a compile error, on the statement's own line: `app.fest, line 3: "open port" needs the http kit. Add "use kit http" to app.fuse.`
 
-**`auto kit`** has the transpiler work the kits out from the program's statements, by the table above. Where the text can't settle it, the kit is taken: `tls` comes with any `request` whose address isn't written out as `http://`, and with any `connect to postgres`, since whether the connection is encrypted is only known while running. `auto kit` and `use kit` may both appear; the program then uses the kits named and the kits worked out.
+**`auto kit`** has the transpiler work the kits out from the program's statements, by the table above. Where the text can't settle it, the kit is taken: `tls` comes with any `request`, since even one written out as `http://` may be redirected to an `https://` address, and with any `connect to postgres`, since whether the connection is encrypted is only known while running. `json` comes with a `request` whose body is a thing or a group. `auto kit` and `use kit` may both appear; the program then uses the kits named and the kits worked out.
 
 **Without a .fuse file.** A program run or compiled from a single .fest, .festl or .fnb file has no .fuse file to decide, so it gets `auto kit`.
 
@@ -1237,11 +1263,12 @@ Every opcode belongs to one of three categories, set by where it may appear in a
 | get random uuid7 | Text; the same source, of the kind RANDOM\_UUID7 |
 | get random number between A and B | An integer, or a decimal if either bound is one; the same source, of the kind RANDOM\_INTEGER or RANDOM\_DECIMAL |
 | get random decimal between A and B | A decimal; the same source, of the kind RANDOM\_DECIMAL |
-| request \<method> \<address> | Sends one request; REQUEST, with a non-blocking form |
-| set \<slot> from request \<method> \<address> | Stores the reply as a thing; REQUEST |
-| request … with \<body> and headers \<thing> | Body text and headers from a thing's properties; operands of REQUEST |
-| request … with timeout N seconds | Sets the time limit, 30 seconds by default; an operand of REQUEST |
+| request \<method> \<address> | Sends one request; REQUEST |
+| set \<slot> from request \<method> \<address> | Stores the reply as a thing; REQUEST\_INTO |
+| request … with \<body> and headers \<thing> | Body text and headers from a thing's properties; operands of either opcode |
+| request … with timeout N seconds | Sets the time limit, 30 seconds by default; operands of either opcode |
 | status of / body of / error of \<reply> | An integer, text and text; ordinary thing properties |
+| \<name> header of \<reply> | The property \<name> of the reply's `header` thing; an ordinary property read |
 | \<name> header of \<reply> | Text, empty when missing; REPLY\_HEADER |
 | attempt start … end | Runs a block, catching run-time failures; ATTEMPT, closed by END |
 | attempt \<statement> | ATTEMPT around one statement |
@@ -1409,7 +1436,7 @@ This is the master list of FNB opcodes; the dispatch table and every example fol
 | Database | CONNECT\_SQLITE, CONNECT\_POSTGRES, DISCONNECT, QUERY and UNSAFE\_QUERY (each with a non-blocking form), CHANGED\_ROWS, GROUP\_INDEX; IS\_EMPTY inside an IF or WHILE |
 | Things and groups | GET\_PROPERTY, SET\_PROPERTY, GROUP\_INDEX, GROUP\_EXTRACT, GROUP\_ADD, GROUP\_REMOVE, GROUP\_COUNT, GROUP\_POSITION; HAS\_PROPERTY and IS\_EMPTY inside an IF or WHILE |
 | Random values | No opcode: a random value is a value source (5.6), whose operand names one of the kinds RANDOM\_TEXT, RANDOM\_UUID, RANDOM\_UUID7, RANDOM\_INTEGER and RANDOM\_DECIMAL |
-| HTTP requests | REQUEST (with a non-blocking form), REPLY\_HEADER |
+| HTTP requests | REQUEST, and REQUEST\_INTO, which keeps the reply |
 | Patterns | DEFINE\_PATTERN, with the pattern's regular expression as a text constant; SEARCH |
 | Splitting and joining | SPLIT\_TEXT, SPLIT\_PATTERN, JOIN\_TEXT and the other typed JOIN opcodes |
 | Error handling | ATTEMPT and ON\_ERROR (each closed by END); ATTEMPT\_FAILED inside an IF or WHILE; an attempt's message and line are read by ATTEMPT\_MESSAGE, ATTEMPT\_LINE and their PRINT twins; the message and the line inside ON\_ERROR are value operands |
@@ -1432,6 +1459,7 @@ This is the master list of FNB opcodes; the dispatch table and every example fol
 | Concurrency | 0x0C | NONBLOCKING 1, WAIT 2, LOCK 3, UNLOCK 4 |
 | Network | 0x0D | OPEN\_PORT 0x01, ON\_REQUEST 0x02, SET\_STATUS 0x05, SET\_HEADER 0x06, OPEN\_PORT\_SECURE 0x07; RESPOND\_TEXT 0x11, RESPOND\_TEXT\_CONSTANT 0x12, RESPOND\_TEXT\_PARTS 0x13, RESPOND\_INTEGER 0x14, RESPOND\_DECIMAL 0x15 and RESPOND\_BOOLEAN 0x16, each 0x0910 above the PRINT opcode for the same value; RESPOND\_FILE 0x19, RESPOND\_STATUS 0x1A; ON\_ROUTE 0x03, USE\_ROUTE 0x04 |
 | Database | 0x0F | CONNECT\_SQLITE 0x01, CONNECT\_POSTGRES 0x02, DISCONNECT 0x03; QUERY 0x11, QUERY\_ROWS 0x12, UNSAFE\_QUERY 0x13, UNSAFE\_QUERY\_ROWS 0x14; CHANGED\_ROWS 0x21 |
+| HTTP requests | 0x11 | REQUEST 0x01, REQUEST\_INTO 0x02 |
 | Error handling | 0x10 | ATTEMPT 0x01, ON\_ERROR 0x02; ATTEMPT\_FAILED 0x11; ATTEMPT\_MESSAGE 0x21, ATTEMPT\_LINE 0x22, PRINT\_ATTEMPT\_MESSAGE 0x23, PRINT\_ATTEMPT\_LINE 0x24 |
 | Things and groups | 0x0E | GROUP\_ADD\_ plus the type of the value, numbered by type code: GROUP\_ADD\_TEXT is 0x0E01 and GROUP\_ADD\_BOOLEAN 0x0E04; GROUP\_ADD\_THING 0x06; GROUP\_REMOVE 0x11, GROUP\_COUNT 0x12, GROUP\_INDEX 0x13, GROUP\_EXTRACT 0x14, GROUP\_POSITION 0x15; SET\_PROPERTY\_ plus the type of the value, from SET\_PROPERTY\_TEXT 0x21 to SET\_PROPERTY\_BOOLEAN 0x24, then SET\_PROPERTY\_THING 0x26 and SET\_PROPERTY\_GROUP 0x27; GET\_PROPERTY\_THING 0x46 and GET\_PROPERTY\_GROUP 0x47; HAS\_PROPERTY 0x31 and IS\_EMPTY 0x32, inside an IF or WHILE |
 
@@ -1454,6 +1482,8 @@ The other families, and the rest of this one, get their numbers when they are bu
 | WAIT | The index of the NONBLOCKING instruction it waits for |
 | LOCK, UNLOCK | One or more slots |
 | OPEN\_PORT\_SECURE | Five operands: the port, as OPEN\_PORT has it, with the same flags; then the certificate's path and the key's, each as a kind and a value. Kind 0 is text in the constants section, 1 a text slot, and 2 the name of an environment variable, in the constants section |
+| REQUEST | Nine operands or more. The method: 1 get, 2 post, 3 put, 4 patch, 5 delete, 6 head, 7 options. The body: 0 and 0 for none, or the type code of a slot (text, a thing or a group) and the slot. The headers: 0 and 0 for none, or 1 and a thing's slot. The timeout: 0 and 0 for the default, 1 and a number of seconds from 1 to 86400, or 2 and an integer slot. The address: a kind, then 1 a text slot, 2 the name of an environment variable in the constants section, or 0 followed by text parts in pairs as PRINT\_TEXT\_PARTS has them. The first part of a written address is a constant that starts with `http://` or `https://`, no constant part holds a space or a control character, and a slot's value is percent-encoded where it stands |
+| REQUEST\_INTO | The slot of the thing that takes the reply, then REQUEST's operands |
 | OPEN\_PORT, SET\_STATUS, RESPOND\_STATUS | A whole number: an integer slot; a constant, with the constant flag; or text from the environment or the request, converted when it runs |
 | ON\_REQUEST | None; closed by END |
 | ON\_ROUTE | The route's path, as a text constant; closed by END |
@@ -1636,6 +1666,12 @@ report.fest, line 12: can't convert 'abc' to an integer.
 | A header's name that isn't one plain word, or a value that isn't text | `"bad:name" can't be a header's name.` or `a header's value is text, but $rate is a decimal.` |
 | `get random` with none of its five forms after it, or with a bound that is no number | `"get random" goes on as "text of 8 characters", "uuid", "uuid7", "number between 1 and 6" or "decimal between 0 and 1".`, `a random value takes a number written out, or a slot that holds one.`, `a random value takes numbers, but $name is text.` or `random text has a whole number of characters.` |
 | A random number where a typed value is taken and no source can stand | `a random number can't go straight into a property yet: set a slot to it first.`; the same for a group and for arithmetic |
+| `request` without a method or an address | `"request" needs a method after it: get, post, put, patch, delete, head or options.` or `a request needs an address after its method, as in "request get https://example.com/users".` |
+| An address that is neither written out from `http://` or `https://`, nor one text slot, nor read from the environment | `a request's address starts with http:// or https://, or is a text slot or read from the environment.` or `a request's address is text, but $n is an integer.` |
+| Anything after the address but `with` and its options, or an option twice | `after its address a request takes "with" and a body, "headers" and a thing, or "timeout" and a number of seconds, joined with "and".` |
+| A body, headers, timeout or reply slot of the wrong type | `a request's body is text, a thing or a group, but $n is an integer.`, `a request's headers are a thing, but $name is text.`, `a request's timeout is a whole number of seconds, but $name is text.`, `a request's reply is a thing, but $name is text.` or `$log is a file, and a request takes text, things, groups and numbers.` |
+| A timeout without `seconds`, or outside 1 to 86400 | `a request's timeout is in seconds, as in "with timeout 5 seconds".` or `a request waits from 1 to 86400 seconds, as in "with timeout 5 seconds".` |
+| A thing or a group as a value inside a block quote or a request's address | `$user is a thing and can't be put into text. Set a text slot from it first, which gives its JSON.` In .festl: `a value in a block quote is text, a number or a boolean, and memory 1 is a thing.` or `a value in an address is text, a number or a boolean, and memory 1 is none of them.` |
 | `open port … with certificate` without both paths, or with a path that is no text | `a port that serves HTTPS reads "open port 443 with certificate cert.pem and key key.pem".`, `a path is text, but $n is an integer.` or `a certificate's path and its key's are written out, read from a text slot, or read from the environment.` |
 | A value that starts with a word of the language that begins a kind of value not built yet | `"get" starts a kind of value that can't be transpiled yet. If it is meant as text, put the text in single quotes.` |
 | `input remains` with more beside it | `"input remains" takes nothing else.` |
@@ -1717,6 +1753,9 @@ In these messages a loop's own item and index are named `"this"` and `"this inde
 | A CONNECT\_POSTGRES whose pool size is outside 1 to 1000 | `a pool holds from 1 to 1000 connections.` |
 | A text constant outside the constant data, or not UTF-8 | `its text lies outside the file.` or `its text isn't valid UTF-8.` |
 | A boolean constant other than 0 or 1, a decimal constant that isn't finite, or an unknown kind of text part | `its constant is damaged.` |
+| A REQUEST whose method, kinds or count of operands are none it can have | `the instruction is damaged.` |
+| A REQUEST whose written address doesn't start with a constant that begins `http://` or `https://`, or has a constant with a space in it | `its address is damaged.` |
+| A REQUEST whose constant timeout is outside 1 to 86400 | `a request waits from 1 to 86400 seconds.` |
 | A random value whose number is not within the constants, or whose numbers written out are out of order or a count below 0 | `its number lies outside the file.` or `its random value's numbers are out of range.` |
 | A condition whose comparison is no comparison opcode, or sets bits it shouldn't | `its condition is damaged.` |
 | An ELSE outside an IF, a second ELSE, or an END with nothing to close | `ELSE has no IF to belong to.` or `END has nothing to close.` |
@@ -1792,7 +1831,7 @@ In these messages a loop's own item and index are named `"this"` and `"this inde
 
 The Festina compiler, written in C, turns FNB instructions into LLVM IR; it never parses source or resolves names. Compiled code calls the Festina runtime library, `libfestrt`, a small C library for printing, growing text, secure clear, file handles, conversions, error messages, the event loop, the SQLite library, a PostgreSQL client and the Mbed TLS library. `libfestrt` is linked into every AOT executable, so compiled programs need nothing installed; in JIT mode it is part of `festina` itself.
 
-**TLS.** The tls kit includes Mbed TLS, statically linked as the sqlite kit includes SQLite, for HTTPS requests, HTTPS serving and encrypted PostgreSQL connections. Its source is in the repository, in `third_party/mbedtls`, unchanged from the release, so building Festina needs nothing more installed. It speaks TLS 1.2 and 1.3 and checks certificates against the operating system's trusted roots: the CA bundle file on Linux, or the file `SSL_CERT_FILE` names, the Keychain on macOS and the certificate store on Windows. Each compiled program that uses the kit carries its own copy, so a security fix in Mbed TLS reaches compiled programs only when they are rebuilt. Festina stays on one Mbed TLS release line, 3.6, the long-term support line, and upgrades on purpose, since its major versions change its interface. A server's side never waits inside the kit: reading and writing come back at once and say whether the connection must first become readable or writable, so encrypted connections share the http kit's event loop with plain ones. The kits don't call each other: the tls kit hands `libfestrt` a table of its functions when a program that uses it starts to need them, and the other kits ask `libfestrt` for that table, which a program built without the kit doesn't have (3.27). Mbed TLS takes its random bytes from the runtime's secure source (3.20).
+**TLS.** The tls kit includes Mbed TLS, statically linked as the sqlite kit includes SQLite, for HTTPS requests, HTTPS serving and encrypted PostgreSQL connections. Its source is in the repository, in `third_party/mbedtls`, unchanged from the release, so building Festina needs nothing more installed. It speaks TLS 1.2 and 1.3 and checks certificates against the operating system's trusted roots: the CA bundle file on Linux, or the file `SSL_CERT_FILE` names, the Keychain on macOS and the certificate store on Windows. Each compiled program that uses the kit carries its own copy, so a security fix in Mbed TLS reaches compiled programs only when they are rebuilt. Festina stays on one Mbed TLS release line, 3.6, the long-term support line, and upgrades on purpose, since its major versions change its interface. A server's side never waits inside the kit: reading and writing come back at once and say whether the connection must first become readable or writable, so encrypted connections share the http kit's event loop with plain ones. The kits don't call each other: the tls kit hands `libfestrt` a table of its functions when a program that uses it starts to need them, and the other kits ask `libfestrt` for that table, which a program built without the kit doesn't have (3.27). Mbed TLS takes its random bytes from the runtime's secure source (3.20). The library is built with its default configuration but for what `src/runtime/festkit_tls_config.h` changes: its guards for use on several threads are on, with POSIX threads, because requests to other servers run on the pool's threads (6.6), and its tests of itself are left out. A client's side of the kit may be used from several threads at once, each with a connection of its own; a server's side belongs to the program's thread.
 
 **Attempts.** ATTEMPT opens a block that ends at its END. FNB keeps no labels: what reads an attempt names it by the index of its ATTEMPT instruction, as WAIT names a block, and the loader checks that the attempt has ended above the instruction, in the same context. A .festl file written back from FNB gives an attempt a label, `attempt_1` for the first attempt and so on, only where a line reads one that is not the last to have ended.
 
@@ -1876,6 +1915,8 @@ The backend uses only LLVM's C API, with no C++ bridge: ORC LLJIT from `llvm-c/L
 **Routes.** Each ON\_ROUTE block compiles to a private coroutine, and USE\_ROUTE to a matcher the compiler writes out as native code from the program's routes: it walks the path piece by piece, tries exact pieces before parameters, and starts the one route that matches and waits for it, or responds with 404. No routing table is looked up while running, and no pattern library is used. Inside a route, a parameter its path names is read as the piece at that place in the request's path, which is known when the route is compiled.
 
 Each NONBLOCKING block, each request an ON\_REQUEST block handles, and each run of ON\_ERROR, compiles to an LLVM coroutine, a function that can pause partway and resume later. At each non-blocking I/O call, and at a LOCK that has to wait, the block pauses instead of holding a thread. `libfestrt` runs one event loop per program, which watches network connections with the platform's own system (epoll on Linux, kqueue on macOS, IOCP on Windows) and resumes a block when its data is ready. File operations run on a small thread pool sized to the number of CPU cores, since most systems cannot read files without blocking. None of this adds a dependency.
+
+**Requests to other servers.** The http kit builds a request a piece at a time as compiled code hands it the method, the address, the body, the headers and the timeout, and then carries it out with plain blocking calls: look the host up, connect, set up TLS through the tls kit's table, write, read, follow redirects. The main program outside every context does that where it stands. A context hands the same work to the runtime's pool with `festrt_work_start` and pauses, and is resumed when the work is back, so the program's thread never waits on another server. Work that waits like this gets a thread of its own beside the ones file work uses, up to 64 threads in all; requests beyond that wait their turn. The work touches nothing but its own request and never fails the program from its thread: it writes down what went wrong, and the program's thread turns that into the reply's `error` or into a failure.
 
 ## 7. Execution modes
 

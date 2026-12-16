@@ -1,0 +1,10 @@
+comment a thing, a group and a file have no one way to stand in text
+assign $t as a thing
+assign $g as a group of text
+assign $s as text
+print block quote
+a $t b
+end quote
+set $s to block quote
+$g
+end quote
