@@ -1,0 +1,9 @@
+assign $t as text
+assign $f as a file
+assign $n as an integer
+write $t to file out.txt
+append $n to $f
+set $f to notes.txt
+set $f from $t
+set $t from $f
+set $t from file ~/notes and more.txt

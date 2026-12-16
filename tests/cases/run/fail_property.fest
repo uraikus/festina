@@ -1,0 +1,6 @@
+assign $user as a thing
+set name of $user to Bob
+assign $age as an integer
+print before
+set $age from name of $user
+print never

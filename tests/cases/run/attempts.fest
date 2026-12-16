@@ -1,0 +1,204 @@
+comment Attempts: each kind of failure caught, and what is left afterwards.
+assign $n as an integer
+assign $d as a decimal
+assign $text as text
+assign $rows as a group of things
+assign $user as a thing
+assign $numbers as a group of integers
+
+comment a conversion
+set $text to twelve
+attempt set $n from $text
+if attempt failed then print message of attempt
+set $n to line of attempt
+if $n greater than 0 then print it has a line
+
+comment one that works reads as no failure
+set $text to 12
+attempt set $n from $text
+if attempt failed then print failed
+else print $n
+print message of attempt
+print line of attempt
+
+comment arithmetic
+attempt divide $n by 0
+print message of attempt
+set $n to 9223372036854775807
+attempt add 1 to $n
+print message of attempt
+
+comment a file that isn't there, and a folder that isn't
+attempt set $text from file no_such_file.txt
+print message of attempt
+attempt write $text to file no_such_folder/out.txt
+print message of attempt
+
+comment JSON, into a thing and into a group
+set $text to {"name": "Ann", "age": }
+attempt set $user from $text
+print message of attempt
+print $user
+set $text to [1, "two"]
+attempt set $numbers from $text
+print message of attempt
+print $numbers
+
+comment properties
+set $text to {"name": "Ann", "home": {"city": "Lyon"}}
+set $user from $text
+attempt set $n to name of $user
+print message of attempt
+attempt set city of name of $user to Paris
+print message of attempt
+attempt print home of $user
+print message of attempt
+
+comment a group's places
+add 5 to $numbers
+attempt remove index 3 of $numbers
+print message of attempt
+print $numbers
+
+comment a database
+attempt query select 1
+print message of attempt
+attempt connect to sqlite no_such_folder/app.db
+print message of attempt
+connect to sqlite attempts_case.db
+attempt set $rows from query select * from nowhere
+print message of attempt
+print $rows
+attempt start
+    query drop table if exists t
+    query create table t (n integer primary key)
+    query insert into t values (1)
+    query insert into t values (1)
+    print not reached
+end
+print message of attempt
+set $rows from query select n from t
+print $rows
+disconnect
+
+comment a block: the rest is skipped, and what it assigned is let go
+attempt start work
+    assign $scratch as text
+    assign $made as a thing
+    set $scratch to kept for a while
+    set word of $made to $scratch
+    set $n from $scratch
+    print not reached
+    free $made
+    free $scratch
+end work
+if attempt work failed then print work failed
+set $n to line of attempt work
+if $n greater than 0 then print it has a line
+assign $scratch as an integer
+set $scratch to 3
+print $scratch
+free $scratch
+
+comment the innermost attempt catches
+attempt start outer
+    attempt start inner
+        divide $n by 0
+    end inner
+    if attempt inner failed then print inner caught it
+    set $text to not a number
+    set $n from $text
+    print not reached
+end outer
+print message of attempt outer
+print message of attempt inner
+
+comment in a loop, each time round starts afresh
+set $numbers from '[4, 0, 2]'
+for each integer in $numbers do start
+    set $n to 8
+    attempt divide $n by this
+    if attempt failed then print message of attempt
+    else print $n
+end
+
+comment a loop inside an attempt, left halfway
+assign $words as a group of text
+add one to $words
+add two to $words
+add three to $words
+attempt start
+    for each text in $words do start
+        print this
+        set $n from this
+    end
+end
+print message of attempt
+
+comment a block of its own is not the attempt's
+assign $shared as an integer
+set $shared to 1
+attempt start
+    without blocking start slow
+        lock $shared
+        set $shared to 2
+        unlock $shared
+    end slow
+    set $text to still inside the attempt
+    set $n from $text
+    print not reached
+end
+wait for slow
+print message of attempt
+print $shared
+
+comment inside a block: a lock taken in a failed attempt is given back
+without blocking start first
+    attempt start
+        lock $shared
+        set $shared to 3
+        assign $bad as text
+        set $bad from file no_such_file.txt
+        unlock $shared
+        free $bad
+    end
+    print message of attempt
+end first
+wait for first
+without blocking start second
+    lock $shared
+    add 1 to $shared
+    unlock $shared
+end second
+wait for second
+print $shared
+
+comment a failed attempt gives back its own locks, not another block's
+without blocking start holder
+    lock $shared
+    without blocking start other
+        lock $shared
+        add 1 to $shared
+        unlock $shared
+    end other
+    without blocking start failer
+        attempt start
+            assign $missing as text
+            set $missing from file no_such_file.txt
+            lock $shared
+            unlock $shared
+            free $missing
+        end
+        print message of attempt
+    end failer
+    assign $pause as text
+    set $pause from file attempts.fest
+    free $pause
+    set $shared to 10
+    unlock $shared
+    wait for failer
+    wait for other
+end holder
+wait for holder
+print $shared
+print done

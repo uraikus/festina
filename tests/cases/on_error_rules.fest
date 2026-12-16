@@ -1,0 +1,18 @@
+assign $n as an integer
+print the message
+on error start
+    print the line
+    without blocking start
+        print the message
+    end
+    respond with the message
+end
+if $n equals 1 then start
+    on error start
+        print inside
+    end
+end
+on error start
+    print second
+end
+set $n from the line

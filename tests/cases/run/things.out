@@ -1,0 +1,32 @@
+empty
+{}
+{"name":"Bob Smith","Age":42,"height":1.85,"admin":true,"code":"007","count":3}
+Robert
+42
+1.85
+true
+
+43
+1.85
+42
+1
+7
+true
+true
+3
+found
+old admin
+short
+still short
+whole
+seven
+agent
+same
+has age
+no email
+missing is empty
+not empty
+{"name":"Robert","Age":"unknown","height":1.85,"admin":true,"code":"007","count":3,"note":"said \"hi\" \\ bye"}
+["Robert",""]
+5
+{}

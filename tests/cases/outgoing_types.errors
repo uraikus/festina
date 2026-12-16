@@ -1,0 +1,12 @@
+outgoing_types.fest, line 15: a request's address is text, but $number is an integer.
+outgoing_types.fest, line 16: a request's address is text, but $thing is a thing.
+outgoing_types.fest, line 17: after its address a request takes "with" and a body, "headers" and a thing, or "timeout" and a number of seconds, joined with "and".
+outgoing_types.fest, line 18: after its address a request takes "with" and a body, "headers" and a thing, or "timeout" and a number of seconds, joined with "and".
+outgoing_types.fest, line 19: a request's body is text, a thing or a group, but $number is an integer.
+outgoing_types.fest, line 20: a request's body is text, a thing or a group, but $on is a boolean.
+outgoing_types.fest, line 21: after its address a request takes "with" and a body, "headers" and a thing, or "timeout" and a number of seconds, joined with "and".
+outgoing_types.fest, line 22: after its address a request takes "with" and a body, "headers" and a thing, or "timeout" and a number of seconds, joined with "and".
+outgoing_types.fest, line 23: after its address a request takes "with" and a body, "headers" and a thing, or "timeout" and a number of seconds, joined with "and".
+outgoing_types.fest, line 24: a request's headers are a thing, but $text is text.
+outgoing_types.fest, line 25: a request's headers are a thing, but $group is a group.
+outgoing_types.fest, line 26: after its address a request takes "with" and a body, "headers" and a thing, or "timeout" and a number of seconds, joined with "and".

@@ -1,0 +1,4 @@
+assign $counter as a number
+sett $counter to 32
+if $counter equals 1 print $counter
+memory 1

@@ -1,0 +1,10 @@
+0
+could not connect to 127.0.0.1
+
+"World" isn't an address a request can go to
+a request waits from 1 to 86400 seconds, and this one was given 0
+request failed: could not connect to 127.0.0.1.
+request failed: "" isn't an address a request can go to.
+the program goes on
+request failed: could not connect to 127.0.0.1.
+before

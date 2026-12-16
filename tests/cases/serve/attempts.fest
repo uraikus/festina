@@ -1,0 +1,33 @@
+comment a server that stays up when a request is bad
+connect to sqlite serve_attempts.db
+query drop table if exists people
+query create table people (name text not null, age integer)
+open port get FESTINA_TEST_HTTP_PORT from env
+
+on request start
+    assign $person as a thing
+    assign $problem as text
+    assign $age as an integer
+    attempt set $person from the body
+    if attempt failed then start
+        set $problem to message of attempt
+        set the http code to 400
+        respond with $problem
+    end
+    else start
+        attempt start save
+            set $age to age of $person
+            query insert into people (name, age) values ('someone', $age)
+            query insert into people (name) values (null)
+        end save
+        if attempt save failed then start
+            set $problem to message of attempt save
+            set the http code to 422
+            respond with $problem
+        end
+        else respond with saved
+    end
+    free $age
+    free $problem
+    free $person
+end

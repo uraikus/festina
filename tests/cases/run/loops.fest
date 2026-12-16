@@ -1,0 +1,49 @@
+assign $i as an integer
+assign $total as an integer
+while $i less than 5 do start counting
+    add 1 to $i
+    add $i to $total
+end counting
+print $total
+while $i greater than 0 do subtract 2 from $i
+print $i
+
+assign $row as an integer
+set $row to 1
+while $row less than or equal to 3 do start
+    assign $line as text
+    set $line to block quote
+    row $row:
+    end quote
+    assign $col as an integer
+    set $col to 1
+    while $col less than or equal to $row do start
+        assign $old as text
+        set $old to $line
+        set $line to block quote
+        $old $col
+        end quote
+        free $old
+        add 1 to $col
+    end
+    print $line
+    free $line
+    clear $col
+    add 1 to $row
+end
+
+assign $x as a decimal
+set $x to 100
+while $x greater than 1 do divide $x by 4
+print $x
+
+assign $word as text
+set $word to a
+while $word does not equal 'aaaa' do start
+    set $word to block quote
+    a$word
+    end quote
+end
+print $word
+while $i greater than 100 do print never
+print done

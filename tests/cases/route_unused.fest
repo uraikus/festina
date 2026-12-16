@@ -1,0 +1,7 @@
+open port 8080
+on route '/a' start
+    respond with a
+end
+on request start
+    respond with b
+end

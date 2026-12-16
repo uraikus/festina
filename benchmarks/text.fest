@@ -1,0 +1,10 @@
+comment Building text: one long line, grown a piece at a time.
+assign $text as text
+assign $i as an integer
+while $i less than 2000000 do start
+    set $text to block quote
+    $text$i,
+    end quote
+    add 1 to $i
+end
+print $text

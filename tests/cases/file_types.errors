@@ -1,0 +1,4 @@
+file_types.fest, line 4: can't convert a file to an integer.
+file_types.fest, line 5: can't convert a file to an integer.
+file_types.fest, line 6: $f is a file but received text.
+file_types.fest, line 8: $copy needs a type first: "as text" takes the file's contents, and "as a file" its path.

@@ -1,0 +1,14 @@
+assign memory 1 as a thing
+set Name of memory 1 as text to Bob Smith
+set age of memory 1 as an integer to 42
+set ratio of memory 1 as a decimal to 2.5
+set ok of memory 1 as a boolean to false
+set home of memory 1 as text to get HOME from env
+assign memory 2 as an integer
+set memory 2 from get age of memory 1 as an integer
+set age of memory 1 as an integer to get memory 2 as an integer
+print get name of memory 1 as text
+print get memory 1 as a thing
+if memory 1 has name and get name of memory 1 as text equals 'Bob' and get age of memory 1 as an integer less than get memory 2 as an integer then print yes
+while memory 1 is empty do print never
+clear memory 1

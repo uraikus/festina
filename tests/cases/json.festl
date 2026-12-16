@@ -1,0 +1,18 @@
+assign memory 1 as a thing
+assign memory 2 as text
+set memory 1 from get memory 2 as text
+set memory 1 from get BODY from env
+set memory 2 from get memory 1 as a thing
+assign memory 3 as a thing
+set memory 3 from get address of memory 1 as a thing
+set city of address of memory 1 as text to Lyon
+set home of memory 1 as a thing to get memory 3 as a thing
+print get lat of geo of address of memory 1 as text
+if get city of address of memory 1 as text equals 'Lyon' then print yes
+assign memory 4 as a group of text
+set memory 4 from get tags of memory 1 as a group
+set memory 4 from get memory 2 as text
+set tags of memory 1 as a group to get memory 4 as a group
+set memory 2 from get memory 4 as a group
+assign memory 5 as an integer
+set memory 5 from get count of stats of memory 1 as an integer

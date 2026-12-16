@@ -1,0 +1,6 @@
+comment Random text can't have fewer than no characters.
+assign $count as an integer
+assign $code as text
+set $count to -4
+set $code to get random text of $count characters
+print not reached

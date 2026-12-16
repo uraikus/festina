@@ -1,0 +1,2 @@
+print before
+connect to sqlite no_such_folder/app.db

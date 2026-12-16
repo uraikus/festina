@@ -1,0 +1,6 @@
+open port 18497
+print one port is open
+open port 18497
+on request start
+    respond with status 204
+end

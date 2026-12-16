@@ -1,0 +1,84 @@
+comment A group of things: adding, reading by place, looping, extracting and freeing.
+assign $users as a group of things
+if $users is empty then print none
+assign $user as a thing
+set id of $user to 1
+set name of $user to Ann
+add $user to $users
+free $user
+assign $user as a thing
+set id of $user to 2
+set name of $user to Bob
+add $user to $users
+set name of $user to Robert
+print $users
+assign $n as an integer
+set $n to count of $users
+print $n
+set $n to position of $user in $users
+print $n
+assign $first as a thing
+set $first from index 1 of $users
+print name of $first
+set admin of $first to true
+print $users
+set $first from index 9 of $users
+if $first is empty then print past the end
+assign $found as an integer
+for each thing in $users do start find
+    print this index
+    print this name
+    if this id equals 2 then start
+        set $found to this index
+        stop loop find
+    end
+end find
+print $found
+for each thing in $users do set seen of this to true
+print $users
+assign $kept as a thing
+extract index $found of $users to $kept
+print $users
+print $kept
+remove index 1 of $users
+print $users
+free $users
+print name of $kept
+
+comment A slot that showed one of the group's things was freed with the group.
+assign $first as a thing
+print $first
+assign $users as a group of things
+add $first to $users
+add $first to $users
+set twice of $first to true
+print $users
+clear $users
+assign $first as a thing
+
+comment A block reaches a shared group's thing under the group's lock.
+assign $shared as a group of things
+add $first to $shared
+without blocking start marking
+    lock $shared
+    assign $mine as a thing
+    set $mine from index 1 of $shared
+    set marked of $mine to true
+    free $mine
+    unlock $shared
+end marking
+wait for marking
+print $shared
+for each thing in $shared do start
+    if this has marked and this marked equals true then print this index
+end
+
+comment Leaving an outer loop from inside a loop over things.
+for each thing in $shared do start outer
+    for each thing in $shared do start
+        if this has marked then stop loop outer
+        print never
+    end
+    print never
+end outer
+print left

@@ -1,0 +1,14 @@
+assign memory 1 as text
+assign memory 2 as a decimal
+assign memory 3 as a boolean
+set memory 1 to Ann
+set memory 2 to 40
+divide memory 2 by 3
+set memory 3 to true
+assign memory 10 as text
+set memory 10 to block quote
+Dear {get memory 1 as text},
+  your share is {get memory 2 as a decimal} {{roughly}} and costs $5.
+end quote
+print get memory 10 as text
+free memory 10

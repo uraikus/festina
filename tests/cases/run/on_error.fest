@@ -1,0 +1,86 @@
+comment on error: a failed block ends, the rest carries on
+assign $count as an integer
+assign $shared as an integer
+assign $n as an integer
+assign $text as text
+on error start
+    print on error runs
+    print the message
+    if the line does not equal '0' then print it has a line
+    lock $count
+    add 1 to $count
+    unlock $count
+end
+print before
+
+comment a block that fails ends there, and waiting for it fails
+without blocking start work
+    assign $bad as text
+    set $bad from file no_such_file.txt
+    print not reached in the block
+    free $bad
+end work
+attempt wait for work
+if attempt failed then print message of attempt
+
+comment a block that works is as before
+without blocking start fine
+    print a block that works
+end fine
+wait for fine
+
+comment a failed block gives back its locks
+without blocking start holder
+    lock $shared
+    set $shared to 5
+    assign $doomed as text
+    set $doomed to not a number
+    set $shared from $doomed
+    unlock $shared
+    free $doomed
+end holder
+attempt wait for holder
+without blocking start next
+    lock $shared
+    add 1 to $shared
+    unlock $shared
+end next
+wait for next
+lock $shared
+print $shared
+unlock $shared
+
+comment two runs of one block fail: the wait reports the first
+assign $times as a group of integers
+add 1 to $times
+add 2 to $times
+for each integer in $times do start
+    without blocking start twice
+        assign $zero as an integer
+        divide $zero by 0
+        free $zero
+    end twice
+end
+attempt wait for twice
+print message of attempt
+free $times
+
+comment an attempt still catches first
+set $text to twelve
+attempt set $n from $text
+if attempt failed then print the attempt caught it
+
+comment a block nobody waits for
+without blocking start alone
+    assign $zero as an integer
+    divide $zero by 0
+    free $zero
+end alone
+without blocking start pause
+    print the program carries on
+end pause
+wait for pause
+lock $count
+print $count
+unlock $count
+print done

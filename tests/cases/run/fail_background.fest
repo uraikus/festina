@@ -1,0 +1,8 @@
+assign $t as text
+without blocking start reader
+    set $t from file background_missing.txt
+    print never
+end reader
+print started
+wait for reader
+print never either

@@ -1,0 +1,6 @@
+states.fest, line 2: $a is already assigned.
+states.fest, line 6: $a might already be assigned here.
+states.fest, line 16: $tmp is assigned inside the loop but not freed before it repeats.
+states.fest, line 21: $keep is freed inside the loop, so it is missing when the loop repeats.
+states.fest, line 25: $m might not be assigned when the loop repeats.
+states.fest, line 9: $x is text in one branch but an integer in the other.

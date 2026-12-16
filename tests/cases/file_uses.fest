@@ -1,0 +1,10 @@
+assign $t as text
+assign $f as a file
+assign $n as an integer
+write $t to $n
+write $f to file x.txt
+write $t to x.txt
+append $t to file
+write to file x.txt
+set $f from input
+write $t to file $t

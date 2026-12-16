@@ -1,0 +1,18 @@
+comment a failure deep inside stops the whole program, after what was printed
+assign $n as an integer
+assign $seed as text
+write $seed to file fail_background_nested.txt
+without blocking start outer
+    print outer starts
+    without blocking start inner
+        assign $t as text
+        set $t from file fail_background_nested.txt
+        print inner read its file
+        lock $n
+        divide $n by 0
+        unlock $n
+        free $t
+    end inner
+    print outer goes on
+end outer
+print main goes on

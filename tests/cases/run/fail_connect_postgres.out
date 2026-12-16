@@ -1,0 +1,3 @@
+can't connect to PostgreSQL: the connection string is neither a postgres:// address nor words such as host=localhost dbname=app.
+can't connect to PostgreSQL at localhost: sslmode=sometimes is no mode; the modes are disable, allow, prefer, require, verify-ca and verify-full.
+can't connect to PostgreSQL at /tmp/festina-no-such-folder: connection refused.

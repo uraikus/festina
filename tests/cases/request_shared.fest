@@ -1,0 +1,12 @@
+comment every request is a context of its own, so what they share needs a lock
+assign $hits as an integer
+assign $name as text
+set $name to server
+open port 8080
+on request start
+    add 1 to $hits
+    print $name
+    respond with $hits
+end
+print $hits
+print $name

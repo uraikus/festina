@@ -1,0 +1,5 @@
+json_types.fest, line 6: $user is a thing but received text.
+json_types.fest, line 7: $tags is a group but received text.
+json_types.fest, line 8: can't convert an integer to a thing.
+json_types.fest, line 9: can't convert a thing to a group.
+json_types.fest, line 10: can't convert a thing to an integer.

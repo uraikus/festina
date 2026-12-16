@@ -1,0 +1,79 @@
+assign $report as text
+set $report to block quote
+line one
+line two
+end quote
+write $report to file files_out.txt
+assign $back as text
+set $back from file files_out.txt
+print $back
+
+assign $n as an integer
+set $n to 42
+append $n to file files_out.txt
+assign $d as a decimal
+set $d to 2.5
+assign $ok as a boolean
+set $ok to true
+
+comment a handle that is written and appended to: it starts the file afresh
+assign $log as a file
+set $log to files_log.txt
+write $d to $log
+write $ok to $log
+append $n to $log
+free $log
+set $back from file files_log.txt
+print $back
+set $back from file 'files_out.txt'
+print $back
+
+comment a handle that is only read keeps its place
+assign $in as a file
+set $in to files_out.txt
+assign $first as text
+set $first from $in
+print $first
+set $first from $in
+print $first
+free $in
+
+comment a handle that is read and written never empties the file
+assign $name as text
+set $name to files_rw.txt
+write $name to file files_rw.txt
+assign $rw as a file
+set $rw from $name
+set $first from $rw
+print $first
+write $n to $rw
+free $rw
+set $first from file files_rw.txt
+print $first
+
+comment a handle that is only appended to keeps what is there
+assign $ap as a file
+set $ap to .\files_rw.txt
+append $ok to $ap
+append $ok to $ap
+clear $ap
+set $first from file files_rw.txt
+print $first
+
+comment a new path closes the old file, and a copy is a handle of its own
+assign $two as a file
+set $two to files_a.txt
+write $n to $two
+assign $copy as a file
+set $copy to $two
+set $two to files_b.txt
+write $d to $two
+write $d to $two
+append $ok to $copy
+if $n equals 42 then free $two
+else clear $two
+free $copy
+set $first from file files_a.txt
+print $first
+set $first from file files_b.txt
+print $first

@@ -1,0 +1,2 @@
+quote_things.fest, line 5: $t is a thing and can't be put into text. Set a text slot from it first, which gives its JSON.
+quote_things.fest, line 8: $g is a group and can't be put into text. Set a text slot from it first, which gives its JSON.

@@ -1,0 +1,6 @@
+on_error_rules.fest, line 2: "the message" and "the line" are a failure's, and can only be read inside "on error", outside any block inside it.
+on_error_rules.fest, line 6: "the message" and "the line" are a failure's, and can only be read inside "on error", outside any block inside it.
+on_error_rules.fest, line 8: "respond" only works inside "on request".
+on_error_rules.fest, line 11: a program has one "on error" block, and it is on line 3.
+on_error_rules.fest, line 15: a program has one "on error" block, and it is on line 3.
+on_error_rules.fest, line 18: "the message" and "the line" are a failure's, and can only be read inside "on error", outside any block inside it.

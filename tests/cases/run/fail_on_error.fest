@@ -1,0 +1,14 @@
+comment the main program fails: on error runs, the rest is skipped, exit code 1
+assign $n as an integer
+assign $text as text
+on error start
+    print on error runs
+    print the message
+end
+without blocking start slow
+    print a block that was running carries on
+end slow
+print before
+set $text to twelve
+set $n from $text
+print not reached

@@ -1,0 +1,23 @@
+assign $user as a thing
+assign $t as text
+assign $g as a group of text
+assign $f as a file
+set name of $t to x
+set name $user to x
+set name of $user
+set name of $user to
+set and of $user to x
+set 9a of $user to x
+set list of $user from $g
+set inner of $user from $user
+set a of $user to b of $user
+print city of address of $user
+print name of $t
+set $f from name of $user
+if $user has then print x
+if $t has name then print x
+if $t is empty then print x
+if name of $user equals $user then print x
+assign $n as an integer
+add age of $user to $n
+print count of $g

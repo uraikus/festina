@@ -1,0 +1,21 @@
+HTTP/1.1 400 Bad Request
+connection: keep-alive
+content-length: 78
+content-type: text/plain; charset=utf-8
+
+can't read this text as JSON: it ends where a value should be, at character 8.
+--
+HTTP/1.1 422 Unprocessable Content
+connection: keep-alive
+content-length: 34
+content-type: text/plain; charset=utf-8
+
+can't convert 'old' to an integer.
+--
+HTTP/1.1 422 Unprocessable Content
+connection: keep-alive
+content-length: 54
+content-type: text/plain; charset=utf-8
+
+query failed: NOT NULL constraint failed: people.name.
+--

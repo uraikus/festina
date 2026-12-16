@@ -1,0 +1,13 @@
+thing_group_rules.fest, line 5: $g is a group of things, so it can't take text.
+thing_group_rules.fest, line 6: $t is a group of text, so it can't take a thing.
+thing_group_rules.fest, line 7: "index … of" needs a group of things, but $t is a group of text.
+thing_group_rules.fest, line 8: "index … of" gives a thing, but $n is an integer.
+thing_group_rules.fest, line 9: "index" needs a whole number, such as 1 or an integer slot.
+thing_group_rules.fest, line 10: "index … of" needs a place and a group, as in "index 1 of $users".
+thing_group_rules.fest, line 11: "extract" needs a place, a group and a slot, as in "extract index 1 of $users to $first".
+thing_group_rules.fest, line 12: "extract" gives a thing, but $n is an integer.
+thing_group_rules.fest, line 13: "position of" needs a thing and a group, as in "position of $user in $users".
+thing_group_rules.fest, line 14: "position of" needs a thing, but $n is an integer.
+thing_group_rules.fest, line 15: "a group of groups" can't be transpiled yet.
+thing_group_rules.fest, line 16: "for each group" can't be transpiled yet.
+thing_group_rules.fest, line 17: $t is a group of text, not of things.

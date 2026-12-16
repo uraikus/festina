@@ -1,0 +1,13 @@
+assign $line as text
+assign $n as an integer
+if input remains then print reading
+while input remains do start
+    set $line from input
+    add 1 to $n
+    print block quote
+    $n: $line
+    end quote
+end
+print $n
+if input remains then print wrong
+else print finished

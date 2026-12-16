@@ -1,0 +1,4 @@
+attempt_words.fest, line 2: "if" can't follow "attempt". Put it inside a start block.
+attempt_words.fest, line 3: nothing follows "attempt".
+attempt_words.fest, line 4: "started" can't follow "attempt".
+attempt_words.fest, line 5: "attempt" can't follow "do".

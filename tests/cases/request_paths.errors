@@ -1,0 +1,12 @@
+request_paths.fest, line 2: a request's properties, such as "the path", can only be read inside "on request".
+request_paths.fest, line 3: "respond" only works inside "on request".
+request_paths.fest, line 4: the http code and headers can only be set inside "on request".
+request_paths.fest, line 7: a "respond" inside a loop could run more than once, or not at all.
+request_paths.fest, line 9: the http code and headers must be set before the response.
+request_paths.fest, line 10: this request might already have been responded to.
+request_paths.fest, line 11: this request has already been responded to.
+request_paths.fest, line 14: "respond" can't be inside a non-blocking block: the request's own block responds.
+request_paths.fest, line 15: the http code and headers can't be set inside a non-blocking block.
+request_paths.fest, line 18: a program has one "on request" block, and it is on line 6.
+request_paths.fest, line 23: "on request" doesn't respond on every path.
+request_paths.fest, line 25: a program has one "on request" block, and it is on line 6.

@@ -1,0 +1,40 @@
+comment "stop loop" leaves the innermost loop, or the one it names.
+assign $rows as a group of integers
+add 1 to $rows
+add 2 to $rows
+add 3 to $rows
+assign $found as an integer
+for each integer in $rows do start rows
+    for each integer in $rows do start columns
+        if this equals 2 then stop loop
+        if this index equals 3 then stop loop rows
+        print this
+    end columns
+    set $found to this index
+    if this equals 2 then stop loop rows
+    print next
+end rows
+print $found
+
+assign $n as an integer
+while $n less than 100 do start
+    add 1 to $n
+    if $n equals 5 then stop loop
+end
+print $n
+while 1 equals 1 do stop loop
+while $n less than 100 do start outer
+    while 1 equals 1 do start
+        add 10 to $n
+        if $n greater than 30 then stop loop outer
+        else stop loop
+    end
+    print $n
+end outer
+print $n
+
+comment A loop over an empty group runs no times, and a loop sees what was added before it.
+assign $none as a group of text
+for each text in $none do print never
+add one to $none
+for each text in $none do print this

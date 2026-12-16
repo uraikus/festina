@@ -1,0 +1,10 @@
+assign $i as an integer
+set $i to 3
+while $i greater than or equal to 0 do start
+    assign $q as an integer
+    set $q to 12
+    divide $q by $i
+    print $q
+    free $q
+    subtract 1 from $i
+end

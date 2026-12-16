@@ -1,0 +1,7 @@
+assign $n as an integer
+assign $d as a decimal
+assign $t as text
+set $n to get random number between 6 and 1
+set $d to get random decimal between 2.5 and 1
+set $t to get random text of -3 characters
+set $n to get random number between 1 and 99999999999999999999

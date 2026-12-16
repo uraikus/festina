@@ -1,0 +1,6 @@
+assign $n as an integer
+if env has then print 1
+if env has a b then print 1
+if input remains now then print 1
+if get port from env equals 1 then print 1
+if $n equals get port from env then print 1

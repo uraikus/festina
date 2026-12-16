@@ -1,0 +1,6 @@
+comment Printing: five million short lines.
+assign $i as an integer
+while $i less than 5000000 do start
+    print $i
+    add 1 to $i
+end

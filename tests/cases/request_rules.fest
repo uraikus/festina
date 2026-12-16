@@ -1,0 +1,11 @@
+assign $a as text
+print the path
+respond with hello
+set the http code to 500
+open port 8080
+on request start
+    set the http code to 700
+    if the path equals '/a' then respond with a
+    set the x header to late
+    respond with b
+end

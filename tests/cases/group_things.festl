@@ -1,0 +1,18 @@
+assign memory 1 as a group of things
+assign memory 2 as a thing
+add get memory 2 as a thing to memory 1
+assign memory 3 as an integer
+set memory 3 to position of memory 2 in memory 1
+assign memory 4 as a thing
+set memory 4 from index get memory 3 as an integer of memory 1
+set memory 4 from index 1 of memory 1
+for each thing in memory 1 as memory 5 at memory 6 do start
+    if get id of memory 5 as an integer equals 2 and memory 5 has name then print get name of memory 5 as text
+    set seen of memory 5 as an integer to get memory 6 as an integer
+end
+extract index 1 of memory 1 to memory 4
+if 1 equals 1 then start
+    free memory 2
+    free memory 1
+end
+print get memory 4 as a thing

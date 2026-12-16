@@ -1,0 +1,18 @@
+assign $user as a thing
+assign $text as text
+set $user from $text
+set $user from get BODY from env
+set $text from $user
+assign $addr as a thing
+set $addr from address of $user
+set city of address of $user to Lyon
+set home of $user from $addr
+print lat of geo of address of $user
+if city of address of $user equals 'Lyon' then print yes
+assign $tags as a group of text
+set $tags from tags of $user
+set $tags from $text
+set tags of $user from $tags
+set $text from $tags
+assign $n as an integer
+set $n from count of stats of $user

@@ -1,0 +1,10 @@
+background_shared.fest, line 7: $total can be used by another context at the same time, so lock it first.
+background_shared.fest, line 8: $seen can be used by another context at the same time, so lock it first.
+background_shared.fest, line 11: $total can be used by another context at the same time, so lock it first.
+background_shared.fest, line 12: $seen can be used by another context at the same time, so lock it first.
+background_shared.fest, line 22: $total can be used by another context at the same time, so lock it first.
+background_shared.fest, line 33: $n can be used by another context at the same time, so lock it first.
+background_shared.fest, line 37: $n can be used by another context at the same time, so lock it first.
+background_shared.fest, line 42: $n can be used by another context at the same time, so lock it first.
+background_shared.fest, line 51: a block that uses $text may still be running; wait for it first.
+background_shared.fest, line 56: $total is locked on line 56 and never unlocked.

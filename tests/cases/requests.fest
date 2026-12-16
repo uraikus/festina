@@ -1,0 +1,26 @@
+assign $port as an integer
+set $port to 8080
+open port $port
+open port 8081
+open port get PORT from env
+assign $greeting as text
+set $greeting to Hello
+on request start
+    assign $n as an integer
+    set $n from the id parameter
+    if the method equals 'GET' and the Accept header does not equal '' then start
+        set the http code to 201
+        set the Content-Type header to text/html
+        set the x-id header to the id parameter
+        set the x-greeting header to $greeting
+        respond with block quote
+        <p>$greeting, $n</p>
+        end quote
+    end
+    else if the path equals '/n' then respond with $n
+    else if the path equals '/file' then respond with file ~/site/index.html
+    else if the path equals '/body' then respond with the body
+    else if the path equals '/plain' then respond with 'the path is plain'
+    else respond with status 404
+    free $n
+end

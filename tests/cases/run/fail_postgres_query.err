@@ -1,0 +1,1 @@
+fail_postgres_query.fest, line 4: query failed: relation "no_such_table" does not exist.

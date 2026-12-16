@@ -1,0 +1,10 @@
+background_rules.fest, line 6: the label "one" is already used by the non-blocking block on line 3.
+background_rules.fest, line 8: no non-blocking block labeled "two" starts above this line.
+background_rules.fest, line 12: only the context that started "outer" can wait for it.
+background_rules.fest, line 14: only the context that started "inner" can wait for it.
+background_rules.fest, line 16: unlock $a first, or lock both at once with "lock $a and $b".
+background_rules.fest, line 17: unlock $a before waiting for a block.
+background_rules.fest, line 18: $b isn't locked here.
+background_rules.fest, line 20: $a is named twice.
+background_rules.fest, line 23: $a is still locked where this block ends.
+background_rules.fest, line 25: $b was locked outside this block, so it must be unlocked outside it.

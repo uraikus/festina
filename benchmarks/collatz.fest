@@ -1,0 +1,36 @@
+comment Integer arithmetic, comparisons and nested loops: the steps every
+comment number up to a limit takes to reach 1 under the Collatz rule.
+assign $limit as an integer
+set $limit to 3000000
+assign $n as an integer
+set $n to 1
+assign $total as an integer
+assign $longest as an integer
+while $n less than or equal to $limit do start
+    assign $x as an integer
+    set $x to $n
+    assign $steps as an integer
+    while $x greater than 1 do start
+        assign $half as an integer
+        set $half to $x
+        divide $half by 2
+        assign $twice as an integer
+        set $twice to $half
+        multiply $twice by 2
+        if $twice equals $x then set $x to $half
+        else start
+            multiply $x by 3
+            add 1 to $x
+        end
+        add 1 to $steps
+        free $half
+        free $twice
+    end
+    add $steps to $total
+    if $steps greater than $longest then set $longest to $steps
+    free $x
+    free $steps
+    add 1 to $n
+end
+print $total
+print $longest

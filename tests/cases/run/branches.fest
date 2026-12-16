@@ -1,0 +1,38 @@
+assign $round as an integer
+while $round less than 2 do start
+    assign $n as an integer
+    set $n from input
+    if $n greater than 0 then start
+        assign $label as text
+        set $label to positive
+    end
+    else start
+        assign $label as text
+        set $label to not positive
+    end
+    print $label
+    if $n greater than 5 then free $label
+    else clear $label
+    assign $label as an integer
+    set $label to 3
+    print $label
+    assign $v
+    if $n equals 2 then set $v to 1
+    else set $v to 2.5
+    print $v
+    if $n equals 2 then start
+        assign $r as a number
+        set $r to 4
+    end
+    else start
+        assign $r as a number
+        set $r to 0.5
+    end
+    print $r
+    free $n
+    free $label
+    free $v
+    free $r
+    add 1 to $round
+end
+print finished

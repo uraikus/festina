@@ -1,0 +1,3 @@
+request_shared.fest, line 7: $hits can be used by another context at the same time, so lock it first.
+request_shared.fest, line 9: $hits can be used by another context at the same time, so lock it first.
+request_shared.fest, line 11: $hits can be used by another context at the same time, so lock it first.

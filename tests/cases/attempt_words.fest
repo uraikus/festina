@@ -1,0 +1,5 @@
+assign $n as an integer
+attempt if $n equals 1 then print one
+attempt
+attempt started
+while $n less than 3 do attempt add 1 to $n

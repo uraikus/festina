@@ -1,0 +1,20 @@
+comment many runs of one block, each waiting on the file pool
+assign $piece as text
+assign $n as an integer
+assign $expected as text
+write $expected to file background_many.txt
+set $piece to -
+while $n less than 200 do start
+    without blocking start writer
+        append $piece to file background_many.txt
+    end writer
+    set $expected to block quote
+    $expected-
+    end quote
+    add 1 to $n
+end
+wait for writer
+assign $got as text
+set $got from file background_many.txt
+if $got equals $expected then print all 200 are there
+else print some were lost

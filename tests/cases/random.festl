@@ -1,0 +1,23 @@
+assign memory 1 as text
+assign memory 2 as an integer
+assign memory 3 as a decimal
+assign memory 4 as an integer
+assign memory 5 as a decimal
+assign memory 6 as a decimal
+assign memory 7 as text
+set memory 2 to 12
+set memory 3 to 0.25
+set memory 1 to get random text of 8 characters
+set memory 1 to get random text of get memory 2 as an integer characters
+set memory 7 to get random uuid
+set memory 7 to get random uuid7
+set memory 4 to get random number between 1 and 6
+set memory 4 to get random number between 1 and get memory 2 as an integer
+set memory 5 to get random decimal between 0 and 1
+set memory 6 to get random number between get memory 3 as a decimal and get memory 2 as an integer
+set memory 6 to get random number between 1 and 6
+set memory 7 from get random number between 100 and 999
+print get random text of 1 characters
+print get random number between -3 and 3
+if get random number between 1 and 6 equals 6 and get memory 2 as an integer equals 12 then print six
+while get random decimal between get memory 3 as a decimal and 1 less than 0.5 do print again

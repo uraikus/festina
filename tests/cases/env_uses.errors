@@ -1,0 +1,5 @@
+env_uses.fest, line 2: "env has" needs one name.
+env_uses.fest, line 3: "env has" needs one name.
+env_uses.fest, line 4: "input remains" takes nothing else.
+env_uses.fest, line 5: can't compare text with an integer.
+env_uses.fest, line 6: can't compare an integer with text.

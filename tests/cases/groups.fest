@@ -1,0 +1,19 @@
+assign $names as a group of text
+ADD Bob Smith to $names
+add '$5' to $names
+assign $n as an integer
+set $n to count of $names
+remove index $n of $names
+For Each text in $names do start Find
+    if this equals 'x' then Stop Loop find
+    while $n less than 3 do start
+        add 1 to $n
+        if this index equals 2 then stop loop find
+        stop loop
+    end
+end find
+assign $d as a group of decimals
+add 2 to $d
+for each decimal in $d do print this
+print $d
+clear $d

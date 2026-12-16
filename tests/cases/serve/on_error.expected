@@ -1,0 +1,38 @@
+HTTP/1.1 500 Internal Server Error
+connection: keep-alive
+content-length: 0
+
+--
+HTTP/1.1 200 OK
+connection: keep-alive
+content-length: 1
+content-type: text/plain; charset=utf-8
+
+1
+--
+HTTP/1.1 500 Internal Server Error
+connection: keep-alive
+content-length: 0
+
+--
+HTTP/1.1 200 OK
+connection: keep-alive
+content-length: 2
+content-type: text/plain; charset=utf-8
+
+42
+--
+HTTP/1.1 200 OK
+connection: keep-alive
+content-length: 7
+content-type: application/json
+
+{"a":1}
+--
+HTTP/1.1 200 OK
+connection: keep-alive
+content-length: 1
+content-type: text/plain; charset=utf-8
+
+2
+--

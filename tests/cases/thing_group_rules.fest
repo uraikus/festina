@@ -1,0 +1,18 @@
+assign $g as a group of things
+assign $u as a thing
+assign $t as a group of text
+assign $n as an integer
+add Bob to $g
+add $u to $t
+set $u from index 1 of $t
+set $n from index 1 of $g
+set $u from index x of $g
+set $u from index of $g
+extract 1 of $g to $u
+extract index 1 of $g to $n
+set $n to position of $u $g
+set $n to position of $n in $g
+assign $x as a group of groups
+for each group in $g do print this
+for each thing in $t do print this
+for each thing in $g do extract index 1 of $g to $u

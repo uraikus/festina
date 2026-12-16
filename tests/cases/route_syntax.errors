@@ -1,0 +1,3 @@
+route_syntax.fest, line 1: "on route" needs a path in single quotes, then "start".
+route_syntax.fest, line 3: "on route" needs a path in single quotes, then "start".
+route_syntax.fest, line 5: "use route" stands alone: the request itself says which route.

@@ -1,0 +1,5 @@
+comment A query the server refuses stops the program with the server's words.
+connect to postgres get FESTINA_TEST_POSTGRES from env
+print connected
+query select * from no_such_table
+print not reached

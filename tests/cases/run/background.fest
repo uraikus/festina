@@ -1,0 +1,77 @@
+comment a block runs until it waits for a file; then the program carries on
+assign $text as text
+set $text to ready
+without blocking start one
+    write $text to file background_one.txt
+    print one has written
+end one
+print main goes on
+wait for one
+print one is done
+
+comment a block that never waits runs straight through
+without blocking print straight through
+print after the one-line block
+
+comment a block's own slots, and the slots around it
+assign $total as an integer
+assign $n as an integer
+while $n less than 3 do start
+    without blocking start worker
+        assign $mine as text
+        set $mine from file background_one.txt
+        lock $total
+        if $mine equals 'ready' then add 1 to $total
+        unlock $total
+        free $mine
+    end worker
+    add 1 to $n
+end
+wait for worker
+print $total
+
+comment a lock held across a wait keeps the others out
+assign $log as text
+without blocking start holder
+    lock $log
+    set $log to block quote
+    $log[holder starts]
+    end quote
+    write $log to file background_two.txt
+    set $log to block quote
+    $log[holder ends]
+    end quote
+    unlock $log
+end holder
+lock $log
+set $log to block quote
+$log[program]
+end quote
+unlock $log
+wait for holder
+print $log
+
+comment blocks inside blocks, each waiting for its own
+assign $depth as an integer
+without blocking start outer
+    add 1 to $depth
+    without blocking start inner
+        assign $back as text
+        set $back from file background_two.txt
+        lock $depth
+        add 10 to $depth
+        unlock $depth
+        clear $back
+    end inner
+    lock $depth
+    add 100 to $depth
+    unlock $depth
+    wait for inner
+    add 1000 to $depth
+end outer
+wait for outer
+print $depth
+lock $depth and $total
+add $total to $depth
+unlock $total and $depth
+print $depth

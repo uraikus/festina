@@ -1,0 +1,17 @@
+assign $names as a group of text
+add Bob to $names
+for each text in $names do add x to $names
+for each text in $names do start
+    remove index 1 of $names
+    without blocking add y to $names
+end
+while 1 equals 1 do start
+    assign $t as text
+    if $t equals '' then stop loop
+    free $t
+end
+for each text in $names do start outer
+    assign $u as text
+    for each text in $names do stop loop outer
+    free $u
+end outer

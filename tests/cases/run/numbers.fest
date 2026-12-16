@@ -1,0 +1,49 @@
+assign $i as an integer
+set $i to 7
+add 5 to $i
+print $i
+multiply $i by -3
+print $i
+divide $i by 5
+print $i
+subtract 100 from $i
+print $i
+
+assign $n as a number
+set $n to 10
+divide $n by 4
+print $n
+add $i to $n
+print $n
+multiply $n by 2
+print $n
+
+assign $d as a decimal
+set $d to 0.1
+add 0.2 to $d
+print $d
+set $d to $i
+print $d
+
+assign $t as text
+set $t from $d
+print $t
+set $t to 3.75
+set $d from $t
+print $d
+set $i from $d
+print $i
+set $t from $i
+print $t
+
+assign $b as a boolean
+set $t to TRUE
+set $b from $t
+print $b
+set $t from $b
+print $t
+
+set $d to 15000000000000000000000000
+print $d
+set $d to 0.00000025
+print $d

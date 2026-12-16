@@ -1,0 +1,11 @@
+assign memory 1 as an integer
+if get memory 1 as an integer equals 0 then start
+    while get memory 1 as an integer less than 2 do start
+        add 1 to memory 1
+    end
+end
+else if get memory 1 as an integer equals 1 then print one
+else start
+    print other
+end
+while get memory 1 as an integer greater than 0 do subtract 1 from memory 1

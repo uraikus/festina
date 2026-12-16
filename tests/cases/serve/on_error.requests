@@ -1,0 +1,8 @@
+# a body that is no JSON: the handler fails, the client gets 500, the server stays up
+POST /json HTTP/1.1\r\nContent-Length: 5\r\n\r\n{"a":
+GET /failures HTTP/1.1\r\n\r\n
+# a route's block that fails answers 500 too
+GET /number/abc HTTP/1.1\r\n\r\n
+GET /number/42 HTTP/1.1\r\n\r\n
+POST /json HTTP/1.1\r\nContent-Length: 7\r\n\r\n{"a":1}
+GET /failures HTTP/1.1\r\n\r\n

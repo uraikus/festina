@@ -1,0 +1,9 @@
+comment The first program
+assign $counter as a number
+assign $greeting as text
+
+set $counter to 32
+set $greeting to Hello World
+
+print $greeting
+print $counter

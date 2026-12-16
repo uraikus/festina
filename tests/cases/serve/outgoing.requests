@@ -1,0 +1,23 @@
+# a handler asks its own server, which answers while the handler waits
+GET /relay HTTP/1.1\r\nConnection: close\r\n\r\n
+# and that one asks again
+GET /chain HTTP/1.1\r\nConnection: close\r\n\r\n
+# over TLS, with the certificate checked against the tests' authority
+GET /secure HTTP/1.1\r\nConnection: close\r\n\r\n
+# values in an address stay the pieces they were put in as
+GET /encoded HTTP/1.1\r\nConnection: close\r\n\r\n
+# a thing as the body, and headers
+GET /post HTTP/1.1\r\nConnection: close\r\n\r\n
+# a reply's headers, in any case, and one that isn't there
+GET /header HTTP/1.1\r\nConnection: close\r\n\r\n
+# a status that isn't 200 is still a reply
+GET /status HTTP/1.1\r\nConnection: close\r\n\r\n
+# no reply at all: kept, it says why; not kept, it fails
+GET /closed HTTP/1.1\r\nConnection: close\r\n\r\n
+GET /other-host HTTP/1.1\r\nConnection: close\r\n\r\n
+GET /attempt HTTP/1.1\r\nConnection: close\r\n\r\n
+GET /unkept HTTP/1.1\r\nConnection: close\r\n\r\n
+# many handlers waiting on requests at once, plain and encrypted
+many 40:GET /chain HTTP/1.1\r\nConnection: close\r\n\r\n
+many 20:GET /secure HTTP/1.1\r\nConnection: close\r\n\r\n
+tls:many 20:GET /relay HTTP/1.1\r\nConnection: close\r\n\r\n

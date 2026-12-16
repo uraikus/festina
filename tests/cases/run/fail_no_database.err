@@ -1,0 +1,1 @@
+fail_no_database.fest, line 2: no database is connected: "connect" comes before a query.

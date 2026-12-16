@@ -1,0 +1,94 @@
+comment Random values, by what can be told about them whatever comes up.
+assign $text
+assign $count as an integer
+assign $roll as an integer
+assign $share as a decimal
+assign $first as text
+assign $second as text
+assign $tries as an integer
+assign $seen as a group of text
+
+comment A range of one number gives that number, and no characters give empty text.
+print get random number between 5 and 5
+print get random number between -9 and -9
+set $share to get random decimal between 2.5 and 2.5
+print $share
+set $text to get random text of 0 characters
+if $text equals '' then print empty
+set $count to 0
+set $text to get random text of $count characters
+if $text equals '' then print empty too
+
+comment Each value keeps to its range.
+set $tries to 0
+set $count to 6
+while $tries less than 2000 do start
+    set $roll to get random number between 1 and $count
+    if $roll less than 1 then print too low
+    if $roll greater than 6 then print too high
+    set $share to get random decimal between 0 and 1
+    if $share less than 0 then print below
+    if $share greater than or equal to 1 then print not below one
+    add 1 to $tries
+end
+print $tries
+
+comment A whole number goes into a decimal slot whole.
+set $share to get random number between 7 and 7
+print $share
+set $text from get random number between 42 and 42
+print $text
+set $text from get random decimal between 1.5 and 1.5
+print $text
+
+comment Every face of a die comes up, and the loop ends once one has.
+set $tries to 0
+while get random number between 1 and 6 does not equal 6 do add 1 to $tries
+print a six
+if get random number between 1 and 6 less than 7 and get random decimal between 0 and 1 less than 1 then print both hold
+
+comment Two UUIDs differ, and version 7 ones come in order.
+set $first to get random uuid
+set $second to get random uuid
+if $first does not equal $second then print two uuids
+set $first to get random uuid7
+set $tries to 0
+while $tries less than 500 do start
+    set $second to get random uuid7
+    if $second less than or equal to $first then print unordered
+    set $first to $second
+    add 1 to $tries
+end
+print in order
+if get random text of 22 characters does not equal get random text of 22 characters then print two texts
+
+comment Where text is read, a random value is its text.
+add get random uuid to $seen
+add get random number between 8 and 8 to $seen
+set $count to count of $seen
+print $count
+for each text in $seen do start
+    if this equals '8' then print eight
+end
+
+comment Beside a property, a random number is compared as a number.
+assign $user as a thing
+set age of $user to 5
+set score of $user to 2.5
+if age of $user less than get random number between 9 and 9 then print younger
+if get random number between 9 and 9 less than age of $user then print older
+if get random number between 5 and 5 equals age of $user then print the same age
+if score of $user less than get random number between 3 and 3 then print under three
+if get random decimal between 2.5 and 2.5 equals score of $user then print the same score
+if age of $user greater than get random decimal between 4.5 and 4.5 then print over
+
+comment A failure is caught like any other.
+set $count to -1
+attempt set $text to get random text of $count characters
+print message of attempt
+set $count to 0
+attempt set $roll to get random number between 1 and $count
+print message of attempt
+attempt print get random decimal between 0.5 and $count
+print message of attempt
+print done

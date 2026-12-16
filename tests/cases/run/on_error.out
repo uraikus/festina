@@ -1,0 +1,24 @@
+before
+on error runs
+can't read no_such_file.txt: it doesn't exist.
+it has a line
+the block this line waited for failed: can't read no_such_file.txt: it doesn't exist.
+a block that works
+on error runs
+can't convert 'not a number' to an integer.
+it has a line
+1
+on error runs
+can't divide by zero.
+it has a line
+on error runs
+can't divide by zero.
+it has a line
+the block this line waited for failed: can't divide by zero.
+the attempt caught it
+on error runs
+can't divide by zero.
+it has a line
+the program carries on
+5
+done

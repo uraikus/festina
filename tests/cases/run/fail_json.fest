@@ -1,0 +1,6 @@
+assign $user as a thing
+assign $text as text
+set $text to '{"name": "Ann", "tags": ["a", 1]}'
+print before
+set $user from $text
+print never

@@ -1,0 +1,6 @@
+assign $t as text
+assign $n as an integer
+set $t to abc
+print before
+set $n from $t
+print after

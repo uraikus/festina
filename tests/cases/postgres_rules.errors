@@ -1,0 +1,8 @@
+postgres_rules.fest, line 3: "connect to postgres" needs a connection string, as in "connect to postgres postgres://localhost/app".
+postgres_rules.fest, line 4: "connect to postgres" needs a connection string, as in "connect to postgres postgres://localhost/app".
+postgres_rules.fest, line 5: a connection string is text, but $n is an integer.
+postgres_rules.fest, line 6: a pool holds from 1 to 1000 connections, as in "with 20 connections".
+postgres_rules.fest, line 7: a pool holds from 1 to 1000 connections, as in "with 20 connections".
+postgres_rules.fest, line 8: a pool holds from 1 to 1000 connections, as in "with 20 connections".
+postgres_rules.fest, line 9: a pool holds from 1 to 1000 connections, as in "with 20 connections".
+postgres_rules.fest, line 11: $missing isn't assigned.

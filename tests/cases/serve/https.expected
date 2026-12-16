@@ -1,0 +1,132 @@
+HTTP/1.1 200 OK
+connection: close
+content-length: 5
+content-type: text/plain; charset=utf-8
+
+plain
+--
+HTTP/1.1 200 OK
+connection: close
+content-length: 9
+content-type: text/plain; charset=utf-8
+
+encrypted
+--
+HTTP/1.1 200 OK
+connection: keep-alive
+content-length: 9
+content-type: text/plain; charset=utf-8
+
+encrypted
+--
+HTTP/1.1 200 OK
+connection: keep-alive
+content-length: 9
+content-type: text/plain; charset=utf-8
+
+encrypted
+--
+HTTP/1.1 200 OK
+connection: keep-alive
+content-length: 9
+content-type: text/plain; charset=utf-8
+
+encryptedHTTP/1.1 200 OK
+connection: close
+content-length: 5
+content-type: text/plain; charset=utf-8
+
+hello
+--
+HTTP/1.1 200 OK
+connection: keep-alive
+content-length: 9
+content-type: text/plain; charset=utf-8
+
+bit
+by
+--
+HTTP/1.1 200 OK
+connection: close
+content-length: 163840
+content-type: text/plain; charset=utf-8
+
+(a body of 163840 bytes)
+--
+HTTP/1.1 200 OK
+connection: close
+content-length: 163840
+content-type: text/plain; charset=utf-8
+
+(a body of 163840 bytes)
+--
+HTTP/1.1 200 OK
+connection: close
+content-length: 163840
+content-type: text/plain; charset=utf-8
+
+(a body of 163840 bytes)
+--
+HTTP/1.1 200 OK
+connection: close
+content-length: 10485760
+content-type: text/plain; charset=utf-8
+
+(a body of 10485760 bytes)
+--
+HTTP/1.1 200 OK
+connection: close
+content-length: 10485760
+content-type: text/plain; charset=utf-8
+
+(a body of 10485760 bytes)
+--
+HTTP/1.1 200 OK
+connection: close
+content-length: 10485760
+content-type: text/plain; charset=utf-8
+
+(a body of 10485760 bytes)
+--
+HTTP/1.1 200 OK
+connection: keep-alive
+content-length: 10485760
+content-type: text/plain; charset=utf-8
+
+(a body of 10485760 bytes)
+--
+HTTP/1.1 200 OK
+connection: close
+content-length: 9
+content-type: text/plain; charset=utf-8
+
+encrypted
+--
+60 of 60 connections got that answer
+--
+HTTP/1.1 400 Bad Request
+connection: close
+content-length: 0
+
+--
+HTTP/1.1 404 Not Found
+connection: keep-alive
+content-length: 0
+
+--
+HTTP/1.1 200 OK
+connection: keep-alive
+content-length: 9
+content-type: text/plain; charset=utf-8
+
+--
+no connection
+--
+--
+HTTP/1.1 200 OK
+connection: keep-alive
+content-length: 9
+content-type: text/plain; charset=utf-8
+
+encrypted
+--

@@ -1,0 +1,1 @@
+fail_json_case.fnb, instruction 3: the thing has both "Name" and "name", which differ only in case.

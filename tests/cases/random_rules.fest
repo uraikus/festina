@@ -1,0 +1,21 @@
+assign $t as text
+assign $n as an integer
+assign $d as a decimal
+assign $user as a thing
+assign $rolls as a group of integers
+set $n to 1
+set $t to get random number between 1 and 6
+set $t to get random
+set $t to get random colour
+set $t to get random text of characters
+set $n to get random number between 1 6
+set $n to get random number between $t and 6
+set $n to get random number between one and 6
+set $t to get random text of 2.5 characters
+set $t to get random text of $d characters
+set $n to get random number between $missing and 6
+set age of $user to get random number between 1 and 6
+add get random number between 1 and 6 to $rolls
+add get random number between 1 and 6 to $n
+if get random uuid equals 5 then print no
+if get random number between 1 and 6 equals 'six' then print no

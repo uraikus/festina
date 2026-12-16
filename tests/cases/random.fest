@@ -1,0 +1,24 @@
+comment Random values: each kind, with numbers written out and in slots.
+assign $code
+assign $count as an integer
+assign $low as a decimal
+assign $roll
+assign $share
+assign $mixed
+assign $id as text
+set $count to 12
+set $low to 0.25
+set $code to get random text of 8 characters
+set $code to get random text of $count characters
+set $id to get random uuid
+set $id to get random uuid7
+set $roll to get random number between 1 and 6
+set $roll to get random number between 1 and $count
+set $share to get random decimal between 0 and 1
+set $mixed to get random number between $low and $count
+set $mixed to get random number between 1 and 6
+set $id from get random number between 100 and 999
+print get random text of 1 character
+print get random number between -3 and 3
+if get random number between 1 and 6 equals 6 and $count equals 12 then print six
+while get random decimal between $low and 1 less than 0.5 do print again

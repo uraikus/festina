@@ -1,0 +1,1 @@
+fail_postgres_query.fnb, instruction 2: query failed: relation "no_such_table" does not exist.

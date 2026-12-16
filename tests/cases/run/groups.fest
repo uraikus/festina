@@ -1,0 +1,67 @@
+comment Groups of plain values: adding, counting, removing, printing and looping.
+assign $names as a group of text
+print $names
+if $names is empty then print none yet
+add Bob to $names
+add 'Ann "the" one' to $names
+add 42 to $names
+assign $line as text
+set $line to a\b
+add $line to $names
+assign $count as an integer
+set $count to count of $names
+print $count
+print $names
+if $names is empty then print never
+for each text in $names do start
+    print this index
+    print this
+end
+remove index 2 of $names
+set $count to 1
+remove index $count of $names
+print $names
+
+assign $whole as a group of integers
+add 7 to $whole
+add -3 to $whole
+add $count to $whole
+for each integer in $whole do add this to $count
+print $count
+print $whole
+
+assign $parts as a group of decimals
+add 1 to $parts
+add 2.5 to $parts
+assign $sum as a decimal
+for each decimal in $parts do add this to $sum
+print $sum
+print $parts
+
+assign $flags as a group of booleans
+add true to $flags
+add false to $flags
+for each boolean in $flags do start
+    if this equals true then print yes
+    else print no
+end
+print $flags
+
+comment A group can be emptied and filled again, and added to itself.
+for each text in $names do start copy
+    assign $copy as text
+    set $copy from this
+    print $copy
+    free $copy
+end copy
+free $names
+assign $names as a group of integers
+set $count to 0
+while $count less than 1000 do start
+    add 1 to $count
+    add $count to $names
+end
+set $count to count of $names
+print $count
+clear $names
+clear $whole

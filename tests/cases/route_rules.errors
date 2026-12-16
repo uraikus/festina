@@ -1,0 +1,11 @@
+route_rules.fest, line 2: a route's path starts with "/", as in '/users/:id'.
+route_rules.fest, line 5: a route's path can't have an empty piece, as in '/users//list'.
+route_rules.fest, line 8: ":1d" can't be a parameter: after the colon comes a name of letters, digits and underscores that starts with a letter.
+route_rules.fest, line 11: the parameter ":id" is named twice in this route.
+route_rules.fest, line 17: this route has the same shape as the one on line 14.
+route_rules.fest, line 20: a route's path can't hold "?", "#" or a tab.
+route_rules.fest, line 25: "on route" doesn't respond on every path.
+route_rules.fest, line 27: "use route" only works inside "on request", and not in a block inside it.
+route_rules.fest, line 31: "on route" can't be inside another block.
+route_rules.fest, line 35: "use route" only works inside "on request", and not in a block inside it.
+route_rules.fest, line 39: this request has already been responded to.

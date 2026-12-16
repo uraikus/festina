@@ -1,0 +1,18 @@
+assign $names as a group of text
+assign $n as an integer
+assign $t as text
+for each text in $names do start a
+    without blocking start b
+        stop loop a
+    end b
+    stop loop c
+end a
+remove index x of $names
+remove index $t of $names
+remove 1 of $names
+remove index 1 of $n
+set $t to count of $names
+set $n to count of $t
+set $n to count of
+set $n to count of $names $names
+without blocking stop loop

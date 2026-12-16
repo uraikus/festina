@@ -1,0 +1,119 @@
+comment a server that makes requests of its own, to itself: each waits for
+comment its reply while the server goes on answering, the reply to it included
+assign $port as text
+assign $secure as text
+set $port to get FESTINA_TEST_HTTP_PORT from env
+set $secure to get FESTINA_TEST_HTTPS_PORT from env
+open port get FESTINA_TEST_HTTP_PORT from env
+open port get FESTINA_TEST_HTTPS_PORT from env with certificate get FESTINA_TEST_CERT from env and key get FESTINA_TEST_KEY from env
+
+on request start
+    assign $reply as a thing
+    assign $user as a thing
+    assign $headers as a thing
+    assign $shown as text
+    assign $none as text
+    assign $method as text
+    assign $token as text
+    assign $kind as text
+    assign $number as an integer
+    assign $length as an integer
+    if the path equals '/hello' then start
+        set the x-served header to yes
+        respond with hello
+    end
+    else if the path equals '/echo' then start
+        set $shown to the body
+        set $method to the method
+        set $token to the x-token header
+        set $kind to the content-type header
+        respond with block quote
+        $method, $token, $kind, $shown
+        end quote
+    end
+    else if the path equals '/relay' then start
+        set $reply from request get http://127.0.0.1:$port/hello
+        set $shown to body of $reply
+        respond with $shown
+    end
+    else if the path equals '/query' then respond with the q parameter
+    else if the path equals '/encoded' then start
+        set $shown to block quote
+        a b&c=d/e?f#g%h
+        end quote
+        set $number to -7
+        set $reply from request get http://127.0.0.1:$port/query?q=$shown$number&r=1
+        set $shown to body of $reply
+        respond with $shown
+    end
+    else if the path equals '/chain' then start
+        set $reply from request get http://127.0.0.1:$port/relay with timeout 20 seconds
+        set $shown to body of $reply
+        respond with block quote
+        chained: $shown
+        end quote
+    end
+    else if the path equals '/secure' then start
+        set $reply from request get https://localhost:$secure/hello
+        set $shown to body of $reply
+        set $number to status of $reply
+        respond with block quote
+        $number $shown
+        end quote
+    end
+    else if the path equals '/post' then start
+        set name of $user to Bob
+        set age of $user to 42
+        set x-token of $headers to abc
+        set $reply from request post http://127.0.0.1:$port/echo with $user and headers $headers
+        set $shown to body of $reply
+        respond with $shown
+    end
+    else if the path equals '/header' then start
+        set $reply from request head http://127.0.0.1:$port/hello
+        set $shown to x-served header of $reply
+        set $length to Content-Length header of $reply
+        set $none to x-none header of $reply
+        respond with block quote
+        $shown, $length, $none.
+        end quote
+    end
+    else if the path equals '/status' then start
+        set $reply from request delete http://127.0.0.1:$port/nowhere
+        if status of $reply equals 404 then respond with not found there
+        else respond with something else
+    end
+    else if the path equals '/closed' then start
+        set $reply from request get http://127.0.0.1:1/hello
+        set $shown to error of $reply
+        set $number to status of $reply
+        respond with block quote
+        $number: $shown
+        end quote
+    end
+    else if the path equals '/other-host' then start
+        set $reply from request get https://127.0.0.2:$secure/hello
+        set $shown to error of $reply
+        respond with $shown
+    end
+    else if the path equals '/attempt' then start
+        attempt request get http://127.0.0.1:1/hello
+        set $shown to message of attempt
+        respond with $shown
+    end
+    else if the path equals '/unkept' then start
+        request post http://127.0.0.1:$port/hello with $shown
+        respond with sent
+    end
+    else respond with status 404
+    free $reply
+    free $user
+    free $headers
+    free $shown
+    free $none
+    free $method
+    free $token
+    free $kind
+    free $number
+    free $length
+end

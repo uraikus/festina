@@ -1,0 +1,47 @@
+comment requests, as reverse transpiling their .fnb gives them
+assign $reply as a thing
+assign $unset
+assign $address as text
+assign $body as text
+assign $user as a thing
+assign $users as a group of things
+assign $headers as a thing
+assign $id as an integer
+assign $price as a decimal
+assign $on as a boolean
+assign $wait as an integer
+set $address to https://api.example.com/users
+set $body to hello
+set $id to 42
+set $price to 2.5
+set $on to true
+set $wait to 5
+request get https://api.example.com/users
+request GET HTTP://api.example.com
+request post https://api.example.com/users with $body
+request put https://api.example.com/users/$id with $user
+request patch https://api.example.com/users with $users
+request delete https://api.example.com/users/$id?force=$on&at=$price#top
+request head https://api.example.com/{braces}/$$5
+request options $address
+request get get API_ADDRESS from env
+request get $address with headers $headers
+request get $address with timeout 1 second
+request get $address with timeout 86400 seconds
+request get $address with timeout $wait seconds
+request post $address with $body and headers $headers and timeout 5 seconds
+request post $address with timeout $wait seconds and headers $headers and $user
+set $reply from request get https://api.example.com/users/$id
+set $reply from request post get API_ADDRESS from env with $users and headers $headers
+set $unset from request Delete $address with Headers $headers And Timeout 30 Seconds
+print status of $reply
+print body of $reply
+print error of $reply
+print content-type header of $reply
+print Content-Type header of $unset
+if x-count header of $reply equals 3 then print three
+set $body to location header of $reply
+if status of $reply greater than 399 then print failed
+without blocking start
+    request get $address
+end

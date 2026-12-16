@@ -1,0 +1,5 @@
+print the program goes on
+assign memory 1 as text
+set memory 1 to the end
+print 'the program goes on'
+if get memory 1 as text equals 'the end' then print the path is clear

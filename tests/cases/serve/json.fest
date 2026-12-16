@@ -1,0 +1,37 @@
+comment a server that reads and answers JSON
+open port get FESTINA_TEST_HTTP_PORT from env
+
+on request start
+    if the path equals '/user' then start
+        assign $user as a thing
+        set $user from the body
+        set seen of $user to true
+        assign $tags as a group of text
+        set $tags from tags of $user
+        add new to $tags
+        set tags of $user from $tags
+        respond with $user
+        free $tags
+        free $user
+    end
+    else if the path equals '/list' then start
+        assign $names as a group of text
+        add Ann to $names
+        add 'Bob "B"' to $names
+        respond with $names
+        free $names
+    end
+    else if the path equals '/typed' then start
+        assign $made as a thing
+        set a of $made to 1
+        set the content-type header to text/x-test
+        respond with $made
+        free $made
+    end
+    else if the path equals '/empty' then start
+        assign $none as a group of things
+        respond with $none
+        free $none
+    end
+    else respond with status 404
+end

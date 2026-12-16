@@ -1,0 +1,10 @@
+comment Connecting to PostgreSQL: the connection string and the pool's size.
+assign $address as text
+assign $rows as a group of things
+connect to postgres postgres://localhost/app
+connect to postgres 'host=localhost dbname=app' with 20 connections
+connect to postgres $address with 1 connections
+connect to postgres get DATABASE_URL from env with 1000 connections
+connect to postgres postgres://localhost/with 10 connections
+set $rows from query select id from users where name = $address
+disconnect

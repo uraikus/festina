@@ -1,0 +1,6 @@
+comment words after "the" that name no property of a request are plain text
+print the program goes on
+assign $t as text
+set $t to the end
+print 'the program goes on'
+if $t equals 'the end' then print the path is clear

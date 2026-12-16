@@ -1,0 +1,9 @@
+# an object in, changed, and out again
+POST /user HTTP/1.1\r\nContent-Length: 45\r\n\r\n{"name": "Ann", "tags": ["a"], "x": {"y": 1}}
+# a missing list reads as empty
+POST /user HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}
+# a group, and one with nothing in it
+GET /list HTTP/1.1\r\n\r\n
+GET /empty HTTP/1.1\r\n\r\n
+# a content type the program set is kept
+GET /typed HTTP/1.1\r\n\r\n

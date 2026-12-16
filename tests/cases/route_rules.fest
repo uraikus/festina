@@ -1,0 +1,40 @@
+assign $a as text
+on route 'users' start
+    respond with a
+end
+on route '/users//list' start
+    respond with a
+end
+on route '/users/:1d' start
+    respond with a
+end
+on route '/users/:id/posts/:id' start
+    respond with a
+end
+on route '/users/:id' start
+    respond with a
+end
+on route '/users/:name/' start
+    respond with a
+end
+on route '/a?b' start
+    respond with a
+end
+on route '/missing' start
+    if $a equals '' then respond with a
+end
+on route '/again' start
+    use route
+    respond with a
+end
+if $a equals '' then start
+    on route '/inside' start
+        respond with a
+    end
+end
+use route
+open port 8080
+on request start
+    use route
+    respond with late
+end

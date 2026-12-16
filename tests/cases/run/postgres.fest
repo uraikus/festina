@@ -1,0 +1,99 @@
+comment A PostgreSQL database: connecting, queries with values, rows as things.
+assign $name as text
+assign $score as a decimal
+assign $active as a boolean
+assign $limit as an integer
+assign $count as an integer
+assign $users as a group of things
+assign $first as a thing
+connect to postgres get FESTINA_TEST_POSTGRES from env with 4 connections
+query drop table if exists case_users
+query create table case_users (id serial primary key, name text, score double precision, active boolean, note text, joined date)
+set $count to changed rows
+print $count
+
+set $name to O'Brien
+set $score to 2.5
+set $active to true
+query insert into case_users (name, score, active, joined) values ($name, $score, $active, '2024-05-06')
+set $name to x'); drop table case_users; --
+set $score to 10
+set $active to false
+query insert into case_users (name, score, active, note) values ($name, $score, $active, 'costs $$5 {each}')
+query insert into case_users (name, score, active) values ('Zoë', 7.25, true), ('Li', 0.5, true); -- two at once
+set $count to changed rows
+print $count
+
+set $users from query select * from case_users order by id
+print $users
+set $count to changed rows
+print $count
+for each thing in $users do print this name
+
+set $limit to 5
+set $users from query select name, score from case_users where score > $limit order by score desc
+print $users
+set $first from index 1 of $users
+print name of $first
+if $first has note then print has a note
+else print no note
+
+query update case_users set active = false where score < $limit
+set $count to changed rows
+print $count
+query delete from case_users where name = 'nobody'
+set $count to changed rows
+print $count
+
+set $users from query select count(*) as total, count(*), sum(score) as points from case_users
+print $users
+set $first from index 1 of $users
+set $count to total of $first
+print $count
+free $first
+
+set $users from query select name from case_users where id > 100
+if $users is empty then print no rows
+
+comment A new row's id comes back with "returning".
+set $users from query insert into case_users (name) values ('New') returning id, name
+print $users
+set $count to changed rows
+print $count
+free $users
+
+assign $rows
+assign $table as text
+set $table to case_users
+set $limit to 2
+set $rows from unsafe query select id from $table where id <= $limit and active = false order by id
+print $rows
+unsafe query delete from $table where id = $limit
+set $count to changed rows
+print $count
+
+comment A failed query is caught like any failure, and the connection goes on.
+attempt query select * from case_userz
+if attempt failed then print message of attempt
+attempt query select 1; select 2
+if attempt failed then print message of attempt
+set $rows from query select count(*) as kept from case_users
+print $rows
+
+comment The server offers encryption, and the connection took it.
+set $rows from query select ssl from pg_stat_ssl where pid = pg_backend_pid()
+print $rows
+
+assign $address as text
+set $address to get FESTINA_TEST_POSTGRES_SOCKET from env
+connect to postgres $address
+set $rows from query select count(*) as kept from case_users
+print $rows
+comment A local socket has none.
+set $rows from query select ssl from pg_stat_ssl where pid = pg_backend_pid()
+print $rows
+query drop table case_users
+disconnect
+disconnect
+attempt query select 1
+if attempt failed then print message of attempt

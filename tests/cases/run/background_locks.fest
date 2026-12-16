@@ -1,0 +1,89 @@
+comment a lock held across a wait: no update is lost, and locks are given in the order asked
+assign $count as an integer
+assign $order as text
+assign $n as an integer
+assign $seed as text
+set $seed to seed
+write $seed to file background_locks.txt
+while $n less than 25 do start
+    without blocking start worker
+        assign $mine as an integer
+        assign $read as text
+        lock $count and $order
+        set $mine to $count
+        set $read from file background_locks.txt
+        add 1 to $mine
+        set $count to $mine
+        set $order to block quote
+        $order$mine,
+        end quote
+        unlock $order and $count
+        free $mine
+        clear $read
+    end worker
+    add 1 to $n
+end
+wait for worker
+print $count
+print $order
+
+comment two blocks that want the same two slots the other way round
+assign $a as an integer
+assign $b as a decimal
+without blocking start left
+    assign $t as text
+    lock $a and $b
+    set $t from file background_locks.txt
+    add 1 to $a
+    add 0.5 to $b
+    unlock $a and $b
+    free $t
+end left
+without blocking start right
+    assign $t as text
+    lock $b and $a
+    set $t from file background_locks.txt
+    add 10 to $a
+    add 2 to $b
+    unlock $b
+    unlock $a
+    free $t
+end right
+wait for left
+wait for right
+print $a
+print $b
+
+comment a wait inside a loop, a block inside an if, and a flag a block sets
+assign $done as a boolean
+assign $turn as an integer
+while $turn less than 3 do start
+    if $turn equals 1 then start
+        without blocking start flagger
+            assign $t as text
+            set $t from file background_locks.txt
+            lock $done
+            set $done to true
+            unlock $done
+            free $t
+        end flagger
+        wait for flagger
+    end
+    add 1 to $turn
+end
+print $done
+
+comment a file handle inside a block, read back by path once the handle's writes are out
+without blocking start filer
+    assign $out as a file
+    set $out to background_locks_two.txt
+    assign $back as text
+    write $seed to $out
+    append $seed to $out
+    set $back from file background_locks_two.txt
+    print $back
+    free $out
+    free $back
+end filer
+wait for filer
+print done

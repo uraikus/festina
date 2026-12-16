@@ -1,0 +1,7 @@
+file_uses.fest, line 4: "write" needs a file slot after "to", but $n is an integer.
+file_uses.fest, line 5: $f is a file and can't be written. Copy its contents into a text slot first.
+file_uses.fest, line 6: "write" needs "file" and a path, or a file slot, after "to".
+file_uses.fest, line 7: "append" needs a path after "file".
+file_uses.fest, line 8: "write" needs a slot to write, then "to".
+file_uses.fest, line 9: input can't go into a file slot. Read it into text first.
+file_uses.fest, line 10: use a block quote to insert values.

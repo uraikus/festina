@@ -1,0 +1,23 @@
+assign $n as an integer
+assign $name as text
+assign $user as a thing
+assign $users as a group of things
+assign $tags as a group of text
+assign $file as a file
+connect
+connect to
+connect to mysql app.db
+connect to sqlite
+connect to sqlite $n
+connect to postgres
+query
+unsafe query
+query select $user
+query select $tags, $file
+query select $missing
+set $n from query select 1
+set $tags from query select 1
+set $name to changed rows
+disconnect now
+set $users from query
+print changed rows

@@ -1,0 +1,9 @@
+conditions.fest, line 4: can't compare an integer with text.
+conditions.fest, line 5: text in a condition needs single quotes, as in 'Bob'.
+conditions.fest, line 6: booleans can only be compared with "equals" or "does not equal".
+conditions.fest, line 7: this condition needs a comparison, such as "equals".
+conditions.fest, line 8: "equals" needs a value on each side.
+conditions.fest, line 9: a condition is missing.
+conditions.fest, line 10: a condition is missing.
+conditions.fest, line 11: can't compare an integer with text.
+conditions.fest, line 12: can't compare text with an integer.

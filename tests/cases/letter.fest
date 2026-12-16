@@ -1,0 +1,17 @@
+comment A block quote with values, and a number that becomes a decimal
+assign $name as text
+assign $total as a number
+assign $late
+
+set $name to Ann
+set $total to 40
+divide $total by 3
+set $late to true
+
+    assign memory 10 as text
+    set memory 10 to block quote
+        Dear $name,
+          your share is $total {roughly} and costs $$5.
+        end quote
+print memory 10
+free memory 10

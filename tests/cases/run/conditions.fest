@@ -1,0 +1,54 @@
+assign $n as an integer
+set $n to 7
+assign $d as a decimal
+set $d to 7.5
+assign $name as text
+set $name to Bob
+assign $ok as a boolean
+set $ok to true
+
+if $n equals 7 then print n is seven
+if $n does not equal 7 then print wrong 1
+if $n greater than 6 and $n less than 8 then print between
+if $n greater than 6 and $n less than 7 then print wrong 2
+if $n greater than or equal to 7 then print at least seven
+if $n less than or equal to 6 then print wrong 3
+if $d greater than $n then print d is bigger
+if $n less than 7.25 then print n below 7.25
+if $d equals 7.5 then print d is 7.5
+if 8 greater than $d then print 8 beats d
+if $name equals 'Bob' then print hello Bob
+if $name equals 'bob' then print wrong 4
+if $name less than 'Carol' then print Bob before Carol
+if $name greater than 'Bo' then print Bob after Bo
+if $name does not equal 'It''s' then print not its
+if $ok equals true then print ok
+if $ok does not equal true then print wrong 5
+else print still ok
+
+comment a chain, with blocks and labels
+if $n equals 1 then start
+    print wrong 6
+end
+
+else if $n equals 7 then start second
+    print second branch
+    if $d less than 8 then start inner
+        print nested
+    end inner
+    else print wrong 7
+end second
+else start
+    print wrong 8
+end
+
+if $n equals 1 then print wrong 9
+else if $n equals 2 then print wrong 10
+else print last else
+
+if 1 equals 1 then print literals
+if 'a' less than 'b' and true equals true and 1.5 greater than 1 then print mixed literals
+if $n equals 7 then print block quote
+  $name has $n
+  end quote
+print done

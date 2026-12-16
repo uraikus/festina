@@ -1,0 +1,26 @@
+assign memory 1 as an integer
+set memory 1 to 8080
+open port get memory 1 as an integer
+open port 8081
+open port get PORT from env
+assign memory 2 as text
+set memory 2 to Hello
+on request start
+    assign memory 3 as an integer
+    set memory 3 from the id parameter
+    if the method equals 'GET' and the Accept header does not equal '' then start
+        set the http code to 201
+        set the Content-Type header to text/html
+        set the x-id header to the id parameter
+        set the x-greeting header to get memory 2 as text
+        respond with block quote
+        <p>{get memory 2 as text}, {get memory 3 as an integer}</p>
+        end quote
+    end
+    else if the path equals '/n' then respond with get memory 3 as an integer
+    else if the path equals '/file' then respond with file ~/site/index.html
+    else if the path equals '/body' then respond with the body
+    else if the path equals '/plain' then respond with 'the path is plain'
+    else respond with status 404
+    free memory 3
+end

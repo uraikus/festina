@@ -1,0 +1,4 @@
+group_types.fest, line 3: $names is a group but received a number.
+group_types.fest, line 4: "add" needs a number, but received text.
+group_types.fest, line 5: $names is freed inside the loop, so it is missing when the loop repeats.
+group_types.fest, line 8: $names might not be assigned when the loop repeats.

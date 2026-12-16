@@ -1,0 +1,36 @@
+comment text that grows from itself, at the end, at the start and twice over
+assign $t as text
+assign $n as an integer
+set $n to 1
+while $n less than or equal to 4 do start
+    set $t to block quote
+    $t$n,
+    end quote
+    add 1 to $n
+end
+print $t
+set $t to block quote
+$t and $t
+end quote
+print $t
+set $t to block quote
+<$t>
+end quote
+print $t
+assign $other as text
+set $other to !
+set $t to block quote
+$t$other$n
+more
+end quote
+print $t
+set $t to block quote
+$t
+end quote
+print $t
+clear $t
+assign $t as text
+set $t to block quote
+$t$n
+end quote
+print $t

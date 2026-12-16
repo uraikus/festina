@@ -1,0 +1,43 @@
+# a plain request, and one that closes the connection itself
+GET /hello HTTP/1.1\r\nHost: test\r\n\r\n
+GET /hello HTTP/1.1\r\nConnection: close\r\n\r\n
+# an older client gets a connection that closes
+GET /hello HTTP/1.0\r\n\r\n
+# two requests sent at once on one connection are answered in order
+GET /count HTTP/1.1\r\n\r\nGET /count HTTP/1.1\r\nConnection: close\r\n\r\n
+# a body, whole and a few bytes at a time
+POST /echo HTTP/1.1\r\nContent-Length: 11\r\n\r\nhello world
+slow:POST /echo HTTP/1.1\r\nContent-Length: 9\r\n\r\nbit\r\nby\r\n
+POST /echo HTTP/1.1\r\nContent-Length: 0\r\n\r\n
+# parameters, with their encoding undone
+GET /who?name=Ann+B%21&x=1 HTTP/1.1\r\n\r\n
+GET /who HTTP/1.1\r\n\r\n
+# the request's properties
+GET /about?a=1&b=2 HTTP/1.1\r\nx-TEST:   spaced out  \r\n\r\n
+# HEAD gets the headers of the answer and no body
+HEAD /hello HTTP/1.1\r\n\r\n
+# files: one that is there, one that isn't, and a folder
+GET /page HTTP/1.1\r\n\r\n
+GET /missing HTTP/1.1\r\n\r\n
+GET /folder HTTP/1.1\r\n\r\n
+# the http code and headers
+GET /made HTTP/1.1\r\n\r\n
+GET /code?code=418 HTTP/1.1\r\n\r\n
+GET /code?code=204 HTTP/1.1\r\n\r\n
+GET /code?code=9999 HTTP/1.1\r\n\r\n
+DELETE /anything HTTP/1.1\r\n\r\n
+# a line break in a header's value is taken out
+GET /reflect?v=a%0d%0aset-cookie:%20stolen HTTP/1.1\r\n\r\n
+GET /nowhere HTTP/1.1\r\n\r\n
+# a handler that waits doesn't hold up the others
+many 200:GET /slow HTTP/1.1\r\n\r\n
+many 300:GET /hello HTTP/1.1\r\n\r\n
+# what isn't a request is refused
+GET /hello\r\n\r\n
+GET /hello HTTP/3\r\n\r\n
+POST /echo HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n
+POST /echo HTTP/1.1\r\nContent-Length: 99999999\r\n\r\n
+nonsense\r\n\r\n
+# a request cut short gets nothing, and the server carries on
+GET /hello HTTP/1.1\r\nHost:
+GET /count HTTP/1.1\r\n\r\n

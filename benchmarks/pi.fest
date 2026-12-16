@@ -1,0 +1,21 @@
+comment Decimal arithmetic in a loop: pi from the Leibniz series.
+assign $terms as an integer
+set $terms to 300000000
+assign $i as an integer
+assign $sum as a decimal
+assign $sign as a decimal
+set $sign to 1
+assign $bottom as a decimal
+set $bottom to 1
+while $i less than $terms do start
+    assign $term as a decimal
+    set $term to $sign
+    divide $term by $bottom
+    add $term to $sum
+    multiply $sign by -1
+    add 2 to $bottom
+    add 1 to $i
+    free $term
+end
+multiply $sum by 4
+print $sum

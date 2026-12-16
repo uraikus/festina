@@ -1,0 +1,48 @@
+comment Every form of an attempt and of what reads one.
+assign $n as an integer
+assign $text as text
+attempt set $n from $text
+if attempt failed then print it failed
+print message of attempt
+print line of attempt
+attempt start
+    set $n from $text
+    add 1 to $n
+end
+attempt start Load
+    set $n from $text
+end Load
+if attempt load failed then start
+    set $text to message of attempt LOAD
+    set $n to line of attempt load
+end
+else print fine
+attempt start first
+    attempt start second
+        divide $n by 0
+    end second
+    if attempt second failed then print inner
+    if attempt failed then print inner again
+end first
+if attempt failed then print outer
+if attempt first failed and attempt second failed then print both
+if attempt second failed and $n equals 2 then print either
+while attempt first failed do start
+    attempt set $n from $text
+end
+attempt start
+    attempt add 1 to $n
+    print message of attempt
+end
+print message of attempt second
+without blocking start
+    attempt set $text from file notes.txt
+    if attempt failed then print no notes
+end
+on request start
+    assign $body as a thing
+    attempt set $body from the body
+    if attempt failed then respond with status 400
+    else respond with $body
+    free $body
+end

@@ -1,0 +1,11 @@
+comment Initialize variables
+assign $counter as a number
+assign $greeting as text
+
+set $counter to 32
+set $greeting to Hello World
+
+comment Check the counter
+if $counter greater than 10 and $counter does not equal 0 then print $greeting
+
+print $counter

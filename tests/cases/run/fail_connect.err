@@ -1,0 +1,1 @@
+fail_connect.fest, line 2: can't open the SQLite database at no_such_folder/app.db: unable to open database file.

@@ -1,0 +1,4 @@
+background_slots.fest, line 4: $mine is assigned inside the block but not freed before it ends.
+background_slots.fest, line 6: $a was assigned outside this block, so it can't be freed or assigned again inside it.
+background_slots.fest, line 9: $a was assigned outside this block, so it can't be freed or assigned again inside it.
+background_slots.fest, line 14: $maybe might not be assigned when the block ends.

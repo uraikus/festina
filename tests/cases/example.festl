@@ -1,0 +1,6 @@
+assign memory 1 as an integer
+assign memory 2 as text
+set memory 1 to 32
+set memory 2 to Hello World
+if get memory 1 as an integer greater than 10 and get memory 1 as an integer does not equal 0 then print get memory 2 as text
+print get memory 1 as an integer

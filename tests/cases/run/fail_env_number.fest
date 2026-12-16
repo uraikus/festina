@@ -1,0 +1,2 @@
+assign $n as an integer
+set $n from get festina_test_name from env

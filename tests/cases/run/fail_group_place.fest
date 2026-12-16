@@ -1,0 +1,5 @@
+assign $names as a group of text
+add Bob to $names
+assign $place as an integer
+remove index $place of $names
+print never

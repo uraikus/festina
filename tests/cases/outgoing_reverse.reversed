@@ -1,0 +1,44 @@
+assign memory 1 as a thing
+assign memory 2 as a thing
+assign memory 3 as text
+assign memory 4 as text
+assign memory 5 as a thing
+assign memory 6 as a group of things
+assign memory 7 as a thing
+assign memory 8 as an integer
+assign memory 9 as a decimal
+assign memory 10 as a boolean
+assign memory 11 as an integer
+set memory 3 to https://api.example.com/users
+set memory 4 to hello
+set memory 8 to 42
+set memory 9 to 2.5
+set memory 10 to true
+set memory 11 to 5
+request get https://api.example.com/users
+request get HTTP://api.example.com
+request post https://api.example.com/users with get memory 4 as text
+request put https://api.example.com/users/{get memory 8 as an integer} with get memory 5 as a thing
+request patch https://api.example.com/users with get memory 6 as a group
+request delete https://api.example.com/users/{get memory 8 as an integer}?force={get memory 10 as a boolean}&at={get memory 9 as a decimal}#top
+request head https://api.example.com/{{braces}}/$5
+request options get memory 3 as text
+request get get API_ADDRESS from env
+request get get memory 3 as text with headers get memory 7 as a thing
+request get get memory 3 as text with timeout 1 seconds
+request get get memory 3 as text with timeout 86400 seconds
+request get get memory 3 as text with timeout get memory 11 as an integer seconds
+request post get memory 3 as text with get memory 4 as text and headers get memory 7 as a thing and timeout 5 seconds
+request post get memory 3 as text with get memory 5 as a thing and headers get memory 7 as a thing and timeout get memory 11 as an integer seconds
+set memory 1 from request get https://api.example.com/users/{get memory 8 as an integer}
+set memory 1 from request post get API_ADDRESS from env with get memory 6 as a group and headers get memory 7 as a thing
+set memory 2 from request delete get memory 3 as text with headers get memory 7 as a thing and timeout 30 seconds
+print get status of memory 1 as text
+print get body of memory 1 as text
+print get error of memory 1 as text
+print get content-type of header of memory 1 as text
+print get Content-Type of header of memory 2 as text
+if get x-count of header of memory 1 as an integer equals 3 then print three
+set memory 4 to get location of header of memory 1 as text
+if get status of memory 1 as an integer greater than 399 then print failed
+without blocking request get get memory 3 as text
